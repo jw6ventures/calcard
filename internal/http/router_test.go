@@ -2,7 +2,9 @@ package httpserver
 
 import (
 	"bytes"
+	"crypto/tls"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -20,62 +22,324 @@ import (
 	"github.com/jw6ventures/calcard/internal/http/clientip"
 	"github.com/jw6ventures/calcard/internal/http/ratelimit"
 	"github.com/jw6ventures/calcard/internal/store"
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/time/rate"
 )
 
-func TestOverrideMethodOnlyPromotesPutAndDeleteOnPost(t *testing.T) {
+func TestFormMethodsServeTheMethodTheFormNames(t *testing.T) {
 	tests := []struct {
-		name       string
-		method     string
-		target     string
-		formBody   string
-		wantMethod string
+		name        string
+		target      string
+		formBody    string
+		wantHandled string
+		wantStatus  int
 	}{
-		{
-			name:       "form override to delete",
-			method:     http.MethodPost,
-			target:     "/",
-			formBody:   "_method=delete",
-			wantMethod: http.MethodDelete,
-		},
-		{
-			name:       "query override to put",
-			method:     http.MethodPost,
-			target:     "/?_method=put",
-			wantMethod: http.MethodPut,
-		},
-		{
-			name:       "get ignored",
-			method:     http.MethodGet,
-			target:     "/?_method=delete",
-			wantMethod: http.MethodGet,
-		},
-		{
-			name:       "patch ignored",
-			method:     http.MethodPost,
-			target:     "/?_method=patch",
-			wantMethod: http.MethodPost,
-		},
+		{name: "delete", target: "/", formBody: "_method=DELETE", wantHandled: http.MethodDelete, wantStatus: http.StatusNoContent},
+		{name: "put in lower case", target: "/", formBody: "_method=put", wantHandled: http.MethodPut, wantStatus: http.StatusNoContent},
+		{name: "no method", target: "/", formBody: "name=x", wantStatus: http.StatusBadRequest},
+		{name: "method the route does not serve", target: "/", formBody: "_method=PATCH", wantStatus: http.StatusBadRequest},
+		{name: "query string ignored", target: "/?_method=DELETE", wantStatus: http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var gotMethod string
-			handler := overrideMethod(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotMethod = r.Method
+			var handled string
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				handled = r.Method
 				w.WriteHeader(http.StatusNoContent)
-			}))
+			}
+			methods := formMethods{http.MethodPut: handler, http.MethodDelete: handler}
 
-			req := httptest.NewRequest(tt.method, tt.target, strings.NewReader(tt.formBody))
+			req := httptest.NewRequest(http.MethodPost, tt.target, strings.NewReader(tt.formBody))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
+			methods.ServeHTTP(rec, req)
 
-			if gotMethod != tt.wantMethod {
-				t.Fatalf("method = %q, want %q", gotMethod, tt.wantMethod)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if handled != tt.wantHandled {
+				t.Fatalf("handled as %q, want %q", handled, tt.wantHandled)
 			}
 		})
 	}
+}
+
+// A cross-site page can make a browser POST to any URL with the HTTP Basic
+// credentials the browser holds for it, so a _method override honoured on the
+// DAV routes would let that page delete calendar objects and contacts. DAV
+// sees such a POST as the POST it is.
+func TestDAVDoesNotHonourAFormMethodOverride(t *testing.T) {
+	db, _, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	var reachedDAV []string
+	r := NewRouterWithOptions(&config.Config{BaseURL: "http://localhost:8080"}, store.New(db), nil, RouterOptions{
+		DAVAuthMiddleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reachedDAV = append(reachedDAV, r.Method)
+				ctx := auth.WithUser(r.Context(), &store.User{ID: 1})
+				next.ServeHTTP(w, r.WithContext(ctx))
+			})
+		},
+	})
+
+	for _, tc := range []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{name: "query delete", target: "/dav/calendars/1/event.ics?_method=DELETE"},
+		{name: "form delete", target: "/dav/calendars/1/event.ics", body: "_method=DELETE"},
+		{name: "query put", target: "/dav/addressbooks/1/card.vcf?_method=PUT"},
+		{name: "form put", target: "/dav/addressbooks/1/card.vcf", body: "_method=PUT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reachedDAV = nil
+			req := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			assertPostNotAllowed(t, rec, tc.target)
+			if len(reachedDAV) != 0 {
+				t.Fatalf("POST %s reached the DAV handler as %v", tc.target, reachedDAV)
+			}
+		})
+	}
+}
+
+// The JSON API authenticates with the same HTTP Basic credentials as DAV, so
+// it refuses a form method override for the same reason.
+func TestAPIDoesNotHonourAFormMethodOverride(t *testing.T) {
+	const email, password = "user@example.com", "app-password"
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("bcrypt.GenerateFromPassword() error = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{name: "query delete", target: "/api/calendars/1/events/event-1?_method=DELETE"},
+		{name: "form delete", target: "/api/calendars/1/events/event-1", body: "_method=DELETE"},
+		{name: "form put", target: "/api/addressbooks/1/contacts/card-1", body: "_method=PUT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New() error = %v", err)
+			}
+			defer db.Close()
+			now := time.Now()
+			mock.ExpectQuery("FROM users WHERE primary_email").WithArgs(email).WillReturnRows(
+				sqlmock.NewRows([]string{"id", "oauth_subject", "primary_email", "full_name", "first_name", "created_at", "last_login_at", "onboarding_completed_at"}).
+					AddRow(int64(1), "subject", email, "", "", now, now, now))
+			mock.ExpectQuery("FROM app_passwords").WithArgs(int64(1)).WillReturnRows(
+				sqlmock.NewRows([]string{"id", "user_id", "label", "token_hash", "digest_md5_ha1", "digest_sha256_ha1", "created_at", "expires_at", "revoked_at", "last_used_at"}).
+					AddRow(int64(1), int64(1), "client", string(hash), nil, nil, now, nil, nil, now))
+
+			cfg := &config.Config{BaseURL: "https://localhost:8443"}
+			st := store.New(db)
+			r := NewRouter(cfg, st, newTestAuthService(t, cfg, st))
+			req := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader(tc.body))
+			req.TLS = &tls.ConnectionState{}
+			req.SetBasicAuth(email, password)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			assertPostNotAllowed(t, rec, tc.target)
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("POST %s was not authenticated: %v", tc.target, err)
+			}
+		})
+	}
+}
+
+func assertPostNotAllowed(t *testing.T, rec *httptest.ResponseRecorder, target string) {
+	t.Helper()
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST %s = %d %q, want 405", target, rec.Code, rec.Body.String())
+	}
+	allow := rec.Header().Values("Allow")
+	if len(allow) == 0 {
+		t.Fatalf("POST %s answered 405 without an Allow header", target)
+	}
+	for _, method := range allow {
+		if method == http.MethodPost {
+			t.Fatalf("POST %s answered 405 with Allow %v, which lists POST", target, allow)
+		}
+	}
+}
+
+// A DAV extension that serves POST receives the request as the client sent
+// it: the method unchanged and a form-encoded body still unread.
+func TestDAVExtensionPostReceivesAFormBodyUnread(t *testing.T) {
+	db, _, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	var gotMethod, gotBody string
+	r := NewRouterWithOptions(&config.Config{BaseURL: "http://localhost:8080"}, store.New(db), nil, RouterOptions{
+		DAVExtensions: []dav.Extension{davExtensionFunc(func(reg *dav.Registry) {
+			reg.RegisterMethod(http.MethodPost, "/dav/calendars", dav.MethodOptions{Auth: dav.MethodAuthRequired}, func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				body, _ := io.ReadAll(r.Body)
+				gotBody = string(body)
+				w.WriteHeader(http.StatusAccepted)
+			})
+		})},
+		DAVAuthMiddleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := auth.WithUser(r.Context(), &store.User{ID: 1})
+				next.ServeHTTP(w, r.WithContext(ctx))
+			})
+		},
+	})
+
+	for _, body := range []string{"_method=DELETE", "_method=PATCH&note=kept"} {
+		gotMethod, gotBody = "", ""
+		req := httptest.NewRequest(http.MethodPost, "/dav/calendars/1/outbox", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("POST with body %q = %d %q, want the extension's 202", body, rec.Code, rec.Body.String())
+		}
+		if gotMethod != http.MethodPost {
+			t.Fatalf("POST with body %q reached the extension as %s", body, gotMethod)
+		}
+		if gotBody != body {
+			t.Fatalf("POST with body %q reached the extension with body %q", body, gotBody)
+		}
+	}
+}
+
+// The UI's HTML forms submit their PUT and DELETE requests as a POST naming
+// the method in a _method field. Each such form posts to a route served behind
+// the session check, so a visitor without a session is sent to log in rather
+// than answered 405.
+func TestUIFormMethodOverridesReachSessionGuardedRoutes(t *testing.T) {
+	db, _, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	r := NewRouter(&config.Config{BaseURL: "http://localhost:8080"}, store.New(db), &auth.Service{})
+
+	for _, tc := range []struct {
+		target string
+		method string
+	}{
+		{target: "/calendars/1", method: http.MethodPut},
+		{target: "/calendars/1", method: http.MethodDelete},
+		{target: "/calendars/1/events/event-1", method: http.MethodPut},
+		{target: "/addressbooks/1", method: http.MethodPut},
+		{target: "/addressbooks/1", method: http.MethodDelete},
+		{target: "/addressbooks/1/contacts/card-1", method: http.MethodPut},
+		{target: "/app-passwords/1", method: http.MethodDelete},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader("_method="+tc.method))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/auth/login" {
+			t.Fatalf("POST %s with _method=%s = %d %q, want the session check's redirect to /auth/login", tc.target, tc.method, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+// Through the whole router, a form posted with a session and its CSRF token
+// reaches the UI handler for the method its _method field names.
+func TestUIFormMethodOverrideReachesTheHandlerItNames(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+	cfg := &config.Config{BaseURL: "http://localhost:8080"}
+	st := store.New(db)
+	r := NewRouter(cfg, st, newTestAuthService(t, cfg, st))
+
+	expectSession := func() {
+		now := time.Now()
+		mock.ExpectQuery("FROM sessions WHERE id").WithArgs("session-1").WillReturnRows(
+			sqlmock.NewRows([]string{"id", "user_id", "user_agent", "ip_address", "created_at", "expires_at", "last_seen_at"}).
+				AddRow("session-1", int64(1), nil, nil, now, now.Add(time.Hour), now))
+		mock.ExpectQuery("FROM users WHERE id").WithArgs(int64(1)).WillReturnRows(
+			sqlmock.NewRows([]string{"id", "oauth_subject", "primary_email", "full_name", "first_name", "created_at", "last_login_at", "onboarding_completed_at"}).
+				AddRow(int64(1), "subject", "user@example.com", "", "", now, now, now))
+	}
+	postForm := func(target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader("_csrf=csrf-token&"+body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: "calcard_session", Value: "session-1"})
+		req.AddCookie(&http.Cookie{Name: "calcard_csrf", Value: "csrf-token"})
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	expectSession()
+	now := time.Now()
+	mock.ExpectQuery("FROM app_passwords WHERE id").WithArgs(int64(7)).WillReturnRows(
+		sqlmock.NewRows([]string{"id", "user_id", "label", "token_hash", "digest_md5_ha1", "digest_sha256_ha1", "created_at", "expires_at", "revoked_at", "last_used_at"}).
+			AddRow(int64(7), int64(1), "client", "hash", nil, nil, now, nil, nil, nil))
+	mock.ExpectExec("UPDATE app_passwords SET revoked_at").WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+	rec := postForm("/app-passwords/7", "_method=DELETE")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/app-passwords" {
+		t.Fatalf("revoke form = %d %q %q, want the revocation's redirect to /app-passwords", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("revoke form did not revoke the app password: %v", err)
+	}
+
+	expectSession()
+	rec = postForm("/calendars/1", "_method=PUT&name=")
+	if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "name+is+required") {
+		t.Fatalf("rename form = %d %q %q, want the rename handler's missing-name redirect", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+}
+
+// newTestAuthService builds an auth.Service against a stub OpenID provider
+// that serves only its discovery document.
+func newTestAuthService(t *testing.T, cfg *config.Config, st *store.Store) *auth.Service {
+	t.Helper()
+	var issuer string
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"jwks_uri":%q,"userinfo_endpoint":%q}`,
+			issuer, issuer+"/authorize", issuer+"/token", issuer+"/jwks", issuer+"/userinfo")
+	}))
+	t.Cleanup(provider.Close)
+	issuer = provider.URL
+
+	cfg.OAuth.IssuerURL = issuer
+	cfg.OAuth.ClientID = "calcard"
+	service, err := auth.NewService(cfg, st, auth.NewSessionManager(cfg, st))
+	if err != nil {
+		t.Fatalf("auth.NewService() error = %v", err)
+	}
+	return service
 }
 
 func TestNewRouterPublicEndpoints(t *testing.T) {

@@ -150,7 +150,6 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 	}
 	r.Use(middleware.Recoverer)
 	r.Use(requestDeadline(cfg.HTTP.WriteTimeout))
-	r.Use(overrideMethod)
 	r.Use(metrics.Middleware())
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +231,7 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 		r.Post("/calendars", uiHandler.CreateCalendar)
 		r.Put("/calendars/{id}", uiHandler.RenameCalendar)
 		r.Delete("/calendars/{id}", uiHandler.DeleteCalendar)
+		r.Method(http.MethodPost, "/calendars/{id}", formMethods{http.MethodPut: uiHandler.RenameCalendar, http.MethodDelete: uiHandler.DeleteCalendar})
 		r.Post("/calendars/{id}/shares", uiHandler.ShareCalendar)
 		r.Delete("/calendars/{id}/shares/{userId}", uiHandler.UnshareCalendar)
 		r.Post("/calendars/{id}/shares/{userId}/delete", uiHandler.UnshareCalendar) // HTML form fallback
@@ -243,11 +243,13 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 		r.Post("/calendars/{id}/events", uiHandler.CreateEvent)
 		r.Put("/calendars/{id}/events/{uid}", uiHandler.UpdateEvent)
 		r.Delete("/calendars/{id}/events/{uid}", uiHandler.DeleteEvent)
+		r.Method(http.MethodPost, "/calendars/{id}/events/{uid}", formMethods{http.MethodPut: uiHandler.UpdateEvent})
 		r.Post("/calendars/{id}/events/{uid}/delete", uiHandler.DeleteEvent) // HTML form fallback
 
 		r.Post("/addressbooks", uiHandler.CreateAddressBook)
 		r.Put("/addressbooks/{id}", uiHandler.RenameAddressBook)
 		r.Delete("/addressbooks/{id}", uiHandler.DeleteAddressBook)
+		r.Method(http.MethodPost, "/addressbooks/{id}", formMethods{http.MethodPut: uiHandler.RenameAddressBook, http.MethodDelete: uiHandler.DeleteAddressBook})
 		r.Post("/addressbooks/{id}/shares", uiHandler.ShareAddressBook)
 		r.Delete("/addressbooks/{id}/shares/{userId}", uiHandler.UnshareAddressBook)
 		r.Post("/addressbooks/{id}/shares/{userId}/delete", uiHandler.UnshareAddressBook) // HTML form fallback
@@ -259,11 +261,13 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 		r.Post("/addressbooks/{id}/contacts", uiHandler.CreateContact)
 		r.Put("/addressbooks/{id}/contacts/{uid}", uiHandler.UpdateContact)
 		r.Delete("/addressbooks/{id}/contacts/{uid}", uiHandler.DeleteContact)
+		r.Method(http.MethodPost, "/addressbooks/{id}/contacts/{uid}", formMethods{http.MethodPut: uiHandler.UpdateContact})
 		r.Post("/addressbooks/{id}/contacts/{uid}/delete", uiHandler.DeleteContact) // HTML form fallback
 		r.Post("/addressbooks/{id}/contacts/{uid}/move", uiHandler.MoveContact)     // Move contact to another address book
 
 		r.Post("/app-passwords", uiHandler.CreateAppPassword)
 		r.Delete("/app-passwords/{id}", uiHandler.RevokeAppPassword)
+		r.Method(http.MethodPost, "/app-passwords/{id}", formMethods{http.MethodDelete: uiHandler.RevokeAppPassword})
 		r.Post("/app-passwords/{id}/revoke", uiHandler.RevokeAppPassword)
 		r.Post("/app-passwords/{id}/delete", uiHandler.DeleteAppPassword)
 
@@ -408,20 +412,21 @@ func requestDeadline(writeTimeout time.Duration) func(http.Handler) http.Handler
 	}
 }
 
-func overrideMethod(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method := r.Method
-		if r.Method == http.MethodPost {
-			if m := strings.TrimSpace(r.PostFormValue("_method")); m != "" {
-				method = m
-			} else if m := strings.TrimSpace(r.URL.Query().Get("_method")); m != "" {
-				method = m
-			}
-		}
-		switch strings.ToUpper(method) {
-		case http.MethodPut, http.MethodDelete:
-			r.Method = strings.ToUpper(method)
-		}
-		next.ServeHTTP(w, r)
-	})
+// formMethods serves an HTML form's POST with the handler for the method its
+// _method field names, since a form can submit neither PUT nor DELETE. It is
+// mounted only on UI routes, behind the session and CSRF checks. A cross-site
+// page can make a browser POST anywhere with the HTTP Basic credentials it
+// holds, so an override honoured on the DAV or JSON API routes would let that
+// page delete or overwrite a user's data.
+type formMethods map[string]http.HandlerFunc
+
+func (m formMethods) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	method := strings.ToUpper(strings.TrimSpace(r.PostFormValue("_method")))
+	handler, ok := m[method]
+	if !ok {
+		http.Error(w, "unsupported _method", http.StatusBadRequest)
+		return
+	}
+	r.Method = method
+	handler(w, r)
 }
