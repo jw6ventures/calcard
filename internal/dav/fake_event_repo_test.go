@@ -70,17 +70,11 @@ func (f *fakeEventRepo) DeleteByUID(ctx context.Context, calendarID int64, uid s
 }
 
 func (f *fakeEventRepo) GetByUID(ctx context.Context, calendarID int64, uid string) (*store.Event, error) {
-	if len(f.uidLookupSequence) > 0 {
-		event := f.uidLookupSequence[0]
-		f.uidLookupSequence = f.uidLookupSequence[1:]
-		if event == nil {
-			return nil, nil
-		}
-		copy := *event
-		return &copy, nil
+	if event, ok := nextScriptedLookup(&f.uidLookupSequence); ok {
+		return event, nil
 	}
-	if f.getByUIDErr != nil && (f.getByUIDErrKey == "" || f.getByUIDErrKey == f.key(calendarID, uid)) {
-		return nil, f.getByUIDErr
+	if err := scriptedLookupErr(f.getByUIDErr, f.getByUIDErrKey, f.key(calendarID, uid)); err != nil {
+		return nil, err
 	}
 	if ev, ok := f.events[f.key(calendarID, uid)]; ok {
 		copy := *ev
@@ -91,32 +85,13 @@ func (f *fakeEventRepo) GetByUID(ctx context.Context, calendarID int64, uid stri
 
 func (f *fakeEventRepo) GetByResourceName(ctx context.Context, calendarID int64, resourceName string) (*store.Event, error) {
 	f.resourceLookupCount++
-	if len(f.resourceLookupSequence) > 0 {
-		event := f.resourceLookupSequence[0]
-		f.resourceLookupSequence = f.resourceLookupSequence[1:]
-		if event == nil {
-			return nil, nil
-		}
-		copy := *event
-		return &copy, nil
+	if event, ok := nextScriptedLookup(&f.resourceLookupSequence); ok {
+		return event, nil
 	}
-	if f.getByResourceNameErr != nil && (f.getByResourceNameKey == "" || f.getByResourceNameKey == f.key(calendarID, resourceName)) {
-		return nil, f.getByResourceNameErr
+	if err := scriptedLookupErr(f.getByResourceNameErr, f.getByResourceNameKey, f.key(calendarID, resourceName)); err != nil {
+		return nil, err
 	}
-	for _, ev := range f.events {
-		if ev.CalendarID != calendarID {
-			continue
-		}
-		name := ev.ResourceName
-		if name == "" {
-			name = ev.UID
-		}
-		if name == resourceName {
-			copy := *ev
-			return &copy, nil
-		}
-	}
-	return nil, nil
+	return fakeEventFields.byName(f.events, calendarID, resourceName), nil
 }
 
 func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
@@ -124,37 +99,12 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	if f.listByResourceNamesErr != nil {
 		return nil, f.listByResourceNamesErr
 	}
-	wanted := make(map[string]struct{}, len(resourceNames))
-	for _, name := range resourceNames {
-		wanted[name] = struct{}{}
-	}
-	var result []store.Event
-	for _, ev := range f.events {
-		if ev.CalendarID != calendarID {
-			continue
-		}
-		name := ev.ResourceName
-		if name == "" {
-			name = ev.UID
-		}
-		if _, ok := wanted[name]; ok {
-			result = append(result, *ev)
-		}
-	}
-	return result, nil
+	return fakeEventFields.byNames(f.events, calendarID, resourceNames), nil
 }
 
 func (f *fakeEventRepo) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
 	f.listForCalendarCalls++
-	var result []store.Event
-	for _, ev := range f.events {
-		if ev.CalendarID != calendarID {
-			continue
-		}
-		copy := *ev
-		result = append(result, copy)
-	}
-	return result, nil
+	return fakeEventFields.inCollection(f.events, calendarID), nil
 }
 
 func (f *fakeEventRepo) ListForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
@@ -164,12 +114,22 @@ func (f *fakeEventRepo) ListForCalendarPageAfter(ctx context.Context, calendarID
 	}
 	var result []store.Event
 	for _, event := range f.events {
-		if event.CalendarID == calendarID && (event.ID > afterID || afterID == 0 && event.ID == 0) && f.keeps(*event, filter) {
+		if f.onPageAfter(*event, calendarID, afterID, filter) {
 			result = append(result, *event)
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return truncateToLimit(result, limit), nil
+}
+
+func (f *fakeEventRepo) onPageAfter(event store.Event, calendarID, afterID int64, filter store.EventFilter) bool {
+	return event.CalendarID == calendarID && pageCursorAdmits(afterID, event.ID) && f.keeps(event, filter)
+}
+
+// pageCursorAdmits reports whether a row follows the paging cursor afterID. The
+// zero cursor also admits rows whose fixtures left the id unset.
+func pageCursorAdmits(afterID, id int64) bool {
+	return id > afterID || afterID == 0 && id == 0
 }
 
 func (f *fakeEventRepo) ListForCalendarFiltered(ctx context.Context, calendarID int64, filter store.EventFilter) ([]store.Event, error) {
@@ -200,19 +160,14 @@ func (f *fakeEventRepo) keeps(event store.Event, filter store.EventFilter) bool 
 func eventFilterKeeps(event store.Event, filter store.EventFilter) bool {
 	dtstart, dtend := fakeEventColumns(event.RawICAL)
 	recurrenceStart, recurrenceUntil := fakeRecurrenceBounds(event.RawICAL)
-	if filter.Start != nil {
-		latest := firstNonNilTime(recurrenceUntil, dtend)
-		if latest != nil && latest.Before(*filter.Start) {
-			return false
-		}
-	}
-	if filter.End != nil {
-		earliest := firstNonNilTime(recurrenceStart, dtstart)
-		if earliest != nil && earliest.After(*filter.End) {
-			return false
-		}
-	}
-	return true
+	endsBeforeRange := timeBefore(firstNonNilTime(recurrenceUntil, dtend), filter.Start)
+	startsAfterRange := timeBefore(filter.End, firstNonNilTime(recurrenceStart, dtstart))
+	return !endsBeforeRange && !startsAfterRange
+}
+
+// timeBefore reports whether a precedes b, and is false when either is unknown.
+func timeBefore(a, b *time.Time) bool {
+	return a != nil && b != nil && a.Before(*b)
 }
 
 // fakeEventColumns derives the dtstart and dtend columns the way
@@ -281,17 +236,12 @@ func (f *fakeEventRepo) ListChangesAfter(ctx context.Context, calendarID int64, 
 	if f.listChangesErr != nil {
 		return store.SyncChanges[store.Event]{}, f.listChangesErr
 	}
-	var members []store.Event
-	for _, ev := range f.events {
-		if ev.CalendarID == calendarID {
-			members = append(members, *ev)
-		}
-	}
+	members := fakeEventFields.inCollection(f.events, calendarID)
 	var tombstones []store.DeletedResource
 	if removals {
 		tombstones = f.tombstones.collectionTombstones("event", calendarID)
 	}
-	return fakeChangesAfter(members, func(ev store.Event) time.Time { return ev.LastModified }, func(ev store.Event) int64 { return ev.ID }, eventResourceName, tombstones, after, limit), nil
+	return fakeEventFields.changesAfter(members, tombstones, after, limit), nil
 }
 
 func (f *fakeEventRepo) ListRecentByUser(ctx context.Context, userID int64, limit int) ([]store.Event, error) {
@@ -320,26 +270,8 @@ func (f *fakeEventRepo) MoveToCalendar(ctx context.Context, fromCalendarID, toCa
 	if !ok {
 		return nil
 	}
-	for key, existing := range f.events {
-		if existing.CalendarID != toCalendarID || existing.UID == uid {
-			continue
-		}
-		name := existing.ResourceName
-		if name == "" {
-			name = existing.UID
-		}
-		if destResourceName != "" && name == destResourceName {
-			if f.overwriteMoveDeletedRepo != nil {
-				f.overwriteMoveDeletedRepo.deleted = append(f.overwriteMoveDeletedRepo.deleted, store.DeletedResource{
-					ResourceType: "event",
-					CollectionID: toCalendarID,
-					UID:          existing.UID,
-					ResourceName: name,
-					DeletedAt:    time.Now(),
-				})
-			}
-			delete(f.events, key)
-		}
+	if destResourceName != "" {
+		f.evictForMove(toCalendarID, uid, destResourceName)
 	}
 	delete(f.events, oldKey)
 	ev.CalendarID = toCalendarID
@@ -350,13 +282,54 @@ func (f *fakeEventRepo) MoveToCalendar(ctx context.Context, fromCalendarID, toCa
 	return nil
 }
 
+// evictForMove removes the members of a calendar a MOVE overwrites, recording
+// the tombstone the store writes for each.
+func (f *fakeEventRepo) evictForMove(calendarID int64, movedUID, name string) {
+	for _, existing := range fakeEventFields.evict(f.events, calendarID, movedUID, name) {
+		f.overwriteMoveDeletedRepo.recordRemoval(store.DeletedResource{
+			ResourceType: "event",
+			CollectionID: calendarID,
+			UID:          existing.UID,
+			ResourceName: eventResourceName(existing),
+			DeletedAt:    time.Now(),
+		})
+	}
+}
+
 func (f *fakeEventRepo) TransferCalendarObject(ctx context.Context, transfer store.CalendarObjectTransfer) (*store.CalendarObjectTransferResult, error) {
-	if transfer.Operation == store.CalendarObjectCopy && f.copyErr != nil {
-		return nil, f.copyErr
+	if err := f.transferErr(transfer.Operation); err != nil {
+		return nil, err
 	}
-	if transfer.Operation == store.CalendarObjectMove && f.moveErr != nil {
-		return nil, f.moveErr
+	source, err := f.unchangedTransferSource(ctx, transfer)
+	if err != nil {
+		return nil, err
 	}
+	destination, err := f.unchangedTransferDestination(ctx, transfer)
+	if err != nil {
+		return nil, err
+	}
+	if destination != nil && !transfer.Overwrite {
+		return nil, store.ErrPreconditionFailed
+	}
+	if conflict, err := f.transferUIDConflict(ctx, transfer, source); err != nil {
+		return conflict, err
+	}
+	return f.storeTransferred(transfer, source, destination), nil
+}
+
+func (f *fakeEventRepo) transferErr(operation store.CalendarObjectTransferOperation) error {
+	switch operation {
+	case store.CalendarObjectCopy:
+		return f.copyErr
+	case store.CalendarObjectMove:
+		return f.moveErr
+	}
+	return nil
+}
+
+// unchangedTransferSource reads the source the transfer names, failing with
+// store.ErrResourceStateChanged unless it is still the object the request read.
+func (f *fakeEventRepo) unchangedTransferSource(ctx context.Context, transfer store.CalendarObjectTransfer) (*store.Event, error) {
 	source, err := f.GetByResourceName(ctx, transfer.SourceCalendarID, transfer.SourceResourceName)
 	if err != nil {
 		return nil, err
@@ -364,27 +337,56 @@ func (f *fakeEventRepo) TransferCalendarObject(ctx context.Context, transfer sto
 	if source == nil || source.UID != transfer.SourceUID || source.ETag != transfer.ExpectedSourceETag || source.RawICAL != transfer.RawICAL {
 		return nil, store.ErrResourceStateChanged
 	}
+	return source, nil
+}
+
+// unchangedTransferDestination reads the destination the transfer names,
+// failing with store.ErrResourceStateChanged unless it is in the state the
+// request authorized against.
+func (f *fakeEventRepo) unchangedTransferDestination(ctx context.Context, transfer store.CalendarObjectTransfer) (*store.Event, error) {
 	destination, err := f.GetByResourceName(ctx, transfer.DestinationCalendarID, transfer.DestinationResourceName)
 	if err != nil {
 		return nil, err
 	}
-	if transfer.ExpectedDestination.Exists != (destination != nil) || destination != nil && (destination.UID != transfer.ExpectedDestination.UID || destination.ETag != transfer.ExpectedDestination.ETag) {
+	if !transferStateMatches(transfer.ExpectedDestination, destination) {
 		return nil, store.ErrResourceStateChanged
 	}
-	if destination != nil && !transfer.Overwrite {
-		return nil, store.ErrPreconditionFailed
+	return destination, nil
+}
+
+func transferStateMatches(expected store.CalendarObjectTransferState, found *store.Event) bool {
+	if found == nil {
+		return !expected.Exists
 	}
+	return expected.Exists && found.UID == expected.UID && found.ETag == expected.ETag
+}
+
+// transferUIDConflict refuses a transfer that would leave two objects of the
+// destination calendar with the source's UID.
+func (f *fakeEventRepo) transferUIDConflict(ctx context.Context, transfer store.CalendarObjectTransfer, source *store.Event) (*store.CalendarObjectTransferResult, error) {
 	byUID, err := f.GetByUID(ctx, transfer.DestinationCalendarID, source.UID)
 	if err != nil {
 		return nil, err
 	}
-	if byUID != nil && !(byUID.CalendarID == source.CalendarID && eventResourceName(*byUID) == eventResourceName(*source)) && eventResourceName(*byUID) != transfer.DestinationResourceName {
+	if byUID != nil && !transferReplaces(*byUID, *source, transfer.DestinationResourceName) {
 		return &store.CalendarObjectTransferResult{Conflict: byUID}, store.ErrUIDConflict
 	}
 	if transfer.Operation == store.CalendarObjectCopy && transfer.SourceCalendarID == transfer.DestinationCalendarID {
 		return &store.CalendarObjectTransferResult{Conflict: source}, store.ErrUIDConflict
 	}
-	created := destination == nil
+	return nil, nil
+}
+
+// transferReplaces reports whether holder, an object already carrying the
+// source's UID in the destination calendar, is one the transfer itself
+// replaces: the source, or the object at the destination name.
+func transferReplaces(holder, source store.Event, destinationName string) bool {
+	holderName := eventResourceName(holder)
+	isSource := holder.CalendarID == source.CalendarID && holderName == eventResourceName(source)
+	return isSource || holderName == destinationName
+}
+
+func (f *fakeEventRepo) storeTransferred(transfer store.CalendarObjectTransfer, source, destination *store.Event) *store.CalendarObjectTransferResult {
 	if destination != nil {
 		delete(f.events, f.key(destination.CalendarID, destination.UID))
 	}
@@ -401,7 +403,7 @@ func (f *fakeEventRepo) TransferCalendarObject(ctx context.Context, transfer sto
 		f.events = make(map[string]*store.Event)
 	}
 	f.events[f.key(copy.CalendarID, copy.UID)] = &copy
-	return &store.CalendarObjectTransferResult{Event: &copy, Created: created}, nil
+	return &store.CalendarObjectTransferResult{Event: &copy, Created: destination == nil}
 }
 
 type errorEventRepo struct{}

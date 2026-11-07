@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -29,77 +30,100 @@ func (f *fakeCalendarStateCreator) CreateCalendarAndState(ctx context.Context, c
 	if f.beforeCreate != nil {
 		f.beforeCreate()
 	}
-	calendarSnapshot := make(map[int64]*store.Calendar, len(f.calendars.calendars))
-	for id, existing := range f.calendars.calendars {
-		copy := *existing
-		calendarSnapshot[id] = &copy
+	saved := f.snapshot()
+	if !f.lockPreconditionsSatisfied(lockPreconditions) {
+		return nil, store.ErrLockConflict
 	}
-	accessibleSnapshot := append([]store.CalendarAccess(nil), f.calendars.accessible...)
-
-	var deadSnapshot map[string]map[string]store.DeadProperty
-	if f.dead != nil {
-		deadSnapshot = make(map[string]map[string]store.DeadProperty, len(f.dead.properties))
-		for resourcePath, properties := range f.dead.properties {
-			deadSnapshot[resourcePath] = make(map[string]store.DeadProperty, len(properties))
-			for name, property := range properties {
-				deadSnapshot[resourcePath][name] = property
-			}
-		}
-	}
-
-	var lockSnapshot map[string]*store.Lock
-	if f.locks != nil {
-		lockSnapshot = make(map[string]*store.Lock, len(f.locks.locks))
-		for token, lock := range f.locks.locks {
-			copy := *lock
-			lockSnapshot[token] = &copy
-		}
-	}
-
-	restore := func() {
-		f.calendars.calendars = calendarSnapshot
-		f.calendars.accessible = accessibleSnapshot
-		if f.dead != nil {
-			f.dead.properties = deadSnapshot
-		}
-		if f.locks != nil {
-			f.locks.locks = lockSnapshot
-		}
-	}
-
-	if f.locks != nil {
-		locks := make([]store.Lock, 0, len(f.locks.locks))
-		for _, lock := range f.locks.locks {
-			locks = append(locks, *lock)
-		}
-		if !store.LockPreconditionsSatisfied(lockPreconditions, locks) {
-			return nil, store.ErrLockConflict
-		}
-	}
-
 	created, err := f.calendars.Create(ctx, cal)
 	if err != nil {
-		restore()
+		f.restore(saved)
 		return nil, err
 	}
-	statePath := resourcePath(created.ID)
-	if len(dead) != 0 {
-		if f.dead == nil {
-			restore()
-			return nil, store.ErrNotFound
-		}
-		if err := f.dead.Apply(ctx, statePath, dead); err != nil {
-			restore()
-			return nil, err
+	if err := f.attachState(ctx, resourcePath(created.ID), dead, lockPath); err != nil {
+		f.restore(saved)
+		return nil, err
+	}
+	return created, nil
+}
+
+// fakeCalendarState is a deep copy of everything CreateCalendarAndState
+// writes, so a failure part way through can roll it all back as the store's
+// transaction does.
+type fakeCalendarState struct {
+	calendars  map[int64]*store.Calendar
+	accessible []store.CalendarAccess
+	dead       map[string]map[string]store.DeadProperty
+	locks      map[string]*store.Lock
+}
+
+func (f *fakeCalendarStateCreator) snapshot() fakeCalendarState {
+	state := fakeCalendarState{
+		calendars:  make(map[int64]*store.Calendar, len(f.calendars.calendars)),
+		accessible: append([]store.CalendarAccess(nil), f.calendars.accessible...),
+	}
+	for id, existing := range f.calendars.calendars {
+		copy := *existing
+		state.calendars[id] = &copy
+	}
+	if f.dead != nil {
+		state.dead = make(map[string]map[string]store.DeadProperty, len(f.dead.properties))
+		for resourcePath, properties := range f.dead.properties {
+			state.dead[resourcePath] = make(map[string]store.DeadProperty, len(properties))
+			maps.Copy(state.dead[resourcePath], properties)
 		}
 	}
 	if f.locks != nil {
-		if err := f.locks.MoveResourcePath(ctx, lockPath, statePath); err != nil {
-			restore()
-			return nil, err
+		state.locks = make(map[string]*store.Lock, len(f.locks.locks))
+		for token, lock := range f.locks.locks {
+			copy := *lock
+			state.locks[token] = &copy
 		}
 	}
-	return created, nil
+	return state
+}
+
+func (f *fakeCalendarStateCreator) restore(state fakeCalendarState) {
+	f.calendars.calendars = state.calendars
+	f.calendars.accessible = state.accessible
+	if f.dead != nil {
+		f.dead.properties = state.dead
+	}
+	if f.locks != nil {
+		f.locks.locks = state.locks
+	}
+}
+
+func (f *fakeCalendarStateCreator) lockPreconditionsSatisfied(preconditions []store.LockPrecondition) bool {
+	if f.locks == nil {
+		return true
+	}
+	locks := make([]store.Lock, 0, len(f.locks.locks))
+	for _, lock := range f.locks.locks {
+		locks = append(locks, *lock)
+	}
+	return store.LockPreconditionsSatisfied(preconditions, locks)
+}
+
+// attachState applies the new calendar's dead properties and carries the locks
+// held on its pending path over to statePath.
+func (f *fakeCalendarStateCreator) attachState(ctx context.Context, statePath string, dead []store.DeadPropertyMutation, lockPath string) error {
+	if err := f.applyDeadProperties(ctx, statePath, dead); err != nil {
+		return err
+	}
+	if f.locks == nil {
+		return nil
+	}
+	return f.locks.MoveResourcePath(ctx, lockPath, statePath)
+}
+
+func (f *fakeCalendarStateCreator) applyDeadProperties(ctx context.Context, statePath string, dead []store.DeadPropertyMutation) error {
+	if len(dead) == 0 {
+		return nil
+	}
+	if f.dead == nil {
+		return store.ErrNotFound
+	}
+	return f.dead.Apply(ctx, statePath, dead)
 }
 
 func (f *fakeCalendarRepo) GetByID(ctx context.Context, id int64) (*store.Calendar, error) {
@@ -128,36 +152,30 @@ func (f *fakeCalendarRepo) ListAccessible(ctx context.Context, userID int64) ([]
 	if f.accessErr != nil {
 		return nil, f.accessErr
 	}
+	return f.accessibleTo(userID), nil
+}
+
+func (f *fakeCalendarRepo) accessibleTo(userID int64) []store.CalendarAccess {
 	if f.accessibleByUser != nil {
-		return f.accessibleByUser[userID], nil
+		return f.accessibleByUser[userID]
 	}
-	return f.accessible, nil
+	return f.accessible
 }
 
 func (f *fakeCalendarRepo) GetAccessible(ctx context.Context, calendarID, userID int64) (*store.CalendarAccess, error) {
 	if f.accessErr != nil {
 		return nil, f.accessErr
 	}
-	if f.accessibleByUser != nil {
-		for _, c := range f.accessibleByUser[userID] {
-			if c.ID == calendarID {
-				if c.UserID == 0 && !c.Shared {
-					c.UserID = userID
-				}
-				copy := c
-				return &copy, nil
-			}
+	for _, c := range f.accessibleTo(userID) {
+		if c.ID != calendarID {
+			continue
 		}
-		return nil, nil
-	}
-	for _, c := range f.accessible {
-		if c.ID == calendarID {
-			if c.UserID == 0 && !c.Shared {
-				c.UserID = userID
-			}
-			copy := c
-			return &copy, nil
+		// A fixture may leave an owned calendar's owner unset; it is the
+		// requesting user's own.
+		if c.UserID == 0 && !c.Shared {
+			c.UserID = userID
 		}
+		return &c, nil
 	}
 	return nil, nil
 }
@@ -199,20 +217,19 @@ func (f *fakeCalendarRepo) UpdateProperties(ctx context.Context, id int64, props
 	cal.Color = props.Color
 	// The accessible view holds copies, so it is updated alongside the record a
 	// PROPFIND after a PROPPATCH would otherwise read stale.
-	for i := range f.accessible {
-		if f.accessible[i].ID == id {
-			f.accessible[i].Calendar = *cal
-		}
-	}
-	for userID := range f.accessibleByUser {
-		entries := f.accessibleByUser[userID]
-		for i := range entries {
-			if entries[i].ID == id {
-				entries[i].Calendar = *cal
-			}
-		}
+	replaceAccessibleCalendar(f.accessible, id, *cal)
+	for _, entries := range f.accessibleByUser {
+		replaceAccessibleCalendar(entries, id, *cal)
 	}
 	return nil
+}
+
+func replaceAccessibleCalendar(entries []store.CalendarAccess, id int64, cal store.Calendar) {
+	for i := range entries {
+		if entries[i].ID == id {
+			entries[i].Calendar = cal
+		}
+	}
 }
 
 func (f *fakeCalendarRepo) Rename(ctx context.Context, userID, id int64, name string) error {

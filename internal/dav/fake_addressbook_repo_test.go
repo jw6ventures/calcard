@@ -123,3 +123,12 @@ func (f *fakeAddressBookRepo) Delete(ctx context.Context, userID, id int64) erro
 	delete(f.books, id)
 	return nil
 }
+
+func (f *fakeAddressBookRepo) ListAccessible(ctx context.Context, userID int64) ([]store.AddressBook, error) {
+	f.listAccessibleCalls++
+	if f.accessibleByUser != nil {
+		books := f.accessibleByUser[userID]
+		return append([]store.AddressBook(nil), books...), nil
+	}
+	return f.ListByUser(ctx, userID)
+}

@@ -4,56 +4,11 @@ import (
 	"context"
 	"net/http/httptest"
 	"path"
-	"sort"
 	"strings"
 	"testing"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
-
-func (f *fakeACLRepo) ListByResources(_ context.Context, paths []string) ([]store.ACLEntry, error) {
-	f.listByResourcesCalls++
-	if f.listByResourceErr != nil {
-		return nil, f.listByResourceErr
-	}
-	return davTestBatchEntries(f.entries, paths, nil), nil
-}
-
-func (f *fakeACLRepo) ListByResourcesAndPrincipals(_ context.Context, paths, principals []string) ([]store.ACLEntry, error) {
-	f.listScopedACLCalls++
-	if f.listByPrincipalErr != nil {
-		return nil, f.listByPrincipalErr
-	}
-	return davTestBatchEntries(f.entries, paths, principals), nil
-}
-
-func davTestBatchEntries(entries []store.ACLEntry, paths, principals []string) []store.ACLEntry {
-	pathSet := make(map[string]bool, len(paths))
-	for _, value := range paths {
-		pathSet[value] = true
-	}
-	principalSet := make(map[string]bool, len(principals))
-	for _, value := range principals {
-		principalSet[value] = true
-	}
-	var result []store.ACLEntry
-	for _, entry := range entries {
-		if !pathSet[entry.ResourcePath] || (len(principalSet) != 0 && !principalSet[entry.PrincipalHref]) {
-			continue
-		}
-		result = append(result, entry)
-	}
-	return result
-}
-
-func (f *fakeAddressBookRepo) ListAccessible(ctx context.Context, userID int64) ([]store.AddressBook, error) {
-	f.listAccessibleCalls++
-	if f.accessibleByUser != nil {
-		books := f.accessibleByUser[userID]
-		return append([]store.AddressBook(nil), books...), nil
-	}
-	return f.ListByUser(ctx, userID)
-}
 
 func TestDiscoverySeedsCollectionRequestCaches(t *testing.T) {
 	user := &store.User{ID: 1}
@@ -334,35 +289,4 @@ func TestCalendarMultigetFallsBackToResolvedCollectionPrivileges(t *testing.T) {
 	if len(responses) != 1 || responses[0].Status == httpStatusNotFound {
 		t.Fatalf("calendarMultiGet() = %#v, want collection-granted event", responses)
 	}
-}
-
-func (f *fakeContactRepo) ListForBookPageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
-	f.pageLookupCount++
-	if f.listPageErr != nil {
-		return nil, f.listPageErr
-	}
-	contacts, err := f.ListForBook(ctx, bookID)
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(contacts, func(i, j int) bool {
-		if contacts[i].ID != contacts[j].ID {
-			return contacts[i].ID < contacts[j].ID
-		}
-		return contactResourceName(contacts[i]) < contactResourceName(contacts[j])
-	})
-	var result []store.Contact
-	for i := range contacts {
-		if contacts[i].ID == 0 {
-			contacts[i].ID = int64(i + 1)
-		}
-		if contacts[i].ID <= afterID {
-			continue
-		}
-		result = append(result, contacts[i])
-		if len(result) == limit {
-			break
-		}
-	}
-	return result, nil
 }

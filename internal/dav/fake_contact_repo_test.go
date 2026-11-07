@@ -63,8 +63,8 @@ func (f *fakeContactRepo) DeleteByUID(ctx context.Context, addressBookID int64, 
 }
 
 func (f *fakeContactRepo) GetByUID(ctx context.Context, addressBookID int64, uid string) (*store.Contact, error) {
-	if f.getByUIDErr != nil && (f.getByUIDErrKey == "" || f.getByUIDErrKey == f.key(addressBookID, uid)) {
-		return nil, f.getByUIDErr
+	if err := scriptedLookupErr(f.getByUIDErr, f.getByUIDErrKey, f.key(addressBookID, uid)); err != nil {
+		return nil, err
 	}
 	if c, ok := f.contacts[f.key(addressBookID, uid)]; ok {
 		copy := *c
@@ -74,15 +74,7 @@ func (f *fakeContactRepo) GetByUID(ctx context.Context, addressBookID int64, uid
 }
 
 func (f *fakeContactRepo) ListForBook(ctx context.Context, addressBookID int64) ([]store.Contact, error) {
-	var result []store.Contact
-	for _, c := range f.contacts {
-		if c.AddressBookID != addressBookID {
-			continue
-		}
-		copy := *c
-		result = append(result, copy)
-	}
-	return result, nil
+	return fakeContactFields.inCollection(f.contacts, addressBookID), nil
 }
 
 func (f *fakeContactRepo) ListForBookFiltered(ctx context.Context, addressBookID int64, _ store.ContactFilter) ([]store.Contact, error) {
@@ -120,17 +112,12 @@ func (f *fakeContactRepo) ListChangesAfter(ctx context.Context, addressBookID in
 	if f.listChangesErr != nil {
 		return store.SyncChanges[store.Contact]{}, f.listChangesErr
 	}
-	var members []store.Contact
-	for _, c := range f.contacts {
-		if c.AddressBookID == addressBookID {
-			members = append(members, *c)
-		}
-	}
+	members := fakeContactFields.inCollection(f.contacts, addressBookID)
 	var tombstones []store.DeletedResource
 	if removals {
 		tombstones = f.tombstones.collectionTombstones("contact", addressBookID)
 	}
-	return fakeChangesAfter(members, func(c store.Contact) time.Time { return c.LastModified }, func(c store.Contact) int64 { return c.ID }, contactResourceName, tombstones, after, limit), nil
+	return fakeContactFields.changesAfter(members, tombstones, after, limit), nil
 }
 
 func (f *fakeContactRepo) ListRecentByUser(ctx context.Context, userID int64, limit int) ([]store.Contact, error) {
@@ -183,23 +170,10 @@ func truncateToLimit[T any](rows []T, limit int) []T {
 
 func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*store.Contact, error) {
 	f.resourceLookupCount++
-	if f.getByResourceNameErr != nil && (f.getByResourceNameErrKey == "" || f.getByResourceNameErrKey == f.key(addressBookID, resourceName)) {
-		return nil, f.getByResourceNameErr
+	if err := scriptedLookupErr(f.getByResourceNameErr, f.getByResourceNameErrKey, f.key(addressBookID, resourceName)); err != nil {
+		return nil, err
 	}
-	for _, c := range f.contacts {
-		if c.AddressBookID != addressBookID {
-			continue
-		}
-		name := c.ResourceName
-		if name == "" {
-			name = c.UID
-		}
-		if name == resourceName {
-			copy := *c
-			return &copy, nil
-		}
-	}
-	return nil, nil
+	return fakeContactFields.byName(f.contacts, addressBookID, resourceName), nil
 }
 
 func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]store.Contact, error) {
@@ -207,24 +181,7 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID
 	if f.listByResourceNamesErr != nil {
 		return nil, f.listByResourceNamesErr
 	}
-	wanted := make(map[string]struct{}, len(resourceNames))
-	for _, name := range resourceNames {
-		wanted[name] = struct{}{}
-	}
-	var result []store.Contact
-	for _, c := range f.contacts {
-		if c.AddressBookID != addressBookID {
-			continue
-		}
-		name := c.ResourceName
-		if name == "" {
-			name = c.UID
-		}
-		if _, ok := wanted[name]; ok {
-			result = append(result, *c)
-		}
-	}
-	return result, nil
+	return fakeContactFields.byNames(f.contacts, addressBookID, resourceNames), nil
 }
 
 func (f *fakeContactRepo) CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*store.Contact, error) {
@@ -240,18 +197,7 @@ func (f *fakeContactRepo) CopyToAddressBook(ctx context.Context, fromAddressBook
 	if destResourceName != "" {
 		copy.ResourceName = destResourceName
 	}
-	for key, existing := range f.contacts {
-		if existing.AddressBookID != toAddressBookID || existing.UID == copy.UID {
-			continue
-		}
-		name := existing.ResourceName
-		if name == "" {
-			name = existing.UID
-		}
-		if name == copy.ResourceName {
-			delete(f.contacts, key)
-		}
-	}
+	fakeContactFields.evict(f.contacts, toAddressBookID, copy.UID, copy.ResourceName)
 	copy.ETag = newETag
 	f.contacts[f.key(toAddressBookID, copy.UID)] = &copy
 	return &copy, nil
@@ -271,28 +217,52 @@ func (f *fakeContactRepo) MoveToAddressBook(ctx context.Context, fromAddressBook
 	if destResourceName != "" {
 		contact.ResourceName = destResourceName
 	}
-	for key, existing := range f.contacts {
-		if existing.AddressBookID != toAddressBookID || existing.UID == contact.UID {
+	f.evictForMove(toAddressBookID, contact.UID, contact.ResourceName)
+	f.contacts[f.key(toAddressBookID, uid)] = contact
+	return nil
+}
+
+// evictForMove removes the members of an address book a MOVE overwrites,
+// recording the tombstone the store writes for each.
+func (f *fakeContactRepo) evictForMove(addressBookID int64, movedUID, name string) {
+	for _, existing := range fakeContactFields.evict(f.contacts, addressBookID, movedUID, name) {
+		f.overwriteMoveDeletedRepo.recordRemoval(store.DeletedResource{
+			ResourceType: "contact",
+			CollectionID: addressBookID,
+			UID:          existing.UID,
+			ResourceName: contactResourceName(existing),
+			DeletedAt:    time.Now(),
+		})
+	}
+}
+
+func (f *fakeContactRepo) ListForBookPageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
+	f.pageLookupCount++
+	if f.listPageErr != nil {
+		return nil, f.listPageErr
+	}
+	contacts, err := f.ListForBook(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(contacts, func(i, j int) bool {
+		if contacts[i].ID != contacts[j].ID {
+			return contacts[i].ID < contacts[j].ID
+		}
+		return contactResourceName(contacts[i]) < contactResourceName(contacts[j])
+	})
+	var result []store.Contact
+	for i := range contacts {
+		if contacts[i].ID == 0 {
+			contacts[i].ID = int64(i + 1)
+		}
+		if contacts[i].ID <= afterID {
 			continue
 		}
-		name := existing.ResourceName
-		if name == "" {
-			name = existing.UID
-		}
-		if name == contact.ResourceName {
-			if f.overwriteMoveDeletedRepo != nil {
-				f.overwriteMoveDeletedRepo.deleted = append(f.overwriteMoveDeletedRepo.deleted, store.DeletedResource{
-					ResourceType: "contact",
-					CollectionID: toAddressBookID,
-					UID:          existing.UID,
-					ResourceName: name,
-					DeletedAt:    time.Now(),
-				})
-			}
-			delete(f.contacts, key)
+		result = append(result, contacts[i])
+		if len(result) == limit {
+			break
 		}
 	}
-	newKey := f.key(toAddressBookID, uid)
-	f.contacts[newKey] = contact
-	return nil
+	return result, nil
 }
