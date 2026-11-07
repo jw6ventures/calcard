@@ -283,36 +283,42 @@ func TestReportAddressBookMultiGetResolvesAliasHrefWithinNumericRequest(t *testi
 	}
 }
 
-func TestAddressBookReportsFilterDeniedContacts(t *testing.T) {
+// deniedContactsServer serves a shared address book whose "secret" contact is
+// hidden from the reader (principal 2) when denySecret is set.
+func deniedContactsServer(denySecret bool) *DavServer {
 	now := store.Now()
-	user := &store.User{ID: 2, PrimaryEmail: "reader@example.com"}
-
-	newHandler := func(denySecret bool) *DavServer {
-		bookRepo := &fakeAddressBookRepo{
-			books: map[int64]*store.AddressBook{
-				5: {ID: 5, UserID: 1, Name: "Shared Contacts", UpdatedAt: now, CTag: 2},
-			},
-		}
-		contactRepo := &fakeContactRepo{
-			contacts: map[string]*store.Contact{
-				"5:public": {AddressBookID: 5, UID: "public", ResourceName: "public", RawVCard: buildVCard("3.0", "UID:public", "FN:Public"), ETag: "etag-public", LastModified: now},
-				"5:secret": {AddressBookID: 5, UID: "secret", ResourceName: "secret", RawVCard: buildVCard("3.0", "UID:secret", "FN:Secret"), ETag: "etag-secret", LastModified: now},
-			},
-		}
-		entries := []store.ACLEntry{
-			{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-		}
-		if denySecret {
-			entries = append(entries, store.ACLEntry{
-				ResourcePath:  "/dav/addressbooks/5/secret",
-				PrincipalHref: "/dav/principals/2/",
-				IsGrant:       false,
-				Privilege:     "read",
-			})
-		}
-		return &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: &fakeACLRepo{entries: entries}}}
+	bookRepo := &fakeAddressBookRepo{
+		books: map[int64]*store.AddressBook{
+			5: {ID: 5, UserID: 1, Name: "Shared Contacts", UpdatedAt: now, CTag: 2},
+		},
 	}
+	contactRepo := &fakeContactRepo{
+		contacts: map[string]*store.Contact{
+			"5:public": {AddressBookID: 5, UID: "public", ResourceName: "public", RawVCard: buildVCard("3.0", "UID:public", "FN:Public"), ETag: "etag-public", LastModified: now},
+			"5:secret": {AddressBookID: 5, UID: "secret", ResourceName: "secret", RawVCard: buildVCard("3.0", "UID:secret", "FN:Secret"), ETag: "etag-secret", LastModified: now},
+		},
+	}
+	entries := []store.ACLEntry{delegateACE("/dav/addressbooks/5", "read", true)}
+	if denySecret {
+		entries = append(entries, delegateACE("/dav/addressbooks/5/secret", "read", false))
+	}
+	return &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: &fakeACLRepo{entries: entries}}}
+}
 
+// reportDeniedContacts sends body to the shared address book as the reader and
+// returns the multistatus body.
+func reportDeniedContacts(t *testing.T, h *DavServer, body, depth string) string {
+	t.Helper()
+	reader := &store.User{ID: 2, PrimaryEmail: "reader@example.com"}
+	rr := serveDirectAs(h.Report, reader, "REPORT", "/dav/addressbooks/5/", depth, body)
+
+	if rr.Code != http.StatusMultiStatus {
+		t.Fatalf("expected REPORT to succeed, got %d: %s", rr.Code, rr.Body.String())
+	}
+	return rr.Body.String()
+}
+
+func TestAddressBookReportsFilterDeniedContacts(t *testing.T) {
 	tests := []struct {
 		name    string
 		body    string
@@ -352,19 +358,8 @@ func TestAddressBookReportsFilterDeniedContacts(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name+"/positive_includes_visible_resources", func(t *testing.T) {
-			req := httptest.NewRequest("REPORT", "/dav/addressbooks/5/", strings.NewReader(tc.body))
-			if tc.depth != "" {
-				req.Header.Set("Depth", tc.depth)
-			}
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
+			respBody := reportDeniedContacts(t, deniedContactsServer(false), tc.body, tc.depth)
 
-			newHandler(false).Report(rr, req)
-
-			if rr.Code != http.StatusMultiStatus {
-				t.Fatalf("expected REPORT to succeed, got %d: %s", rr.Code, rr.Body.String())
-			}
-			respBody := rr.Body.String()
 			if !strings.Contains(respBody, "UID:public") {
 				t.Fatalf("expected REPORT response to include visible contact data, got %s", respBody)
 			}
@@ -374,19 +369,8 @@ func TestAddressBookReportsFilterDeniedContacts(t *testing.T) {
 		})
 
 		t.Run(tc.name+"/negative_omits_denied_resources", func(t *testing.T) {
-			req := httptest.NewRequest("REPORT", "/dav/addressbooks/5/", strings.NewReader(tc.body))
-			if tc.depth != "" {
-				req.Header.Set("Depth", tc.depth)
-			}
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
+			respBody := reportDeniedContacts(t, deniedContactsServer(true), tc.body, tc.depth)
 
-			newHandler(true).Report(rr, req)
-
-			if rr.Code != http.StatusMultiStatus {
-				t.Fatalf("expected REPORT to succeed, got %d: %s", rr.Code, rr.Body.String())
-			}
-			respBody := rr.Body.String()
 			if !strings.Contains(respBody, "UID:public") {
 				t.Fatalf("expected REPORT response to include visible contact data, got %s", respBody)
 			}

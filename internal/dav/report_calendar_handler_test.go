@@ -199,6 +199,77 @@ func TestReportCalendarQueryReturnsEvents(t *testing.T) {
 	}
 }
 
+var calendarRequestedPropertyCases = []struct {
+	name     string
+	body     string
+	want     []string
+	unwanted []string
+}{
+	{
+		name: "calendar query getetag only",
+		body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
+  <D:prop><D:getetag/></D:prop>
+  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
+</cal:calendar-query>`,
+		want:     []string{"<d:getetag>"},
+		unwanted: []string{"<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
+	},
+	{
+		name: "calendar multiget calendar-data only",
+		body: `<cal:calendar-multiget xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
+  <D:prop><cal:calendar-data/></D:prop>
+  <D:href>/dav/calendars/1/event.ics</D:href>
+</cal:calendar-multiget>`,
+		want:     []string{"<cal:calendar-data>"},
+		unwanted: []string{"<d:getetag>", "<d:resourcetype", "<d:getcontenttype>"},
+	},
+	{
+		name: "calendar sync getetag only",
+		body: `<D:sync-collection xmlns:D="DAV:">
+  <D:sync-token/>
+  <D:prop><D:getetag/></D:prop>
+</D:sync-collection>`,
+		want:     []string{"<d:getetag>"},
+		unwanted: []string{"<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
+	},
+	{
+		name: "calendar query supported report set",
+		body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
+  <D:prop><D:supported-report-set/></D:prop>
+  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
+</cal:calendar-query>`,
+		want:     []string{"<d:supported-report-set>"},
+		unwanted: []string{"<d:getetag>", "<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
+	},
+	{
+		name: "calendar query resource type",
+		body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
+  <D:prop><D:resourcetype/></D:prop>
+  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
+</cal:calendar-query>`,
+		want:     []string{"<d:resourcetype"},
+		unwanted: []string{"<d:getetag>", "<d:getcontenttype>", "<cal:calendar-data>"},
+	},
+	{
+		name: "calendar query lock discovery",
+		body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
+  <D:prop><D:lockdiscovery/></D:prop>
+  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
+</cal:calendar-query>`,
+		want:     []string{"opaquelocktoken:report-lock"},
+		unwanted: []string{"404 Not Found", "<d:getetag>", "<cal:calendar-data>"},
+	},
+	{
+		name: "calendar query unknown property",
+		body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:" xmlns:x="urn:example:unknown">
+  <D:prop><x:mystery/></D:prop>
+  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
+</cal:calendar-query>`,
+		want:     []string{"urn:example:unknown", httpStatusNotFound},
+		unwanted: []string{"<d:getetag>", "<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
+	},
+}
+
 func TestCalendarReportsReturnOnlyRequestedObjectProperties(t *testing.T) {
 	calRepo := &fakeCalendarRepo{
 		accessible: []store.CalendarAccess{
@@ -217,101 +288,13 @@ func TestCalendarReportsReturnOnlyRequestedObjectProperties(t *testing.T) {
 			},
 		},
 	}
-	lockRepo := &fakeLockRepo{locks: map[string]*store.Lock{
-		"opaquelocktoken:report-lock": {
-			Token:          "opaquelocktoken:report-lock",
-			ResourcePath:   "/dav/calendars/1/event",
-			UserID:         1,
-			LockScope:      "exclusive",
-			LockType:       "write",
-			Depth:          "0",
-			TimeoutSeconds: 3600,
-			ExpiresAt:      time.Now().Add(time.Hour),
-		},
-	}}
+	lock := exclusiveWriteLock("opaquelocktoken:report-lock", "/dav/calendars/1/event", 1)
+	lock.TimeoutSeconds = 3600
+	lockRepo := &fakeLockRepo{locks: map[string]*store.Lock{lock.Token: lock}}
 	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo, Locks: lockRepo}}
 	user := &store.User{ID: 1}
 
-	tests := []struct {
-		name       string
-		body       string
-		want       string
-		unwanted   []string
-		responseID string
-	}{
-		{
-			name: "calendar query getetag only",
-			body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
-  <D:prop><D:getetag/></D:prop>
-  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
-</cal:calendar-query>`,
-			want:       "<d:getetag>",
-			unwanted:   []string{"<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-		{
-			name: "calendar multiget calendar-data only",
-			body: `<cal:calendar-multiget xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
-  <D:prop><cal:calendar-data/></D:prop>
-  <D:href>/dav/calendars/1/event.ics</D:href>
-</cal:calendar-multiget>`,
-			want:       "<cal:calendar-data>",
-			unwanted:   []string{"<d:getetag>", "<d:resourcetype", "<d:getcontenttype>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-		{
-			name: "calendar sync getetag only",
-			body: `<D:sync-collection xmlns:D="DAV:">
-  <D:sync-token/>
-  <D:prop><D:getetag/></D:prop>
-</D:sync-collection>`,
-			want:       "<d:getetag>",
-			unwanted:   []string{"<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-		{
-			name: "calendar query supported report set",
-			body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
-  <D:prop><D:supported-report-set/></D:prop>
-  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
-</cal:calendar-query>`,
-			want:       "<d:supported-report-set>",
-			unwanted:   []string{"<d:getetag>", "<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-		{
-			name: "calendar query resource type",
-			body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
-  <D:prop><D:resourcetype/></D:prop>
-  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
-</cal:calendar-query>`,
-			want:       "<d:resourcetype",
-			unwanted:   []string{"<d:getetag>", "<d:getcontenttype>", "<cal:calendar-data>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-		{
-			name: "calendar query lock discovery",
-			body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
-  <D:prop><D:lockdiscovery/></D:prop>
-  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
-</cal:calendar-query>`,
-			want:       "opaquelocktoken:report-lock",
-			unwanted:   []string{"404 Not Found", "<d:getetag>", "<cal:calendar-data>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-		{
-			name: "calendar query unknown property",
-			body: `<cal:calendar-query xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:" xmlns:x="urn:example:unknown">
-  <D:prop><x:mystery/></D:prop>
-  <cal:filter><cal:comp-filter name="VCALENDAR"/></cal:filter>
-</cal:calendar-query>`,
-			want:       "urn:example:unknown",
-			unwanted:   []string{"<d:getetag>", "<d:resourcetype", "<d:getcontenttype>", "<cal:calendar-data>"},
-			responseID: "/dav/calendars/1/event.ics",
-		},
-	}
-
-	for _, tc := range tests {
+	for _, tc := range calendarRequestedPropertyCases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(tc.body))
 			req.Header.Set("Depth", "1")
@@ -323,18 +306,8 @@ func TestCalendarReportsReturnOnlyRequestedObjectProperties(t *testing.T) {
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
 			}
-			objectResponse := davResponseForHref(t, rr.Body.String(), tc.responseID)
-			if !strings.Contains(objectResponse, tc.want) {
-				t.Fatalf("expected requested property %q in %s", tc.want, objectResponse)
-			}
-			if tc.name == "calendar query unknown property" && !strings.Contains(objectResponse, httpStatusNotFound) {
-				t.Fatalf("expected unknown property in a 404 propstat: %s", objectResponse)
-			}
-			for _, unwanted := range tc.unwanted {
-				if strings.Contains(objectResponse, unwanted) {
-					t.Fatalf("unrequested property %q leaked into %s", unwanted, objectResponse)
-				}
-			}
+			objectResponse := davResponseForHref(t, rr.Body.String(), "/dav/calendars/1/event.ics")
+			assertResponseProperties(t, objectResponse, tc.want, tc.unwanted)
 		})
 	}
 }

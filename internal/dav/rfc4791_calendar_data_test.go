@@ -147,23 +147,14 @@ func TestRFC4791_CalendarQuery_CalendarDataComponentFiltering_Works(t *testing.T
 // is therefore conformant, and a server adding back properties the client did
 // not ask for would be the deviation.
 func TestRFC4791_PartialCalendarDataRetrieval(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Test"}, Editor: true},
-		},
+	h, eventRepo := writableCalendarServer()
+	eventRepo.events["1:event"] = &store.Event{
+		CalendarID: 1,
+		UID:        "event",
+		RawICAL: buildCalendarObject(buildVEvent("event",
+			"SUMMARY:Test Event", "DESCRIPTION:Long description here")),
+		ETag: "e",
 	}
-	eventRepo := &fakeEventRepo{
-		events: map[string]*store.Event{
-			"1:event": {
-				CalendarID: 1,
-				UID:        "event",
-				RawICAL: buildCalendarObject(buildVEvent("event",
-					"SUMMARY:Test Event", "DESCRIPTION:Long description here")),
-				ETag: "e",
-			},
-		},
-	}
-	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
 	user := &store.User{ID: 1}
 
 	// §9.6.1: the projection is spelled as nested CALDAV:comp elements. The
@@ -210,12 +201,7 @@ func TestRFC4791_PartialCalendarDataRetrieval(t *testing.T) {
 
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
-			req.Header.Set("Depth", "1")
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
-
-			h.Report(rr, req)
+			rr := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/", "1", body)
 
 			data := decodeMultistatus(t, rr).
 				responseForHref(t, "/dav/calendars/1/event.ics").
@@ -560,11 +546,7 @@ func TestRFC4791_ExpandResolvesFloatingValuesThroughTheReportTimezone(t *testing
 
 	expandedStarts := func(t *testing.T, h *DavServer, body string) []string {
 		t.Helper()
-		req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
-		req.Header.Set("Depth", "1")
-		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		rr := serveDirectAs(h.Report, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
 
 		el := decodeMultistatus(t, rr).
 			responseForHref(t, "/dav/calendars/1/floating.ics").
@@ -588,32 +570,44 @@ func TestRFC4791_ExpandResolvesFloatingValuesThroughTheReportTimezone(t *testing
 	// The range ends at noon UTC. The first instance's 09:00 wall clock is
 	// 09:00Z read as UTC, which is inside it, and 15:00Z read in Chicago, which
 	// is not. So the zone in force decides whether anything comes back at all.
-	t.Run("UTC when neither source names a zone", func(t *testing.T) {
-		got := expandedStarts(t, newServer(nil), queryBody(""))
-		if want := []string{"20240101T090000"}; !slices.Equal(got, want) {
-			t.Errorf("expanded DTSTARTs = %v, want %v", got, want)
-		}
-	})
+	chicago := chicagoVTimezoneObject()
+	utc := vTimezoneObject("UTC")
+	requestTimezone := `<C:timezone>` + grammarChicagoVTimezone() + `</C:timezone>`
+	tests := []struct {
+		name               string
+		collectionTimezone *string
+		requestTimezone    string
+		want               []string
+		why                string
+	}{
+		{
+			name: "UTC when neither source names a zone",
+			want: []string{"20240101T090000"},
+		},
+		{
+			name:            "the request timezone is honoured",
+			requestTimezone: requestTimezone,
+			why:             "09:00 Chicago is outside the requested day",
+		},
+		{
+			name:               "the collection timezone answers when the request names none",
+			collectionTimezone: &chicago,
+			why:                "the collection zone was not consulted",
+		},
+		{
+			name:               "the request timezone outranks the collection one",
+			collectionTimezone: &utc,
+			requestTimezone:    requestTimezone,
+			why:                "the collection zone outranked the request",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := expandedStarts(t, newServer(tt.collectionTimezone), queryBody(tt.requestTimezone))
 
-	t.Run("the request timezone is honoured", func(t *testing.T) {
-		body := queryBody(`<C:timezone>` + grammarChicagoVTimezone() + `</C:timezone>`)
-		if got := expandedStarts(t, newServer(nil), body); len(got) != 0 {
-			t.Errorf("expanded DTSTARTs = %v, want none: 09:00 Chicago is outside the requested day", got)
-		}
-	})
-
-	t.Run("the collection timezone answers when the request names none", func(t *testing.T) {
-		chicago := chicagoVTimezoneObject()
-		if got := expandedStarts(t, newServer(&chicago), queryBody("")); len(got) != 0 {
-			t.Errorf("expanded DTSTARTs = %v, want none: the collection zone was not consulted", got)
-		}
-	})
-
-	t.Run("the request timezone outranks the collection one", func(t *testing.T) {
-		utc := vTimezoneObject("UTC")
-		body := queryBody(`<C:timezone>` + grammarChicagoVTimezone() + `</C:timezone>`)
-		if got := expandedStarts(t, newServer(&utc), body); len(got) != 0 {
-			t.Errorf("expanded DTSTARTs = %v, want none: the collection zone outranked the request", got)
-		}
-	})
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("expanded DTSTARTs = %v, want %v: %s", got, tt.want, tt.why)
+			}
+		})
+	}
 }

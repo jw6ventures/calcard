@@ -271,30 +271,64 @@ func TestRFC4791_CalendarObjectResourceSupportedReportSet(t *testing.T) {
 	}
 
 	// Each advertised report is paired with a body targeting the object resource
-	// and the status a working implementation returns, so a report that gains an
-	// advertisement without gaining an entry fails the exactness check below.
-	cases := map[xml.Name]string{
-		calQN("calendar-query"): `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
-			`<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR">` +
-			`<C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>`,
-		calQN("calendar-multiget"): `<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
-			`<D:prop><D:getetag/></D:prop><D:href>/dav/calendars/1/event.ics</D:href></C:calendar-multiget>`,
-		davQN("expand-property"): `<D:expand-property xmlns:D="DAV:">` +
-			`<D:property name="current-user-principal" namespace="DAV:">` +
-			`<D:property name="displayname" namespace="DAV:"/>` +
-			`</D:property></D:expand-property>`,
-		davQN("acl-principal-prop-set"): `<D:acl-principal-prop-set xmlns:D="DAV:">` +
-			`<D:prop><D:displayname/></D:prop></D:acl-principal-prop-set>`,
-		davQN("principal-property-search"): `<D:principal-property-search xmlns:D="DAV:"><D:property-search>` +
-			`<D:prop><D:displayname/></D:prop><D:match>owner</D:match></D:property-search>` +
-			`<D:apply-to-principal-collection-set/></D:principal-property-search>`,
+	// and the multistatus a working implementation returns, so a report that
+	// gains an advertisement without gaining an entry fails the exactness check
+	// below.
+	type reportCase struct {
+		body  string
+		check func(t *testing.T, ms davMultistatus)
+	}
+	const objectHref = "/dav/calendars/1/event.ics"
+	const principalHref = "/dav/principals/1/"
+	cases := map[xml.Name]reportCase{
+		calQN("calendar-query"): {
+			body: `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
+				`<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR">` +
+				`<C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>`,
+			check: func(t *testing.T, ms davMultistatus) {
+				ms.assertHrefs(t, objectHref)
+				ms.responseForHref(t, objectHref).assertPropStatus(t, davQN("getetag"), http.StatusOK)
+			},
+		},
+		calQN("calendar-multiget"): {
+			body: `<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
+				`<D:prop><D:getetag/></D:prop><D:href>` + objectHref + `</D:href></C:calendar-multiget>`,
+			check: func(t *testing.T, ms davMultistatus) {
+				ms.assertHrefs(t, objectHref)
+				ms.responseForHref(t, objectHref).assertPropStatus(t, davQN("getetag"), http.StatusOK)
+			},
+		},
+		davQN("expand-property"): {
+			body: `<D:expand-property xmlns:D="DAV:">` +
+				`<D:property name="current-user-principal" namespace="DAV:">` +
+				`<D:property name="displayname" namespace="DAV:"/>` +
+				`</D:property></D:expand-property>`,
+			check: func(t *testing.T, ms davMultistatus) {
+				ms.assertHrefs(t, objectHref)
+				ms.responseForHref(t, objectHref).
+					assertPropstatNames(t, http.StatusNotFound, davQN("current-user-principal"))
+			},
+		},
+		davQN("acl-principal-prop-set"): {
+			body: `<D:acl-principal-prop-set xmlns:D="DAV:">` +
+				`<D:prop><D:displayname/></D:prop></D:acl-principal-prop-set>`,
+			check: func(t *testing.T, ms davMultistatus) {
+				ms.assertHrefs(t, principalHref)
+				ms.responseForHref(t, principalHref).assertPropStatus(t, davQN("displayname"), http.StatusOK)
+			},
+		},
+		davQN("principal-property-search"): {
+			body: `<D:principal-property-search xmlns:D="DAV:"><D:property-search>` +
+				`<D:prop><D:displayname/></D:prop><D:match>owner</D:match></D:property-search>` +
+				`<D:apply-to-principal-collection-set/></D:principal-property-search>`,
+			check: func(t *testing.T, ms davMultistatus) { ms.assertHrefs(t, principalHref) },
+		},
 	}
 
 	h, user := newServer()
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/event.ics", "d:supported-report-set"))
-	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
-	advertised := resp.supportedReports(t)
+	h.Propfind(rr, newCalendarPropfind(t, user, objectHref, "d:supported-report-set"))
+	advertised := decodeMultistatus(t, rr).responseForHref(t, objectHref).supportedReports(t)
 
 	known := make([]xml.Name, 0, len(cases))
 	for name := range cases {
@@ -307,35 +341,12 @@ func TestRFC4791_CalendarObjectResourceSupportedReportSet(t *testing.T) {
 	for _, name := range advertised {
 		t.Run(name.Local, func(t *testing.T) {
 			h, user := newServer()
-			req := httptest.NewRequest("REPORT", "/dav/calendars/1/event.ics", strings.NewReader(cases[name]))
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
-
-			h.Report(rr, req)
+			rr := serveDirectAs(h.Report, user, "REPORT", objectHref, "", cases[name].body)
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("%s on a calendar object resource = %d, want 207; body: %s", qnString(name), rr.Code, rr.Body.String())
 			}
-			ms := decodeMultistatus(t, rr)
-			if name == davQN("acl-principal-prop-set") {
-				ms.assertHrefs(t, "/dav/principals/1/")
-				ms.responseForHref(t, "/dav/principals/1/").
-					assertPropStatus(t, davQN("displayname"), http.StatusOK)
-				return
-			}
-			if name == davQN("principal-property-search") {
-				ms.assertHrefs(t, "/dav/principals/1/")
-				return
-			}
-			if name == davQN("expand-property") {
-				ms.assertHrefs(t, "/dav/calendars/1/event.ics")
-				ms.responseForHref(t, "/dav/calendars/1/event.ics").
-					assertPropstatNames(t, http.StatusNotFound, davQN("current-user-principal"))
-				return
-			}
-			ms.assertHrefs(t, "/dav/calendars/1/event.ics")
-			ms.responseForHref(t, "/dav/calendars/1/event.ics").
-				assertPropStatus(t, davQN("getetag"), http.StatusOK)
+			cases[name].check(t, decodeMultistatus(t, rr))
 		})
 	}
 }

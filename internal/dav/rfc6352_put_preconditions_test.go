@@ -54,3 +54,117 @@ func TestRFC6352_UIDConflictIncludesHref(t *testing.T) {
 		}
 	})
 }
+
+// conditionalPutCase is one PUT, optionally onto an existing alice contact
+// whose stored ETag is existingETag.
+type conditionalPutCase struct {
+	name           string
+	existingETag   string // empty leaves the address book empty
+	target         string
+	card           string
+	header         map[string]string
+	wantStatus     int
+	wantStrongETag bool
+}
+
+func (tc conditionalPutCase) check(t *testing.T) {
+	t.Helper()
+	var contacts map[string]*store.Contact
+	if tc.existingETag != "" {
+		contacts = map[string]*store.Contact{
+			"5:alice": {AddressBookID: 5, UID: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: tc.existingETag},
+		}
+	}
+	rr := putVCardAs(addressBookServer(0, contacts), &store.User{ID: 1}, tc.target, tc.card, tc.header)
+	if rr.Code != tc.wantStatus {
+		t.Fatalf("RFC 6352 Section 6.3.2: PUT with %v got %d, want %d", tc.header, rr.Code, tc.wantStatus)
+	}
+	if tc.wantStrongETag {
+		assertStrongETag(t, rr.Header().Get("ETag"), "RFC 6352 Section 6.3.2.3: a successful PUT storing octet-equivalent data returns a strong ETag")
+	}
+}
+
+func TestRFC6352_ConditionalPut(t *testing.T) {
+	cases := []conditionalPutCase{
+		{
+			name:       "Section6_3_2_PutCreatesNewResourceOnUnmappedURI",
+			target:     "/dav/addressbooks/5/alice.vcf",
+			card:       buildVCard("3.0", "UID:alice", "FN:Alice Example", "EMAIL:alice@example.com"),
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:       "Section6_3_2_IfNoneMatchStarCreatesNewResource",
+			target:     "/dav/addressbooks/5/new.vcf",
+			card:       buildVCard("3.0", "UID:new-uid", "FN:New Contact"),
+			header:     map[string]string{"If-None-Match": "*"},
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:         "Section6_3_2_IfNoneMatchStarFailsOnExistingResource",
+			existingETag: "old",
+			target:       "/dav/addressbooks/5/alice.vcf",
+			card:         buildVCard("3.0", "UID:alice", "FN:Alice Updated"),
+			header:       map[string]string{"If-None-Match": "*"},
+			wantStatus:   http.StatusPreconditionFailed,
+		},
+		{
+			name:         "Section6_3_2_IfMatchRequiresMatchingETag",
+			existingETag: "correct-etag",
+			target:       "/dav/addressbooks/5/alice.vcf",
+			card:         buildVCard("3.0", "UID:alice", "FN:Alice Updated"),
+			header:       map[string]string{"If-Match": `"wrong-etag"`},
+			wantStatus:   http.StatusPreconditionFailed,
+		},
+		{
+			name:           "Section6_3_2_Section6_3_2_3_IfMatchSuccessReturnsStrongETag",
+			existingETag:   "old-etag",
+			target:         "/dav/addressbooks/5/alice.vcf",
+			card:           buildVCard("3.0", "UID:alice", "FN:Alice Updated", "EMAIL:alice@example.com"),
+			header:         map[string]string{"If-Match": `"old-etag"`},
+			wantStatus:     http.StatusNoContent,
+			wantStrongETag: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.check)
+	}
+}
+
+func TestRFC6352_PutUIDPreconditions(t *testing.T) {
+	t.Run("Section5_1_Section6_3_2_1_DuplicateUIDAcrossResourcesRejected", func(t *testing.T) {
+		h := addressBookServer(0, nil)
+		owner := &store.User{ID: 1}
+		createOnly := map[string]string{"If-None-Match": "*"}
+		mustPutCreated(t, h, owner, "/dav/addressbooks/5/first.vcf", buildVCard("3.0", "UID:shared-uid", "FN:First Contact"), createOnly)
+
+		rr := putVCardAs(h, owner, "/dav/addressbooks/5/second.vcf", buildVCard("3.0", "UID:shared-uid", "FN:Second Contact"), createOnly)
+
+		assertCardDAVPreconditionStatus(t, rr, http.StatusConflict, "no-uid-conflict")
+	})
+
+	t.Run("Section6_3_2_1_ChangingUIDOfExistingResourceRejected", func(t *testing.T) {
+		h := addressBookServer(0, nil)
+		owner := &store.User{ID: 1}
+		etag := mustPutCreated(t, h, owner, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Example"), nil)
+		if etag == "" {
+			t.Fatalf("initial PUT should return ETag")
+		}
+
+		rr := putVCardAs(h, owner, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:different-uid", "FN:Alice Example"), map[string]string{"If-Match": etag})
+
+		assertCardDAVPreconditionStatus(t, rr, http.StatusConflict, "no-uid-conflict")
+	})
+}
+
+func TestRFC6352_PutMaxResourceSize(t *testing.T) {
+	t.Run("Section6_3_2_1_RejectsResourcesExceedingMaxResourceSize", func(t *testing.T) {
+		oversized := buildVCard("3.0", "UID:alice", "FN:"+strings.Repeat("A", int(maxDAVBodyBytes)))
+
+		rr := putVCardAs(addressBookServer(0, nil), &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", oversized, nil)
+
+		if rr.Code != http.StatusRequestEntityTooLarge && rr.Code != http.StatusForbidden {
+			t.Errorf("RFC 6352 Section 6.3.2.1: PUT exceeding max-resource-size must return 413 or 403, got %d", rr.Code)
+		}
+		assertCardDAVErrorBody(t, rr.Body.String(), "max-resource-size")
+	})
+}

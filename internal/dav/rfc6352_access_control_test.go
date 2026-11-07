@@ -87,89 +87,40 @@ func TestRFC6352_AddressBookSecuritySemantics(t *testing.T) {
 			"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice Example"), ETag: "etag-a", LastModified: now},
 		},
 	}
+	readerGrant := []store.ACLEntry{
+		{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
+	}
+	publicGrant := []store.ACLEntry{
+		{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "DAV:all", IsGrant: true, Privilege: "read"},
+	}
 
-	t.Run("Section13_PrivateAddressBooksAreNotReadableByOtherAuthenticatedUsers", func(t *testing.T) {
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo}}
+	tests := []struct {
+		name       string
+		acl        []store.ACLEntry
+		user       *store.User
+		wantStatus int
+		why        string
+	}{
+		{"Section13_PrivateAddressBooksAreNotReadableByOtherAuthenticatedUsers", nil, reader, http.StatusNotFound, "RFC 6352 Section 13: private address books should only be readable by the owner unless shared"},
+		{"Section13_SharingAllowsSpecifiedAuthenticatedReaders", readerGrant, reader, http.StatusOK, "RFC 6352 Section 13: shared address books should be readable by explicitly granted authenticated users"},
+		{"Section13_PrivateAndSharedAddressBooksRejectUnauthenticatedReaders", readerGrant, nil, http.StatusUnauthorized, "RFC 6352 Section 13: private and shared address books MUST NOT be accessible by unauthenticated users"},
+		{"Section13_PublicAddressBooksAllowAuthenticatedReaders", publicGrant, reader, http.StatusOK, "RFC 6352 Section 13: public address books should be readable by authenticated users"},
+		{"Section13_DAVSurfaceRejectsUnauthenticatedRequestsEvenForPublicACLs", publicGrant, nil, http.StatusUnauthorized, "Server policy: the DAV surface remains authenticated even when DAV:all grants read"},
+	}
 
-		req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		req = req.WithContext(auth.WithUser(req.Context(), reader))
-		rr := httptest.NewRecorder()
-		h.Get(rr, req)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &store.Store{AddressBooks: bookRepo, Contacts: contactRepo}
+			if tc.acl != nil {
+				st.ACLEntries = &fakeACLRepo{entries: tc.acl}
+			}
+			h := &DavServer{store: st}
 
-		if rr.Code != http.StatusNotFound {
-			t.Fatalf("RFC 6352 Section 13: private address books should only be readable by the owner unless shared, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
+			rr := serveDirectAs(h.Get, tc.user, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
 
-	t.Run("Section13_SharingAllowsSpecifiedAuthenticatedReaders", func(t *testing.T) {
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-			},
-		}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
-
-		req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		req = req.WithContext(auth.WithUser(req.Context(), reader))
-		rr := httptest.NewRecorder()
-		h.Get(rr, req)
-
-		if rr.Code != http.StatusOK {
-			t.Fatalf("RFC 6352 Section 13: shared address books should be readable by explicitly granted authenticated users, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("Section13_PrivateAndSharedAddressBooksRejectUnauthenticatedReaders", func(t *testing.T) {
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-			},
-		}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
-
-		req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		rr := httptest.NewRecorder()
-		h.Get(rr, req)
-
-		if rr.Code != http.StatusUnauthorized {
-			t.Fatalf("RFC 6352 Section 13: private and shared address books MUST NOT be accessible by unauthenticated users, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("Section13_PublicAddressBooksAllowAuthenticatedReaders", func(t *testing.T) {
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "DAV:all", IsGrant: true, Privilege: "read"},
-			},
-		}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
-
-		req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		req = req.WithContext(auth.WithUser(req.Context(), reader))
-		rr := httptest.NewRecorder()
-		h.Get(rr, req)
-
-		if rr.Code != http.StatusOK {
-			t.Fatalf("RFC 6352 Section 13: public address books should be readable by authenticated users, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("Section13_DAVSurfaceRejectsUnauthenticatedRequestsEvenForPublicACLs", func(t *testing.T) {
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "DAV:all", IsGrant: true, Privilege: "read"},
-			},
-		}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
-
-		req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		rr := httptest.NewRecorder()
-		h.Get(rr, req)
-
-		if rr.Code != http.StatusUnauthorized {
-			t.Fatalf("Server policy: the DAV surface remains authenticated even when DAV:all grants read, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
+			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, status: tc.wantStatus})
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -178,90 +129,67 @@ func TestRFC6352_AddressBookSecuritySemantics(t *testing.T) {
 
 func TestRFC6352_ACLDenyBlocksPutDelete(t *testing.T) {
 	user := &store.User{ID: 2, PrimaryEmail: "reader@example.com"}
-	now := store.Now()
+	tests := []struct {
+		name       string
+		existing   bool
+		entry      store.ACLEntry
+		put        string
+		wantStatus int
+		why        string
+	}{
+		{
+			name:       "DenyBindBlocksPUT",
+			entry:      store.ACLEntry{IsGrant: false, Privilege: "bind"},
+			put:        buildVCard("3.0", "UID:alice", "FN:Alice"),
+			wantStatus: http.StatusForbidden,
+			why:        "RFC 3744: deny bind ACE must block PUT (new resource creation)",
+		},
+		{
+			name:       "DenyUnbindBlocksDELETE",
+			existing:   true,
+			entry:      store.ACLEntry{IsGrant: false, Privilege: "unbind"},
+			wantStatus: http.StatusForbidden,
+			why:        "RFC 3744: deny unbind ACE must block DELETE",
+		},
+		{
+			name:       "GrantWriteContentAllowsPUTUpdate",
+			existing:   true,
+			entry:      store.ACLEntry{IsGrant: true, Privilege: "write-content"},
+			put:        buildVCard("3.0", "UID:alice", "FN:Alice Updated"),
+			wantStatus: http.StatusNoContent,
+			why:        "RFC 3744: grant write-content ACE must allow PUT updates",
+		},
+	}
 
-	t.Run("DenyBindBlocksPUT", func(t *testing.T) {
-		bookRepo := &fakeAddressBookRepo{
-			books: map[int64]*store.AddressBook{
-				5: {ID: 5, UserID: 1, Name: "Shared Contacts", UpdatedAt: now},
-			},
-		}
-		contactRepo := &fakeContactRepo{contacts: map[string]*store.Contact{}}
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "bind"},
-			},
-		}
-		lockRepo := &fakeLockRepo{}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo, Locks: lockRepo}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.entry.ResourcePath = "/dav/addressbooks/5"
+			tc.entry.PrincipalHref = "/dav/principals/2/"
+			contacts := map[string]*store.Contact{}
+			if tc.existing {
+				contacts["5:alice"] = &store.Contact{AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-a"}
+			}
+			bookRepo := &fakeAddressBookRepo{
+				books: map[int64]*store.AddressBook{
+					5: {ID: 5, UserID: 1, Name: "Shared Contacts", UpdatedAt: store.Now()},
+				},
+			}
+			h := &DavServer{store: &store.Store{
+				AddressBooks:     bookRepo,
+				Contacts:         &fakeContactRepo{contacts: contacts},
+				ACLEntries:       &fakeACLRepo{entries: []store.ACLEntry{tc.entry}},
+				Locks:            &fakeLockRepo{},
+				DeletedResources: &fakeDeletedResourceRepo{},
+			}}
 
-		vcard := buildVCard("3.0", "UID:alice", "FN:Alice")
-		req := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(vcard))
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
-		h.Put(rr, req)
+			var rr *httptest.ResponseRecorder
+			if tc.put != "" {
+				rr = putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", tc.put, nil)
+			} else {
+				rr = serveDirectAs(h.Delete, user, http.MethodDelete, "/dav/addressbooks/5/alice.vcf", "", "")
+			}
 
-		if rr.Code != http.StatusForbidden {
-			t.Fatalf("RFC 3744: deny bind ACE must block PUT (new resource creation), got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("DenyUnbindBlocksDELETE", func(t *testing.T) {
-		bookRepo := &fakeAddressBookRepo{
-			books: map[int64]*store.AddressBook{
-				5: {ID: 5, UserID: 1, Name: "Shared Contacts", UpdatedAt: now},
-			},
-		}
-		contactRepo := &fakeContactRepo{
-			contacts: map[string]*store.Contact{
-				"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-a"},
-			},
-		}
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "unbind"},
-			},
-		}
-		lockRepo := &fakeLockRepo{}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo, Locks: lockRepo}}
-
-		req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.vcf", nil)
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
-		h.Delete(rr, req)
-
-		if rr.Code != http.StatusForbidden {
-			t.Fatalf("RFC 3744: deny unbind ACE must block DELETE, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("GrantWriteContentAllowsPUTUpdate", func(t *testing.T) {
-		bookRepo := &fakeAddressBookRepo{
-			books: map[int64]*store.AddressBook{
-				5: {ID: 5, UserID: 1, Name: "Shared Contacts", UpdatedAt: now},
-			},
-		}
-		contactRepo := &fakeContactRepo{
-			contacts: map[string]*store.Contact{
-				"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-a"},
-			},
-		}
-		aclRepo := &fakeACLRepo{
-			entries: []store.ACLEntry{
-				{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "write-content"},
-			},
-		}
-		lockRepo := &fakeLockRepo{}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo, Locks: lockRepo, DeletedResources: &fakeDeletedResourceRepo{}}}
-
-		vcard := buildVCard("3.0", "UID:alice", "FN:Alice Updated")
-		req := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(vcard))
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusNoContent {
-			t.Fatalf("RFC 3744: grant write-content ACE must allow PUT updates, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
+			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, status: tc.wantStatus})
+		})
+	}
 }

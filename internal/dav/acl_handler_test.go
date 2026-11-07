@@ -50,14 +50,46 @@ func TestACLNormalizesPrincipalHrefWithoutTrailingSlash(t *testing.T) {
 	}
 }
 
-func TestACLRejectsInvalidPrivileges(t *testing.T) {
+// assertACLRejectedLeavesEntriesUnchanged sends body as an ACL request against an
+// address book whose only entry grants read to principal 9, and fails unless
+// the request is answered with wantStatus and that entry is still the only one.
+func assertACLRejectedLeavesEntriesUnchanged(t *testing.T, body string, wantStatus int) {
+	t.Helper()
 	owner := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
 	bookRepo := &fakeAddressBookRepo{
 		books: map[int64]*store.AddressBook{
 			5: {ID: 5, UserID: owner.ID, Name: "Shared Contacts"},
 		},
 	}
+	aclRepo := &fakeACLRepo{
+		entries: []store.ACLEntry{{
+			ResourcePath:  "/dav/addressbooks/5",
+			PrincipalHref: "/dav/principals/9/",
+			IsGrant:       true,
+			Privilege:     "read",
+		}},
+	}
+	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, ACLEntries: aclRepo}}
 
+	req := httptest.NewRequest("ACL", "/dav/addressbooks/5/", strings.NewReader(body))
+	req = req.WithContext(auth.WithUser(req.Context(), owner))
+	rr := httptest.NewRecorder()
+	h.Acl(rr, req)
+
+	if rr.Code != wantStatus {
+		t.Fatalf("expected ACL to reject invalid privilege with %d, got %d: %s", wantStatus, rr.Code, rr.Body.String())
+	}
+
+	entries, err := aclRepo.ListByResource(context.Background(), "/dav/addressbooks/5")
+	if err != nil {
+		t.Fatalf("ListByResource() error = %v", err)
+	}
+	if len(entries) != 1 || entries[0].PrincipalHref != "/dav/principals/9/" || entries[0].Privilege != "read" {
+		t.Fatalf("expected invalid ACL request to leave stored entries unchanged, got %#v", entries)
+	}
+}
+
+func TestACLRejectsInvalidPrivileges(t *testing.T) {
 	tests := []struct {
 		name       string
 		body       string
@@ -111,32 +143,7 @@ func TestACLRejectsInvalidPrivileges(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			aclRepo := &fakeACLRepo{
-				entries: []store.ACLEntry{{
-					ResourcePath:  "/dav/addressbooks/5",
-					PrincipalHref: "/dav/principals/9/",
-					IsGrant:       true,
-					Privilege:     "read",
-				}},
-			}
-			h := &DavServer{store: &store.Store{AddressBooks: bookRepo, ACLEntries: aclRepo}}
-
-			req := httptest.NewRequest("ACL", "/dav/addressbooks/5/", strings.NewReader(tc.body))
-			req = req.WithContext(auth.WithUser(req.Context(), owner))
-			rr := httptest.NewRecorder()
-			h.Acl(rr, req)
-
-			if rr.Code != tc.wantStatus {
-				t.Fatalf("expected ACL to reject invalid privilege with %d, got %d: %s", tc.wantStatus, rr.Code, rr.Body.String())
-			}
-
-			entries, err := aclRepo.ListByResource(context.Background(), "/dav/addressbooks/5")
-			if err != nil {
-				t.Fatalf("ListByResource() error = %v", err)
-			}
-			if len(entries) != 1 || entries[0].PrincipalHref != "/dav/principals/9/" || entries[0].Privilege != "read" {
-				t.Fatalf("expected invalid ACL request to leave stored entries unchanged, got %#v", entries)
-			}
+			assertACLRejectedLeavesEntriesUnchanged(t, tc.body, tc.wantStatus)
 		})
 	}
 }
@@ -391,303 +398,216 @@ func TestBuildACLPropFromEntriesSeparatesGrantAndDenyACEs(t *testing.T) {
 	}
 }
 
+func TestACLCanonicalizesAddressBookAliases(t *testing.T) {
+	t.Run("acl alias grants apply to canonical path", func(t *testing.T) {
+		owner := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
+		reader := &store.User{ID: 2, PrimaryEmail: "reader@example.com"}
+		bookRepo := &fakeAddressBookRepo{
+			books: map[int64]*store.AddressBook{
+				5: {ID: 5, UserID: owner.ID, Name: "Contacts"},
+			},
+		}
+		contactRepo := &fakeContactRepo{
+			contacts: map[string]*store.Contact{
+				"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-a"},
+			},
+		}
+		aclRepo := &fakeACLRepo{}
+		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
+
+		body := `<?xml version="1.0" encoding="utf-8"?>
+<D:acl xmlns:D="DAV:">
+  <D:ace>
+    <D:principal><D:href>/dav/principals/2/</D:href></D:principal>
+    <D:grant><D:privilege><D:read/></D:privilege></D:grant>
+  </D:ace>
+</D:acl>`
+
+		aclReq := httptest.NewRequest("ACL", "/dav/addressbooks/Contacts/", strings.NewReader(body))
+		aclReq = aclReq.WithContext(auth.WithUser(aclReq.Context(), owner))
+		aclRR := httptest.NewRecorder()
+		h.Acl(aclRR, aclReq)
+
+		if aclRR.Code != http.StatusOK {
+			t.Fatalf("expected ACL to succeed, got %d: %s", aclRR.Code, aclRR.Body.String())
+		}
+		entries, err := aclRepo.ListByResource(context.Background(), "/dav/addressbooks/5")
+		if err != nil {
+			t.Fatalf("ListByResource() error = %v", err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("expected ACL to be stored on canonical path, got %#v", entries)
+		}
+
+		getRR := serveDirectAs(h.Get, reader, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
+
+		if getRR.Code != http.StatusOK {
+			t.Fatalf("expected canonical GET to honor alias ACL grant, got %d: %s", getRR.Code, getRR.Body.String())
+		}
+	})
+}
+
+type calendarACLWriteCase struct {
+	name string
+	// shared, when set, makes the delegate a sharee of the calendar with these
+	// privileges; otherwise the delegate has no share and only the ACL entries
+	// can authorize it.
+	shared     *store.CalendarPrivileges
+	existing   *store.Event
+	acl        []store.ACLEntry
+	method     string
+	wantStatus int
+	wantBody   []string
+	why        string
+}
+
+func calendarACLWriteCases() []calendarACLWriteCase {
+	oldEvent := func() *store.Event {
+		return &store.Event{CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "OLD", ETag: "old-etag"}
+	}
+	currentEvent := func() *store.Event {
+		return &store.Event{CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "ICAL", ETag: "current"}
+	}
+	return []calendarACLWriteCase{
+		{
+			name:       "read-only grant cannot create event",
+			acl:        []store.ACLEntry{delegateACE("/dav/calendars/2", "read", true)},
+			method:     http.MethodPut,
+			wantStatus: http.StatusForbidden,
+			why:        "read-only delegate PUT to be forbidden",
+		},
+		{
+			name: "bind grant can create event",
+			acl: []store.ACLEntry{
+				delegateACE("/dav/calendars/2", "read", true),
+				delegateACE("/dav/calendars/2", "bind", true),
+			},
+			method:     http.MethodPut,
+			wantStatus: http.StatusCreated,
+			why:        "bind grant to allow calendar PUT create",
+		},
+		{
+			name:     "write-content grant can modify existing event",
+			existing: oldEvent(),
+			acl: []store.ACLEntry{
+				delegateACE("/dav/calendars/2", "read", true),
+				delegateACE("/dav/calendars/2", "write-content", true),
+			},
+			method:     http.MethodPut,
+			wantStatus: http.StatusNoContent,
+			why:        "write-content grant to allow calendar PUT update",
+		},
+		{
+			name:       "object-level write-content grant can modify existing event without collection access",
+			existing:   oldEvent(),
+			acl:        []store.ACLEntry{delegateACE("/dav/calendars/2/event", "write-content", true)},
+			method:     http.MethodPut,
+			wantStatus: http.StatusNoContent,
+			why:        "object-level write-content grant to allow calendar PUT update",
+		},
+		{
+			name:     "object-level write-content deny blocks existing event update despite collection grant",
+			shared:   &store.CalendarPrivileges{Read: true, WriteContent: true},
+			existing: oldEvent(),
+			acl: []store.ACLEntry{
+				delegateACE("/dav/calendars/2", "read", true),
+				delegateACE("/dav/calendars/2", "write-content", true),
+				delegateACE("/dav/calendars/2/event", "write-content", false),
+			},
+			method:     http.MethodPut,
+			wantStatus: http.StatusForbidden,
+			why:        "object-level deny to block calendar PUT update",
+		},
+		{
+			name:     "unbind grant can delete existing event",
+			existing: currentEvent(),
+			acl: []store.ACLEntry{
+				delegateACE("/dav/calendars/2", "read", true),
+				delegateACE("/dav/calendars/2", "unbind", true),
+			},
+			method:     http.MethodDelete,
+			wantStatus: http.StatusNoContent,
+			why:        "unbind grant to allow calendar DELETE",
+		},
+		{
+			name:       "object-level unbind grant cannot replace parent collection privilege",
+			existing:   currentEvent(),
+			acl:        []store.ACLEntry{delegateACE("/dav/calendars/2/event", "unbind", true)},
+			method:     http.MethodDelete,
+			wantStatus: http.StatusForbidden,
+			wantBody:   []string{"<D:unbind/>", "/dav/calendars/2"},
+			why:        "DELETE to require unbind on the parent collection",
+		},
+		{
+			name:     "object-level unbind deny does not override parent collection grant",
+			shared:   &store.CalendarPrivileges{Read: true, Unbind: true},
+			existing: currentEvent(),
+			acl: []store.ACLEntry{
+				delegateACE("/dav/calendars/2", "read", true),
+				delegateACE("/dav/calendars/2", "unbind", true),
+				delegateACE("/dav/calendars/2/event", "unbind", false),
+			},
+			method:     http.MethodDelete,
+			wantStatus: http.StatusNoContent,
+			why:        "parent collection unbind grant to allow calendar DELETE",
+		},
+	}
+}
+
+func (tc calendarACLWriteCase) serve(owner, delegate *store.User) *httptest.ResponseRecorder {
+	calendar := store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}
+	access := store.CalendarAccess{Calendar: calendar, Editor: true}
+	accessUser := owner
+	if tc.shared != nil {
+		access.Shared = true
+		access.Privileges = *tc.shared
+		accessUser = delegate
+	}
+	events := map[string]*store.Event{}
+	if tc.existing != nil {
+		events["2:event"] = tc.existing
+	}
+	h := &DavServer{store: &store.Store{
+		Calendars: &fakeCalendarRepo{
+			accessibleByUser: map[int64][]store.CalendarAccess{accessUser.ID: {access}},
+			calendars:        map[int64]*store.Calendar{2: &calendar},
+		},
+		Events:     &fakeEventRepo{events: events},
+		ACLEntries: &fakeACLRepo{entries: tc.acl},
+	}}
+
+	rr := httptest.NewRecorder()
+	if tc.method == http.MethodDelete {
+		req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
+		req.Header.Set("If-Match", `"current"`)
+		h.Delete(rr, req.WithContext(auth.WithUser(req.Context(), delegate)))
+		return rr
+	}
+	icalData := buildCalendarObject(buildVEvent("event", "DTSTART:20240601T100000Z"))
+	req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
+	if tc.existing != nil {
+		req.Header.Set("If-Match", `"old-etag"`)
+	}
+	h.Put(rr, req.WithContext(auth.WithUser(req.Context(), delegate)))
+	return rr
+}
+
 func TestCalendarCollectionACLControlsWriteOperations(t *testing.T) {
 	owner := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
 	delegate := &store.User{ID: 2, PrimaryEmail: "delegate@example.com"}
-	icalData := buildCalendarObject(buildVEvent("event", "DTSTART:20240601T100000Z"))
 
-	t.Run("read-only grant cannot create event", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				owner.ID: {
-					{Calendar: store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}, Editor: true},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{events: map[string]*store.Event{}}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-			}},
-		}}
+	for _, tc := range calendarACLWriteCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := tc.serve(owner, delegate)
 
-		req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusForbidden {
-			t.Fatalf("expected read-only delegate PUT to be forbidden, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("bind grant can create event", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				owner.ID: {
-					{Calendar: store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}, Editor: true},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{events: map[string]*store.Event{}}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "bind"},
-			}},
-		}}
-
-		req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusCreated {
-			t.Fatalf("expected bind grant to allow calendar PUT create, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("write-content grant can modify existing event", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				owner.ID: {
-					{Calendar: store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}, Editor: true},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{
-			events: map[string]*store.Event{
-				"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "OLD", ETag: "old-etag"},
-			},
-		}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "write-content"},
-			}},
-		}}
-
-		req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-		req.Header.Set("If-Match", `"old-etag"`)
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusNoContent {
-			t.Fatalf("expected write-content grant to allow calendar PUT update, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("object-level write-content grant can modify existing event without collection access", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				owner.ID: {
-					{Calendar: store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}, Editor: true},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{
-			events: map[string]*store.Event{
-				"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "OLD", ETag: "old-etag"},
-			},
-		}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2/event", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "write-content"},
-			}},
-		}}
-
-		req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-		req.Header.Set("If-Match", `"old-etag"`)
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusNoContent {
-			t.Fatalf("expected object-level write-content grant to allow calendar PUT update, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("object-level write-content deny blocks existing event update despite collection grant", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				delegate.ID: {
-					{
-						Calendar:   store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"},
-						Shared:     true,
-						Editor:     true,
-						Privileges: store.CalendarPrivileges{Read: true, WriteContent: true},
-					},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{
-			events: map[string]*store.Event{
-				"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "OLD", ETag: "old-etag"},
-			},
-		}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "write-content"},
-				{ResourcePath: "/dav/calendars/2/event", PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "write-content"},
-			}},
-		}}
-
-		req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-		req.Header.Set("If-Match", `"old-etag"`)
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusForbidden {
-			t.Fatalf("expected object-level deny to block calendar PUT update, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("unbind grant can delete existing event", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				owner.ID: {
-					{Calendar: store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}, Editor: true},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{
-			events: map[string]*store.Event{
-				"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "ICAL", ETag: "current"},
-			},
-		}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "unbind"},
-			}},
-		}}
-
-		req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
-		req.Header.Set("If-Match", `"current"`)
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Delete(rr, req)
-
-		if rr.Code != http.StatusNoContent {
-			t.Fatalf("expected unbind grant to allow calendar DELETE, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("object-level unbind grant cannot replace parent collection privilege", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				owner.ID: {
-					{Calendar: store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"}, Editor: true},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{
-			events: map[string]*store.Event{
-				"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "ICAL", ETag: "current"},
-			},
-		}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2/event", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "unbind"},
-			}},
-		}}
-
-		req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
-		req.Header.Set("If-Match", `"current"`)
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Delete(rr, req)
-
-		if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "<D:unbind/>") || !strings.Contains(rr.Body.String(), "/dav/calendars/2") {
-			t.Fatalf("expected DELETE to require unbind on the parent collection, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("object-level unbind deny does not override parent collection grant", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{
-			accessibleByUser: map[int64][]store.CalendarAccess{
-				delegate.ID: {
-					{
-						Calendar:   store.Calendar{ID: 2, UserID: owner.ID, Name: "Work"},
-						Shared:     true,
-						Editor:     true,
-						Privileges: store.CalendarPrivileges{Read: true, Unbind: true},
-					},
-				},
-			},
-			calendars: map[int64]*store.Calendar{
-				2: {ID: 2, UserID: owner.ID, Name: "Work"},
-			},
-		}
-		eventRepo := &fakeEventRepo{
-			events: map[string]*store.Event{
-				"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: "ICAL", ETag: "current"},
-			},
-		}
-		h := &DavServer{store: &store.Store{
-			Calendars: calRepo,
-			Events:    eventRepo,
-			ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
-				{ResourcePath: "/dav/calendars/2", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "unbind"},
-				{ResourcePath: "/dav/calendars/2/event", PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "unbind"},
-			}},
-		}}
-
-		req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
-		req.Header.Set("If-Match", `"current"`)
-		req = req.WithContext(auth.WithUser(req.Context(), delegate))
-		rr := httptest.NewRecorder()
-
-		h.Delete(rr, req)
-
-		if rr.Code != http.StatusNoContent {
-			t.Fatalf("expected parent collection unbind grant to allow calendar DELETE, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("expected %s, got %d: %s", tc.why, rr.Code, rr.Body.String())
+			}
+			for _, want := range tc.wantBody {
+				if !strings.Contains(rr.Body.String(), want) {
+					t.Fatalf("expected %s, response lacks %q: %s", tc.why, want, rr.Body.String())
+				}
+			}
+		})
+	}
 }

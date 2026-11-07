@@ -586,90 +586,64 @@ func TestRFC6352_LockTimeoutParsing(t *testing.T) {
 // Multiple shared locks (RFC 4918 Section 6.2)
 // ---------------------------------------------------------------------------
 
+func acquireSharedLock(t *testing.T, h *DavServer, user *store.User, target string) string {
+	t.Helper()
+	body := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
+	rr := serveDirect(h.Lock, user, newDAVRequest("LOCK", target, strings.NewReader(body), map[string]string{"Timeout": "Second-3600"}))
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected shared lock for user %d to succeed, got %d: %s", user.ID, rr.Code, rr.Body.String())
+	}
+	return strings.TrimPrefix(strings.TrimSuffix(rr.Header().Get("Lock-Token"), ">"), "<")
+}
+
 func TestRFC6352_SharedLocksAllowWrites(t *testing.T) {
 	user1 := &store.User{ID: 1, PrimaryEmail: "alice@example.com"}
 	user2 := &store.User{ID: 2, PrimaryEmail: "bob@example.com"}
-	now := store.Now()
 
 	bookRepo := &fakeAddressBookRepo{
 		books: map[int64]*store.AddressBook{
-			5: {ID: 5, UserID: 1, Name: "Contacts", UpdatedAt: now},
+			5: {ID: 5, UserID: 1, Name: "Contacts", UpdatedAt: store.Now()},
 		},
 	}
-	contactRepo := &fakeContactRepo{contacts: map[string]*store.Contact{}}
-	lockRepo := &fakeLockRepo{locks: map[string]*store.Lock{}}
 	aclRepo := &fakeACLRepo{
 		entries: []store.ACLEntry{
 			{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "bind"},
 			{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "write-content"},
 		},
 	}
-	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, Locks: lockRepo, ACLEntries: aclRepo}}
+	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: &fakeContactRepo{contacts: map[string]*store.Contact{}}, Locks: &fakeLockRepo{locks: map[string]*store.Lock{}}, ACLEntries: aclRepo}}
 
-	// Both users take shared locks
-	sharedBody := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
-	req1 := httptest.NewRequest("LOCK", "/dav/addressbooks/5/shared-contact.vcf", strings.NewReader(sharedBody))
-	req1.Header.Set("Timeout", "Second-3600")
-	req1 = req1.WithContext(auth.WithUser(req1.Context(), user1))
-	rr1 := httptest.NewRecorder()
-	h.Lock(rr1, req1)
+	const target = "/dav/addressbooks/5/shared-contact.vcf"
+	token1 := acquireSharedLock(t, h, user1, target)
+	token2 := acquireSharedLock(t, h, user2, target)
 
-	if rr1.Code != http.StatusCreated {
-		t.Fatalf("expected shared lock to succeed, got %d: %s", rr1.Code, rr1.Body.String())
+	tests := []struct {
+		name       string
+		user       *store.User
+		token      string
+		fullName   string
+		wantStatus int
+		why        string
+	}{
+		{"SharedLockHolderCanWriteWithToken", user1, token1, "Shared Contact", http.StatusCreated, "RFC 4918 Section 6.2: shared lock holder should be able to write with their token"},
+		{"OtherSharedLockHolderCanWriteWithTheirToken", user2, token2, "Shared Contact Updated by Bob", http.StatusNoContent, "RFC 4918 Section 6.2: second shared lock holder should be able to write with their token"},
+		{"WriteWithoutTokenBlockedBySharedLock", user1, "", "No Token", http.StatusLocked, "RFC 4918 Section 6.2: writes to a shared-locked resource without a valid lock token MUST return 423"},
 	}
-	token1 := rr1.Header().Get("Lock-Token")
 
-	req2 := httptest.NewRequest("LOCK", "/dav/addressbooks/5/shared-contact.vcf", strings.NewReader(sharedBody))
-	req2.Header.Set("Timeout", "Second-3600")
-	req2 = req2.WithContext(auth.WithUser(req2.Context(), user2))
-	rr2 := httptest.NewRecorder()
-	h.Lock(rr2, req2)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newAddressBookPutRequest(target, strings.NewReader(buildVCard("3.0", "UID:shared-contact", "FN:"+tc.fullName)))
+			if tc.token != "" {
+				req.Header.Set("If", "(<"+tc.token+">)")
+			}
+			req = req.WithContext(auth.WithUser(req.Context(), tc.user))
+			rr := httptest.NewRecorder()
+			h.Put(rr, req)
 
-	if rr2.Code != http.StatusCreated {
-		t.Fatalf("expected second shared lock to succeed, got %d: %s", rr2.Code, rr2.Body.String())
+			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, status: tc.wantStatus})
+		})
 	}
-	token2 := rr2.Header().Get("Lock-Token")
-
-	t.Run("SharedLockHolderCanWriteWithToken", func(t *testing.T) {
-		vcard := buildVCard("3.0", "UID:shared-contact", "FN:Shared Contact")
-		req := newAddressBookPutRequest("/dav/addressbooks/5/shared-contact.vcf", strings.NewReader(vcard))
-		cleanToken := strings.TrimPrefix(strings.TrimSuffix(token1, ">"), "<")
-		req.Header.Set("If", "(<"+cleanToken+">)")
-		req = req.WithContext(auth.WithUser(req.Context(), user1))
-		rr := httptest.NewRecorder()
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusCreated {
-			t.Fatalf("RFC 4918 Section 6.2: shared lock holder should be able to write with their token, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("OtherSharedLockHolderCanWriteWithTheirToken", func(t *testing.T) {
-		vcard := buildVCard("3.0", "UID:shared-contact", "FN:Shared Contact Updated by Bob")
-		req := newAddressBookPutRequest("/dav/addressbooks/5/shared-contact.vcf", strings.NewReader(vcard))
-		cleanToken := strings.TrimPrefix(strings.TrimSuffix(token2, ">"), "<")
-		req.Header.Set("If", "(<"+cleanToken+">)")
-		req = req.WithContext(auth.WithUser(req.Context(), user2))
-		rr := httptest.NewRecorder()
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusNoContent {
-			t.Fatalf("RFC 4918 Section 6.2: second shared lock holder should be able to write with their token, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
-
-	t.Run("WriteWithoutTokenBlockedBySharedLock", func(t *testing.T) {
-		vcard := buildVCard("3.0", "UID:shared-contact", "FN:No Token")
-		req := newAddressBookPutRequest("/dav/addressbooks/5/shared-contact.vcf", strings.NewReader(vcard))
-		// No If header — no lock token provided
-		req = req.WithContext(auth.WithUser(req.Context(), user1))
-		rr := httptest.NewRecorder()
-		h.Put(rr, req)
-
-		if rr.Code != http.StatusLocked {
-			t.Fatalf("RFC 4918 Section 6.2: writes to a shared-locked resource without a valid lock token MUST return 423, got %d", rr.Code)
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------

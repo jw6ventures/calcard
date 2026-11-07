@@ -107,3 +107,57 @@ func TestRFC6352_UnicodeCollation(t *testing.T) {
 		}
 	})
 }
+
+func TestRFC6352_QueryTextMatchCollations(t *testing.T) {
+	matchMode := func(matchType, value string) cardQueryCase {
+		return cardQueryCase{
+			name:    matchType,
+			depth:   "1",
+			body:    propTextMatchQuery("FN", `collation="i;unicode-casemap" match-type="`+matchType+`"`, value),
+			why:     "RFC 6352 Sections 8.3 and 10.5.4: " + matchType + " text-match finds alice.vcf and excludes non-matching contacts",
+			wantIn:  []string{"alice.vcf"},
+			wantOut: []string{"bob.vcf", "carol.vcf"},
+		}
+	}
+	t.Run("Section8_3_FilteringByTextMatchModes", func(t *testing.T) {
+		runCardQueries(t, []cardQueryCase{
+			matchMode("equals", "Alice Adams"),
+			matchMode("contains", "Alice"),
+			matchMode("starts-with", "Alice"),
+			matchMode("ends-with", "Adams"),
+		})
+	})
+
+	runCardQueries(t, []cardQueryCase{
+		{
+			name:       "Section8_3_DefaultCollationAliasUsesUnicodeCasemap",
+			depth:      "1",
+			body:       propTextMatchQuery("FN", `collation="default" match-type="contains"`, "alice"),
+			why:        "RFC 6352 Section 8.3: the default collation alias is accepted and behaves like i;unicode-casemap",
+			wantStatus: http.StatusMultiStatus,
+			wantIn:     []string{"alice.vcf"},
+		},
+		{
+			name:       "Section10_5_4_MissingCollationDefaultsToUnicodeCasemap",
+			depth:      "1",
+			body:       propTextMatchQuery("FN", `match-type="contains"`, "alice"),
+			why:        "RFC 6352 Section 10.5.4: an omitted collation defaults to i;unicode-casemap",
+			wantStatus: http.StatusMultiStatus,
+			wantIn:     []string{"alice.vcf"},
+		},
+		{
+			name:             "Section8_3_RejectsUnsupportedCollation",
+			depth:            "1",
+			body:             propTextMatchQuery("FN", `collation="i;not-supported" match-type="contains"`, "alice"),
+			wantStatus:       http.StatusNotImplemented,
+			wantPrecondition: "supported-collation",
+		},
+		{
+			name:             "Section8_3_RejectsWildcardCollationIdentifiers",
+			depth:            "1",
+			body:             propTextMatchQuery("FN", `collation="i;unicode-*" match-type="contains"`, "alice"),
+			wantStatus:       http.StatusNotImplemented,
+			wantPrecondition: "supported-collation",
+		},
+	})
+}

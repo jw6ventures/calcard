@@ -143,25 +143,20 @@ func TestRFC4791_ReportOnMissingCalendarObjectIsNotFound(t *testing.T) {
 </C:calendar-multiget>`,
 	}
 
+	// The collection holds a sibling, so only the named resource is missing --
+	// the calendar itself resolves.
+	ordinaryServer := func() *DavServer {
+		h, eventRepo := writableCalendarServer()
+		eventRepo.events["1:present"] = &store.Event{CalendarID: 1, UID: "present", ResourceName: "present", ETag: "etag",
+			RawICAL: "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:present\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"}
+		return h
+	}
+	user := &store.User{ID: 1}
+
 	t.Run("ordinary calendar", func(t *testing.T) {
 		for name, body := range bodies {
 			t.Run(name, func(t *testing.T) {
-				calRepo := &fakeCalendarRepo{accessible: []store.CalendarAccess{
-					{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Test"}, Editor: true},
-				}}
-				// The collection holds a sibling, so only the named resource is
-				// missing -- the calendar itself resolves.
-				eventRepo := &fakeEventRepo{events: map[string]*store.Event{
-					"1:present": {CalendarID: 1, UID: "present", ResourceName: "present", ETag: "etag",
-						RawICAL: "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:present\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
-				}}
-				h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-				req := httptest.NewRequest("REPORT", "/dav/calendars/1/missing.ics", strings.NewReader(body))
-				req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-				rr := httptest.NewRecorder()
-
-				h.Report(rr, req)
+				rr := serveDirectAs(ordinaryServer().Report, user, "REPORT", "/dav/calendars/1/missing.ics", "", body)
 
 				if rr.Code != http.StatusNotFound {
 					t.Errorf("%s on a missing object = %d, want 404; body: %s", name, rr.Code, rr.Body.String())
@@ -187,11 +182,7 @@ func TestRFC4791_ReportOnMissingCalendarObjectIsNotFound(t *testing.T) {
 				if name == "calendar-multiget" {
 					body = strings.Replace(body, "/dav/calendars/1/missing.ics", target, 1)
 				}
-				req := httptest.NewRequest("REPORT", target, strings.NewReader(body))
-				req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-				rr := httptest.NewRecorder()
-
-				h.Report(rr, req)
+				rr := serveDirectAs(h.Report, user, "REPORT", target, "", body)
 
 				if rr.Code != http.StatusNotFound {
 					t.Errorf("%s on a missing birthday object = %d, want 404; body: %s", name, rr.Code, rr.Body.String())
@@ -203,20 +194,7 @@ func TestRFC4791_ReportOnMissingCalendarObjectIsNotFound(t *testing.T) {
 	// An existing object still answers with a multistatus, so the 404 is scoped
 	// to a Request-URI that names nothing.
 	t.Run("existing object still reports", func(t *testing.T) {
-		calRepo := &fakeCalendarRepo{accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Test"}, Editor: true},
-		}}
-		eventRepo := &fakeEventRepo{events: map[string]*store.Event{
-			"1:present": {CalendarID: 1, UID: "present", ResourceName: "present", ETag: "etag",
-				RawICAL: "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:present\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
-		}}
-		h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-		req := httptest.NewRequest("REPORT", "/dav/calendars/1/present.ics", strings.NewReader(bodies["calendar-query"]))
-		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-		rr := httptest.NewRecorder()
-
-		h.Report(rr, req)
+		rr := serveDirectAs(ordinaryServer().Report, user, "REPORT", "/dav/calendars/1/present.ics", "", bodies["calendar-query"])
 
 		decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/present.ics")
 	})

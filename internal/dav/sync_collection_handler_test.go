@@ -133,18 +133,9 @@ func TestAddressBookSyncReturnsOnlyRequestedObjectProperties(t *testing.T) {
 	contactRepo := &fakeContactRepo{contacts: map[string]*store.Contact{
 		"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-alice", LastModified: now},
 	}}
-	lockRepo := &fakeLockRepo{locks: map[string]*store.Lock{
-		"opaquelocktoken:address-report-lock": {
-			Token:          "opaquelocktoken:address-report-lock",
-			ResourcePath:   "/dav/addressbooks/5/alice",
-			UserID:         1,
-			LockScope:      "exclusive",
-			LockType:       "write",
-			Depth:          "0",
-			TimeoutSeconds: 3600,
-			ExpiresAt:      time.Now().Add(time.Hour),
-		},
-	}}
+	lock := exclusiveWriteLock("opaquelocktoken:address-report-lock", "/dav/addressbooks/5/alice", 1)
+	lock.TimeoutSeconds = 3600
+	lockRepo := &fakeLockRepo{locks: map[string]*store.Lock{lock.Token: lock}}
 	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, Locks: lockRepo}}
 	tests := []struct {
 		name     string
@@ -194,16 +185,7 @@ func TestAddressBookSyncReturnsOnlyRequestedObjectProperties(t *testing.T) {
 				t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
 			}
 			objectResponse := davResponseForHref(t, rr.Body.String(), "/dav/addressbooks/5/alice.vcf")
-			for _, want := range tc.want {
-				if !strings.Contains(objectResponse, want) {
-					t.Fatalf("expected requested property content %q in %s", want, objectResponse)
-				}
-			}
-			for _, unwanted := range tc.unwanted {
-				if strings.Contains(objectResponse, unwanted) {
-					t.Fatalf("unrequested property %q leaked into %s", unwanted, objectResponse)
-				}
-			}
+			assertResponseProperties(t, objectResponse, tc.want, tc.unwanted)
 		})
 	}
 }

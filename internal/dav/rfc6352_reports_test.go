@@ -127,48 +127,26 @@ func TestRFC6352_ExpandPropertyAtDAVRoot(t *testing.T) {
 func TestRFC6352_AddressDataResponseFormat(t *testing.T) {
 	user := &store.User{ID: 1}
 	now := store.Now()
-	aliceVCard := buildVCard("3.0", "UID:alice", "FN:Alice", "EMAIL:alice@example.com")
 	bookRepo := &fakeAddressBookRepo{
 		books: map[int64]*store.AddressBook{
 			5: {ID: 5, UserID: 1, Name: "Contacts", UpdatedAt: now, CTag: 1},
 		},
 	}
 	contacts := map[string]*store.Contact{
-		"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: aliceVCard, ETag: "etag-a", LastModified: now},
+		"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice", "EMAIL:alice@example.com"), ETag: "etag-a", LastModified: now},
 	}
 	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: &fakeContactRepo{contacts: contacts}}}
 
 	t.Run("MultigetIncludesAddressDataInResponse", func(t *testing.T) {
-		body := `<?xml version="1.0" encoding="utf-8"?>
-<card:addressbook-multiget xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:">
-  <D:prop>
-    <D:getetag/>
-    <card:address-data/>
-  </D:prop>
-  <D:href>/dav/addressbooks/5/alice.vcf</D:href>
-		</card:addressbook-multiget>`
+		body := multigetBody("  <D:prop>\n    <D:getetag/>\n    <card:address-data/>\n  </D:prop>", "/dav/addressbooks/5/alice.vcf")
 
-		req := httptest.NewRequest("REPORT", "/dav/addressbooks/5/", strings.NewReader(body))
-		req.Header.Set("Depth", "0")
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		rr := serveDirectAs(h.Report, user, "REPORT", "/dav/addressbooks/5/", "0", body)
 
-		if rr.Code != http.StatusMultiStatus {
-			t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
-		}
-		respBody := rr.Body.String()
-
-		// RFC 6352 Section 10.3: address-data in responses must contain the actual vCard data
-		if !strings.Contains(respBody, "BEGIN:VCARD") {
-			t.Errorf("RFC 6352 Section 10.3: address-data MUST contain the vCard data, got: %s", respBody)
-		}
-		if !strings.Contains(respBody, "FN:Alice") {
-			t.Errorf("RFC 6352 Section 10.3: address-data should contain the requested contact's properties, got: %s", respBody)
-		}
-		if !strings.Contains(respBody, "address-data") {
-			t.Errorf("RFC 6352 Section 10.3: response MUST include the address-data element, got: %s", respBody)
-		}
+		assertDirectResponse(t, rr, directResponseExpect{
+			why:      "RFC 6352 Section 10.3: address-data MUST contain the requested contact's vCard data",
+			status:   http.StatusMultiStatus,
+			contains: []string{"BEGIN:VCARD", "FN:Alice", "address-data"},
+		})
 	})
 
 	t.Run("QueryIncludesAddressDataWithVCardContent", func(t *testing.T) {
@@ -185,40 +163,23 @@ func TestRFC6352_AddressDataResponseFormat(t *testing.T) {
   </card:filter>
 </card:addressbook-query>`
 
-		req := httptest.NewRequest("REPORT", "/dav/addressbooks/5/", strings.NewReader(body))
-		req.Header.Set("Depth", "1")
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		rr := serveDirectAs(h.Report, user, "REPORT", "/dav/addressbooks/5/", "1", body)
 
-		if rr.Code != http.StatusMultiStatus {
-			t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
-		}
-		respBody := rr.Body.String()
-
-		if !strings.Contains(respBody, "BEGIN:VCARD") {
-			t.Errorf("RFC 6352 Section 10.3: addressbook-query response MUST include vCard data when address-data is requested, got: %s", respBody)
-		}
-		if !strings.Contains(respBody, "text/vcard") {
-			t.Logf("Note: address-data element may not include explicit content-type attribute — acceptable if vCard is returned correctly")
-		}
+		assertDirectResponse(t, rr, directResponseExpect{
+			why:      "RFC 6352 Section 10.3: addressbook-query response MUST include vCard data when address-data is requested",
+			status:   http.StatusMultiStatus,
+			contains: []string{"BEGIN:VCARD"},
+		})
 	})
 
 	t.Run("GetReturnsVCardContentType", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
-		h.Get(rr, req)
+		rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", rr.Code)
-		}
-		ct := rr.Header().Get("Content-Type")
-		if ct != "text/vcard" {
-			t.Errorf("RFC 6352 Section 10.3: GET on address object MUST return Content-Type: text/vcard, got %q", ct)
-		}
-		if !strings.Contains(rr.Body.String(), "VERSION:3.0") {
-			t.Errorf("RFC 6352 Section 10.3: address data MUST include VERSION property, got: %s", rr.Body.String())
-		}
+		assertDirectResponse(t, rr, directResponseExpect{
+			why:      "RFC 6352 Section 10.3: GET on address object MUST return Content-Type: text/vcard and a VERSION property",
+			status:   http.StatusOK,
+			headers:  map[string]string{"Content-Type": "text/vcard"},
+			contains: []string{"VERSION:3.0"},
+		})
 	})
 }

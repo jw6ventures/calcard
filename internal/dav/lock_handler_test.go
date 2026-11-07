@@ -310,7 +310,7 @@ func TestCollectionLockRefreshesAndUnlocksWithinItsScope(t *testing.T) {
 	})
 }
 
-func TestLockAndACLCanonicalizeAddressBookAliases(t *testing.T) {
+func TestLockCanonicalizesAddressBookAliases(t *testing.T) {
 	t.Run("lock alias blocks canonical path writes", func(t *testing.T) {
 		user := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
 		bookRepo := &fakeAddressBookRepo{
@@ -352,63 +352,10 @@ func TestLockAndACLCanonicalizeAddressBookAliases(t *testing.T) {
 			t.Fatalf("expected canonical lock path, got %q", created.ResourcePath)
 		}
 
-		putReq := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:alice", "FN:Alice Updated")))
-		putReq = putReq.WithContext(auth.WithUser(putReq.Context(), user))
-		putRR := httptest.NewRecorder()
-		h.Put(putRR, putReq)
+		putRR := putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated"), nil)
 
 		if putRR.Code != http.StatusLocked {
 			t.Fatalf("expected canonical path PUT to be blocked by alias lock, got %d: %s", putRR.Code, putRR.Body.String())
-		}
-	})
-
-	t.Run("acl alias grants apply to canonical path", func(t *testing.T) {
-		owner := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
-		reader := &store.User{ID: 2, PrimaryEmail: "reader@example.com"}
-		bookRepo := &fakeAddressBookRepo{
-			books: map[int64]*store.AddressBook{
-				5: {ID: 5, UserID: owner.ID, Name: "Contacts"},
-			},
-		}
-		contactRepo := &fakeContactRepo{
-			contacts: map[string]*store.Contact{
-				"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-a"},
-			},
-		}
-		aclRepo := &fakeACLRepo{}
-		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
-
-		body := `<?xml version="1.0" encoding="utf-8"?>
-<D:acl xmlns:D="DAV:">
-  <D:ace>
-    <D:principal><D:href>/dav/principals/2/</D:href></D:principal>
-    <D:grant><D:privilege><D:read/></D:privilege></D:grant>
-  </D:ace>
-</D:acl>`
-
-		aclReq := httptest.NewRequest("ACL", "/dav/addressbooks/Contacts/", strings.NewReader(body))
-		aclReq = aclReq.WithContext(auth.WithUser(aclReq.Context(), owner))
-		aclRR := httptest.NewRecorder()
-		h.Acl(aclRR, aclReq)
-
-		if aclRR.Code != http.StatusOK {
-			t.Fatalf("expected ACL to succeed, got %d: %s", aclRR.Code, aclRR.Body.String())
-		}
-		entries, err := aclRepo.ListByResource(context.Background(), "/dav/addressbooks/5")
-		if err != nil {
-			t.Fatalf("ListByResource() error = %v", err)
-		}
-		if len(entries) != 1 {
-			t.Fatalf("expected ACL to be stored on canonical path, got %#v", entries)
-		}
-
-		getReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
-		getReq = getReq.WithContext(auth.WithUser(getReq.Context(), reader))
-		getRR := httptest.NewRecorder()
-		h.Get(getRR, getReq)
-
-		if getRR.Code != http.StatusOK {
-			t.Fatalf("expected canonical GET to honor alias ACL grant, got %d: %s", getRR.Code, getRR.Body.String())
 		}
 	})
 }

@@ -57,31 +57,15 @@ func TestRFC4791_TimeRangeFilteringAccuracy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calRepo := &fakeCalendarRepo{
-				accessible: []store.CalendarAccess{
-					{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Test"}, Editor: true},
-				},
-			}
 			// The time-range test reads the component the filter names, so the
 			// stored octets carry the schedule rather than the denormalized
 			// dtstart/dtend columns the query plan narrows on.
 			raw := fmt.Sprintf("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:test\r\nDTSTART:%s\r\nDTEND:%s\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
 				tt.eventStart.Format("20060102T150405Z"), tt.eventEnd.Format("20060102T150405Z"))
-			eventRepo := &fakeEventRepo{
-				events: map[string]*store.Event{
-					"1:test": {
-						CalendarID: 1,
-						UID:        "test",
-						RawICAL:    raw,
-						ETag:       "e",
-						DTStart:    &tt.eventStart,
-						DTEnd:      &tt.eventEnd,
-					},
-				},
+			h, eventRepo := writableCalendarServer()
+			eventRepo.events["1:test"] = &store.Event{
+				CalendarID: 1, UID: "test", RawICAL: raw, ETag: "e", DTStart: &tt.eventStart, DTEnd: &tt.eventEnd,
 			}
-			h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-			user := &store.User{ID: 1}
-
 			body := fmt.Sprintf(`<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav">
   <C:filter>
     <C:comp-filter name="VCALENDAR">
@@ -92,12 +76,7 @@ func TestRFC4791_TimeRangeFilteringAccuracy(t *testing.T) {
   </C:filter>
 </C:calendar-query>`, tt.rangeStart, tt.rangeEnd)
 
-			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
-			req.Header.Set("Depth", "1")
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
-
-			h.Report(rr, req)
+			rr := serveDirectAs(h.Report, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
 
 			ms := decodeMultistatus(t, rr)
 			if tt.shouldMatch {

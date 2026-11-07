@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/ical"
@@ -343,6 +344,53 @@ func TestPutReturnsInternalServerErrorWhenLockLookupFails(t *testing.T) {
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("expected lock lookup failure to return 500, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestContactPutFailsClosedOnLookupErrors(t *testing.T) {
+	user := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
+	tests := []struct {
+		name    string
+		failure string
+		repo    func() *fakeContactRepo
+	}{
+		{
+			name:    "put",
+			failure: "PUT lookup failure",
+			repo: func() *fakeContactRepo {
+				return &fakeContactRepo{
+					contacts:             map[string]*store.Contact{},
+					getByResourceNameErr: errors.New("resource lookup failed"),
+				}
+			},
+		},
+		{
+			name:    "put uid lookup",
+			failure: "PUT UID lookup failure",
+			repo: func() *fakeContactRepo {
+				return &fakeContactRepo{
+					contacts:       map[string]*store.Contact{},
+					getByUIDErr:    errors.New("uid lookup failed"),
+					getByUIDErrKey: "5:alice",
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			contactRepo := tc.repo()
+			h := &DavServer{store: &store.Store{AddressBooks: twoAddressBooks("Contacts", "Archive", time.Time{}), Contacts: contactRepo}}
+
+			rr := putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Example"), nil)
+
+			if rr.Code != http.StatusInternalServerError {
+				t.Fatalf("expected %s to return 500, got %d: %s", tc.failure, rr.Code, rr.Body.String())
+			}
+			if len(contactRepo.contacts) != 0 {
+				t.Fatalf("expected %s to avoid writes, got %#v", tc.failure, contactRepo.contacts)
+			}
+		})
 	}
 }
 

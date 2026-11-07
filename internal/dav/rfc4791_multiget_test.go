@@ -134,6 +134,15 @@ func TestRFC4791_CalendarMultigetOnObjectResourceIsScopedToIt(t *testing.T) {
 		b.WriteString(`</C:calendar-multiget>`)
 		return b.String()
 	}
+	assertGetetagOfOne := func(t *testing.T, rr *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if rr.Code != http.StatusMultiStatus {
+			t.Fatalf("%s = %d, want 207; body: %s", what, rr.Code, rr.Body.String())
+		}
+		decodeMultistatus(t, rr).
+			responseForHref(t, "/dav/calendars/1/one.ics").
+			assertPropStatus(t, davQN("getetag"), http.StatusOK)
+	}
 
 	for name, body := range map[string]string{
 		"no href":           bodyForHrefs(),
@@ -144,11 +153,7 @@ func TestRFC4791_CalendarMultigetOnObjectResourceIsScopedToIt(t *testing.T) {
 		"query component":   bodyForHrefs("http://example.com/dav/calendars/1/one.ics?view=full"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest("REPORT", "/dav/calendars/1/one.ics", strings.NewReader(body))
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
-
-			h.Report(rr, req)
+			rr := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/one.ics", "", body)
 
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("calendar-multiget = %d, want 400; body: %s", rr.Code, rr.Body.String())
@@ -162,17 +167,7 @@ func TestRFC4791_CalendarMultigetOnObjectResourceIsScopedToIt(t *testing.T) {
 		"matching query component": "http://example.com/dav/calendars/1/one.ics?view=full",
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest("REPORT", target, strings.NewReader(bodyForHrefs(target)))
-			req = req.WithContext(auth.WithUser(req.Context(), user))
-			rr := httptest.NewRecorder()
-			h.Report(rr, req)
-
-			if rr.Code != http.StatusMultiStatus {
-				t.Fatalf("valid calendar-multiget = %d, want 207; body: %s", rr.Code, rr.Body.String())
-			}
-			decodeMultistatus(t, rr).
-				responseForHref(t, "/dav/calendars/1/one.ics").
-				assertPropStatus(t, davQN("getetag"), http.StatusOK)
+			assertGetetagOfOne(t, serveDirectAs(h.Report, user, "REPORT", target, "", bodyForHrefs(target)), "valid calendar-multiget")
 		})
 	}
 
@@ -180,36 +175,17 @@ func TestRFC4791_CalendarMultigetOnObjectResourceIsScopedToIt(t *testing.T) {
 	// carries none, so a client that indents the href it wrote still names the
 	// Request-URI.
 	t.Run("surrounding padding", func(t *testing.T) {
-		req := httptest.NewRequest("REPORT", "/dav/calendars/1/one.ics",
-			strings.NewReader(bodyForHrefs("\n    /dav/calendars/1/one.ics\n  ")))
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
+		rr := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/one.ics", "", bodyForHrefs("\n    /dav/calendars/1/one.ics\n  "))
 
-		h.Report(rr, req)
-
-		if rr.Code != http.StatusMultiStatus {
-			t.Fatalf("padded calendar-multiget = %d, want 207; body: %s", rr.Code, rr.Body.String())
-		}
-		decodeMultistatus(t, rr).
-			responseForHref(t, "/dav/calendars/1/one.ics").
-			assertPropStatus(t, davQN("getetag"), http.StatusOK)
+		assertGetetagOfOne(t, rr, "padded calendar-multiget")
 	})
 
 	t.Run("equivalent collection alias", func(t *testing.T) {
 		slug := "work"
 		calRepo.accessible[0].Slug = &slug
-		req := httptest.NewRequest("REPORT", "/dav/calendars/work/one.ics",
-			strings.NewReader(bodyForHrefs("/dav/calendars/1/one.ics")))
-		req = req.WithContext(auth.WithUser(req.Context(), user))
-		rr := httptest.NewRecorder()
 
-		h.Report(rr, req)
+		rr := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/work/one.ics", "", bodyForHrefs("/dav/calendars/1/one.ics"))
 
-		if rr.Code != http.StatusMultiStatus {
-			t.Fatalf("calendar-multiget through an equivalent alias = %d, want 207; body: %s", rr.Code, rr.Body.String())
-		}
-		decodeMultistatus(t, rr).
-			responseForHref(t, "/dav/calendars/1/one.ics").
-			assertPropStatus(t, davQN("getetag"), http.StatusOK)
+		assertGetetagOfOne(t, rr, "calendar-multiget through an equivalent alias")
 	})
 }
