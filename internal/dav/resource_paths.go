@@ -288,6 +288,13 @@ func (h *DavServer) resolvePrimaryMemberName(r *http.Request) error {
 		resolve = h.resolveAddressBookID
 	}
 	collectionID, found, err := resolve(r.Context(), user, target.CollectionSegment)
+	// A collection the segment names none or several of is left for the
+	// handler to answer as it maps that lookup (404 or 409). A lookup that
+	// failed is the server's: the member left unresolved would otherwise read
+	// as its default name and turn the failure into a client answer.
+	if err != nil && !collectionSegmentUnresolved(err) {
+		return err
+	}
 	if err != nil || !found {
 		return nil
 	}
@@ -300,6 +307,15 @@ func (h *DavServer) resolvePrimaryMemberName(r *http.Request) error {
 		state.setPrimaryDAVTarget(target)
 	}
 	return nil
+}
+
+// collectionSegmentUnresolved reports whether err, from resolveCalendarID or
+// resolveAddressBookID, says the segment names no single collection of the
+// user's -- none, or more than one -- rather than that the lookup failed. The
+// first is the client's answer (a 404 or 409, or a member 404 in a multiget);
+// the second is the server's and is answered as a failure.
+func collectionSegmentUnresolved(err error) bool {
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, errAmbiguousCalendar) || errors.Is(err, errAmbiguousAddressBook)
 }
 
 func (h *DavServer) resolveAddressBookID(ctx context.Context, user *store.User, segment string) (int64, bool, error) {

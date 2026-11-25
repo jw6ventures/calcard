@@ -2,38 +2,12 @@ package dav
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
-
-// addressDataForReport is addressDataForQuery for a REPORT: the conversion to a
-// requested vCard version runs under the request's context, so a report whose
-// client went away or whose deadline passed stops converting and reports the
-// context's error. It reports false, with no error, for the
-// CARDDAV:supported-address-data-conversion precondition.
-func addressDataForReport(ctx context.Context, raw string, query *addressDataQuery) (string, bool, error) {
-	if query == nil {
-		return raw, true, nil
-	}
-	version := strings.TrimSpace(query.Version)
-	if version == "" {
-		return raw, true, nil
-	}
-	converted, err := convertVCardVersionContext(ctx, raw, version)
-	switch {
-	case err == nil:
-		return converted, true, nil
-	case errors.Is(err, errVCardConversionRefused):
-		return "", false, nil
-	default:
-		return "", false, err
-	}
-}
 
 func (h *DavServer) addressBookReportResponses(ctx context.Context, user *store.User, book *store.AddressBook, principalHref, cleanPath string, report reportRequest, request *http.Request) (reportAnswer, error) {
 	addressDataReq := reportAddressData(report)
@@ -221,50 +195,70 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 	if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == davPathAddressBook && target.Resource {
 		targetResourceName = target.ResourceName
 	}
+	// Memoize collection-segment resolution: a multiget of hundreds of hrefs
+	// otherwise issues one segment lookup per href. Only answers are kept; a
+	// failed lookup ends the report.
+	type segmentResolution struct {
+		id int64
+		ok bool
+	}
+	segmentIDs := make(map[string]segmentResolution)
+	segmentNamesBook := func(segment string) (bool, error) {
+		resolution, cached := segmentIDs[segment]
+		if !cached {
+			id, ok, err := h.resolveAddressBookID(ctx, user, segment)
+			if err != nil && !collectionSegmentUnresolved(err) {
+				return false, err
+			}
+			resolution = segmentResolution{id: id, ok: ok && err == nil}
+			segmentIDs[segment] = resolution
+		}
+		return resolution.ok && resolution.id == bookID, nil
+	}
+	// An href is in scope when it names this address book -- an absent or
+	// ambiguous collection segment names none -- and, for an address object
+	// Request-URI, that object. Scope is settled before any member name is
+	// resolved or contact read, so an href into another collection costs no
+	// member lookup in this one, and a failed collection lookup is answered as
+	// the server failure it is rather than as a member 404.
 	resolvedHrefs := make([]resolvedObjectHref, len(hrefs))
-	resolvedOK := make([]bool, len(hrefs))
+	inScope := make([]bool, len(hrefs))
 	resourceNames := make([]string, 0, len(hrefs))
 	seenNames := make(map[string]struct{}, len(hrefs))
 	for i, href := range hrefs {
 		resolved, ok := h.resolveAddressBookHrefForRequest(href, request)
-		if ok {
-			name, err := h.resolveMemberName(ctx, davPathAddressBook, bookID, resolved.MemberSegment)
-			if err != nil {
-				return nil, err
-			}
-			resolved.ResourceName = name
-		}
-		resolvedHrefs[i], resolvedOK[i] = resolved, ok
+		resolvedHrefs[i] = resolved
 		if !ok {
 			continue
 		}
-		if _, seen := seenNames[resolved.ResourceName]; seen {
+		names, err := segmentNamesBook(resolved.Segment)
+		if err != nil {
+			return nil, err
+		}
+		if !names {
 			continue
 		}
-		seenNames[resolved.ResourceName] = struct{}{}
-		resourceNames = append(resourceNames, resolved.ResourceName)
+		name, err := h.resolveMemberName(ctx, davPathAddressBook, bookID, resolved.MemberSegment)
+		if err != nil {
+			return nil, err
+		}
+		resolved.ResourceName = name
+		resolvedHrefs[i] = resolved
+		if targetResourceName != "" && name != targetResourceName {
+			continue
+		}
+		inScope[i] = true
+		if _, seen := seenNames[name]; seen {
+			continue
+		}
+		seenNames[name] = struct{}{}
+		resourceNames = append(resourceNames, name)
 	}
 	entriesByPath, err := h.prefetchAddressBookACLEntries(ctx, user, bookID, resourceNames)
 	if err != nil {
 		return nil, err
 	}
 	decider := newBatchedObjectACLDecider(user, book.UserID, addressBookCollectionResourcePath(book.ID), entriesByPath)
-	// Memoize collection-segment resolution: a multiget of hundreds of hrefs
-	// otherwise issues one segment lookup per href.
-	type segmentResolution struct {
-		id int64
-		ok bool
-	}
-	segmentIDs := make(map[string]segmentResolution)
-	resolveSegment := func(segment string) (int64, bool) {
-		if resolution, ok := segmentIDs[segment]; ok {
-			return resolution.id, resolution.ok
-		}
-		id, ok, err := h.resolveAddressBookID(ctx, user, segment)
-		resolution := segmentResolution{id: id, ok: ok && err == nil}
-		segmentIDs[segment] = resolution
-		return resolution.id, resolution.ok
-	}
 	answer := func(i int, contactsByName map[string]*store.Contact) (response, error) {
 		resolved := resolvedHrefs[i]
 		responseHref := multiGetFallbackHref(hrefs[i], resolved.Path, requestCollectionHref(cleanPath))
@@ -272,16 +266,11 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 		// unresolvable or out-of-scope one reports 404 under the best href the
 		// request gives us instead of being dropped.
 		notFound := response{Href: responseHref, Status: httpStatusNotFound}
-		if !resolvedOK[i] {
-			return notFound, nil
-		}
-		if id, ok := resolveSegment(resolved.Segment); !ok || id != bookID {
+		if !inScope[i] {
 			return notFound, nil
 		}
 		c := contactsByName[resolved.ResourceName]
-		if c == nil ||
-			(targetResourceName != "" && resolved.ResourceName != targetResourceName) ||
-			!canReadAddressBookContactWithDecider(resolved.ResourceName, decider) {
+		if c == nil || !canReadAddressBookContactWithDecider(resolved.ResourceName, decider) {
 			return notFound, nil
 		}
 		return h.buildAddressObjectReportResponse(ctx, responseHref, *c, reqProp, addressDataReq)
@@ -298,7 +287,7 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 		pageNames := make([]string, 0, end-start)
 		pageSeen := make(map[string]struct{}, end-start)
 		for i := start; i < end; i++ {
-			if !resolvedOK[i] {
+			if !inScope[i] {
 				continue
 			}
 			name := resolvedHrefs[i].ResourceName

@@ -92,6 +92,24 @@ func (b *multistatusByteBudget) spend(resp response) error {
 	for i := range resp.Propstat {
 		cost += len(resp.Propstat[i].Prop.AddressData) + len(resp.Propstat[i].Prop.CalendarData)
 	}
+	return b.charge(cost)
+}
+
+// spendCalendar is spend for a calendar object response built with
+// CALDAV:calendar-data that the answer may not carry: a calendar REPORT
+// builds every resource response with its projected data, and
+// finishCalendarReportResponses removes it unless the client asked for it.
+// dataSent says whether it survives (calendarDataSent); when it does not,
+// only the href is charged. The data charged is what was projected -- an
+// expanded or limited recurrence set as emitted, not the stored object.
+func (b *multistatusByteBudget) spendCalendar(resp response, dataSent bool) error {
+	if dataSent {
+		return b.spend(resp)
+	}
+	return b.charge(len(resp.Href))
+}
+
+func (b *multistatusByteBudget) charge(cost int) error {
 	if cost > b.remaining {
 		b.remaining = -1
 		return errMultistatusTooLarge

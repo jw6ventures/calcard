@@ -429,6 +429,16 @@ func (h *DavServer) calendarQuery(ctx context.Context, req calendarReportRequest
 	databaseFilter, _ := eventFilterFromCalFilter(filter)
 	buildLimit := h.multistatusBuildLimit()
 	rowLimit := h.reportCandidateRowLimit()
+	// Only the first maxReportResponses matches can reach the answer -- one
+	// more refuses the report -- so only they are charged to the byte budget as
+	// they are built: a query whose matches carry more calendar data than the
+	// multistatus ceiling stops with the encoder's 507 before it reads, filters
+	// or projects the rest. The one-past-the-limit look-ahead is never sent and
+	// costs nothing.
+	certain := h.maxReportResponses()
+	dataSent := calendarDataSent(req.selector, req.projection)
+	budget := h.newMultistatusByteBudget()
+	baseHref := strings.TrimSuffix(req.collectionPath, "/") + "/"
 	// The build limit is a ceiling, not a size: an operator may set the response
 	// limit to unlimited, and a collection is read one page at a time whatever
 	// the limit says. Preallocating a page keeps the growth cheap without
@@ -460,12 +470,24 @@ func (h *DavServer) calendarQuery(ctx context.Context, req calendarReportRequest
 		if err != nil {
 			return nil, err
 		}
-		built, err := rawCalendarResourceReportResponsesLimit(ctx, req.collectionPath, matching, req.projection, buildLimit-len(responses))
-		if err != nil {
-			return nil, err
+		// An expanded or limited recurrence set can take milliseconds per
+		// resource, so the request is checked before each one for the reason
+		// applyCalendarFilter does.
+		for _, event := range matching {
+			if len(responses) >= buildLimit {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			resp := rawCalendarResourceReportResponse(calendarObjectHref(baseHref, eventResourceName(event)), event, req.projection)
+			if len(responses) < certain {
+				if err := budget.spendCalendar(resp, dataSent); err != nil {
+					return nil, err
+				}
+			}
+			responses = append(responses, resp)
 		}
-		responses = append(responses, built...)
-
 		lastID := events[len(events)-1].ID
 		if lastID <= afterID || len(events) < multistatusPageSize {
 			break
@@ -494,85 +516,107 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 		return nil, errTooManyHrefs
 	}
 	// Apple clients multiget hundreds of hrefs after a sync, so each href is
-	// resolved once and the events and their ACL entries are read in one batch
-	// each, instead of one event query plus one full privilege evaluation per
-	// href.
+	// resolved once and the events and their ACL entries are read in batches,
+	// one of each per page of hrefs, instead of one event query plus one full
+	// privilege evaluation per href.
 	resolved := make([]resolvedObjectHref, len(hrefs))
 	inScope := make([]bool, len(hrefs))
-	uids := make([]string, 0, len(hrefs))
-	seen := make(map[string]struct{}, len(hrefs))
 	for i, href := range hrefs {
 		target, ok := h.resolveCalendarHrefForRequest(href, req.request)
 		resolved[i] = target
-		if ok && h.calendarSegmentNames(ctx, req.user, target.Segment, req.cal.ID) {
-			name, err := h.resolveMemberName(ctx, davPathCalendar, req.cal.ID, target.MemberSegment)
-			if err != nil {
-				return nil, err
-			}
-			target.ResourceName = name
-			resolved[i] = target
-			inScope[i] = multigetHrefInScope(req.targetResource, name)
-		}
-		if !inScope[i] {
+		if !ok {
 			continue
 		}
-		if _, duplicate := seen[target.ResourceName]; duplicate {
-			continue
-		}
-		seen[target.ResourceName] = struct{}{}
-		uids = append(uids, target.ResourceName)
-	}
-	// A multiget whose hrefs all fail to resolve still owes the client a
-	// response per href, so only the repository reads are skipped here.
-	var events []store.Event
-	var prefetchedACLEntries map[string][]store.ACLEntry
-	if len(uids) > 0 {
-		var err error
-		events, err = h.store.Events.ListByResourceNames(ctx, req.cal.ID, uids)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch events: %w", err)
-		}
-		prefetchedACLEntries, err = h.prefetchCalendarACLEntries(ctx, req.user, req.cal.ID, events)
+		names, err := h.calendarSegmentNames(ctx, req.user, target.Segment, req.cal.ID)
 		if err != nil {
 			return nil, err
 		}
-	}
-	eventsByName := make(map[string]*store.Event, len(events))
-	for i := range events {
-		eventsByName[eventResourceName(events[i])] = &events[i]
-	}
-	decider := newBatchedObjectACLDecider(req.user, req.cal.UserID, calendarCollectionResourcePath(req.cal.ID), prefetchedACLEntries)
-
-	responses := make([]response, 0, len(hrefs))
-	for i, href := range hrefs {
-		if err := ctx.Err(); err != nil {
+		if !names {
+			continue
+		}
+		name, err := h.resolveMemberName(ctx, davPathCalendar, req.cal.ID, target.MemberSegment)
+		if err != nil {
 			return nil, err
 		}
-		uid := resolved[i].ResourceName
+		target.ResourceName = name
+		resolved[i] = target
+		inScope[i] = multigetHrefInScope(req.targetResource, name)
+	}
+	answer := func(i int, eventsByName map[string]*store.Event, decider *batchedObjectACLDecider) response {
 		// RFC 4791 §7.9: every requested href needs a DAV:response, so an
 		// unresolvable or out-of-scope one reports 404 under the best href the
 		// request gives us instead of being dropped.
 		if !inScope[i] {
-			responses = append(responses, response{Href: multiGetFallbackHref(href, resolved[i].Path, req.collectionPath), Status: httpStatusNotFound})
-			continue
+			return response{Href: multiGetFallbackHref(hrefs[i], resolved[i].Path, req.collectionPath), Status: httpStatusNotFound}
 		}
 		// RFC 4791 §7.9: each response names its resource by the href the
 		// client sent, so the client can match it to its request.
 		responseHref := resolved[i].Path
+		uid := resolved[i].ResourceName
 		ev := eventsByName[uid]
 		if ev == nil {
-			responses = append(responses, response{Href: responseHref, Status: httpStatusNotFound})
-			continue
+			return response{Href: responseHref, Status: httpStatusNotFound}
 		}
 		allowed, denied := calendarPrivilegeDecisionWithDecider(req.cal, uid, "read", decider)
 		if !allowed && !denied {
 			allowed = req.cal.EffectivePrivileges().Allows("read")
 		}
 		if !allowed {
-			responses = append(responses, response{Href: responseHref, Status: httpStatusNotFound})
-			continue
+			return response{Href: responseHref, Status: httpStatusNotFound}
 		}
-		responses = append(responses, rawCalendarResourceReportResponse(responseHref, *ev, req.projection))
+		return rawCalendarResourceReportResponse(responseHref, *ev, req.projection)
+	}
+	// Every response is charged to the byte budget as it is built, so a
+	// multiget naming thousands of large events stops with the encoder's 507
+	// once what it has built passes the multistatus ceiling, before it reads
+	// or projects the pages that follow. A multiget whose hrefs all fail to
+	// resolve still owes the client a response per href, so only the
+	// repository reads are skipped for a page naming nothing in scope.
+	dataSent := calendarDataSent(req.selector, req.projection)
+	budget := h.newMultistatusByteBudget()
+	responses := make([]response, 0, len(hrefs))
+	for start := 0; start < len(hrefs); start += multistatusPageSize {
+		end := min(start+multistatusPageSize, len(hrefs))
+		uids := make([]string, 0, end-start)
+		seen := make(map[string]struct{}, end-start)
+		for i := start; i < end; i++ {
+			if !inScope[i] {
+				continue
+			}
+			if _, duplicate := seen[resolved[i].ResourceName]; duplicate {
+				continue
+			}
+			seen[resolved[i].ResourceName] = struct{}{}
+			uids = append(uids, resolved[i].ResourceName)
+		}
+		var events []store.Event
+		var prefetchedACLEntries map[string][]store.ACLEntry
+		if len(uids) > 0 {
+			var err error
+			events, err = h.store.Events.ListByResourceNames(ctx, req.cal.ID, uids)
+			if err != nil {
+				return nil, fmt.Errorf("failed to fetch events: %w", err)
+			}
+			prefetchedACLEntries, err = h.prefetchCalendarACLEntries(ctx, req.user, req.cal.ID, events)
+			if err != nil {
+				return nil, err
+			}
+		}
+		eventsByName := make(map[string]*store.Event, len(events))
+		for i := range events {
+			eventsByName[eventResourceName(events[i])] = &events[i]
+		}
+		decider := newBatchedObjectACLDecider(req.user, req.cal.UserID, calendarCollectionResourcePath(req.cal.ID), prefetchedACLEntries)
+		for i := start; i < end; i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			resp := answer(i, eventsByName, decider)
+			if err := budget.spendCalendar(resp, dataSent); err != nil {
+				return nil, err
+			}
+			responses = append(responses, resp)
+		}
 	}
 	return h.finishCalendarReportResponses(ctx, req.user, responses, req.selector, req.projection.requested())
 }
@@ -635,10 +679,32 @@ func reportTargetHref(request *http.Request, targetResource string) string {
 }
 
 // calendarSegmentNames reports whether a collection segment of an href names
-// calendar calendarID, as the same segment in a Request-URI would.
-func (h *DavServer) calendarSegmentNames(ctx context.Context, user *store.User, segment string, calendarID int64) bool {
+// calendar calendarID, as the same segment in a Request-URI would. A segment
+// naming no calendar, or more than one, names none of them, which a multiget
+// answers as that member's 404; a lookup that failed is returned as the error
+// it is, so the report fails rather than reporting the member missing.
+func (h *DavServer) calendarSegmentNames(ctx context.Context, user *store.User, segment string, calendarID int64) (bool, error) {
 	id, ok, err := h.resolveCalendarID(ctx, user, segment)
-	return err == nil && ok && id == calendarID
+	if err != nil {
+		if collectionSegmentUnresolved(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return ok && id == calendarID, nil
+}
+
+// calendarDataSent reports whether the resource responses a calendar REPORT
+// builds still carry their CALDAV:calendar-data once
+// finishCalendarReportResponses has filtered them. Only a DAV:prop selection
+// keeps it, and only when the request names calendar-data: DAV:allprop and
+// DAV:propname strip it, and a report selecting no properties drops every
+// propstat.
+func calendarDataSent(selector propertySelector, projection calendarDataProjection) bool {
+	if selector.AllProp || selector.PropName || selector.Prop == nil {
+		return false
+	}
+	return selector.Prop.CalendarData != nil || projection.requested()
 }
 
 func (h *DavServer) calendarSyncCollection(ctx context.Context, req calendarReportRequest, report reportRequest) (reportAnswer, error) {
@@ -688,11 +754,25 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 	if !page.More {
 		responses = append(responses, calendarCollectionResponseWithPrivileges(collectionHref, req.cal.Name, req.cal.Calendar, req.principalHref, syncToken, strconv.FormatInt(req.cal.CTag, 10), req.cal.EffectivePrivileges()))
 	}
-	resourceResponses, err := rawCalendarResourceReportResponsesLimit(ctx, collectionHref, readable, req.projection, len(readable))
-	if err != nil {
-		return nil, "", err
+	// The page is read whole, but its events are projected and kept only while
+	// what they carry fits the multistatus ceiling, as addressBookSyncPage keeps
+	// its cards: a page whose built responses already pass it cannot be
+	// encoded whatever follows, so fitSyncPage reads a smaller one, scaled by
+	// the leading responses that fitted, and the rest of this page is never
+	// projected.
+	selector := propertySelector{Prop: report.Prop}
+	dataSent := calendarDataSent(selector, req.projection)
+	budget := h.newMultistatusByteBudget()
+	for _, event := range readable {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		resp := rawCalendarResourceReportResponse(calendarObjectHref(collectionHref, eventResourceName(event)), event, req.projection)
+		responses = append(responses, resp)
+		if budget.spendCalendar(resp, dataSent) != nil {
+			break
+		}
 	}
-	responses = append(responses, resourceResponses...)
 
 	// A member the requester can no longer read is reported removed, so a
 	// client that holds it drops it. A first page reports no removals: the
@@ -721,7 +801,7 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 		report404(deletedResourceName(tombstone))
 	}
 
-	responses, err = h.finishCalendarReportResponses(ctx, req.user, responses, propertySelector{Prop: report.Prop}, req.projection.requested())
+	responses, err = h.finishCalendarReportResponses(ctx, req.user, responses, selector, req.projection.requested())
 	if err != nil {
 		return nil, "", err
 	}

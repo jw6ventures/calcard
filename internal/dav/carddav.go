@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -111,13 +112,27 @@ func extractVCardVersion(raw string) (string, error) {
 
 // addressDataForQuery returns the vCard data a CARDDAV:address-data request
 // should receive, converting the stored copy when the client asked for the
-// other advertised version. It reports false for the
-// CARDDAV:supported-address-data-conversion precondition.
-func addressDataForQuery(raw string, query *addressDataQuery) (string, bool) {
+// other advertised version. The conversion runs under ctx, so a request whose
+// client went away or whose deadline passed stops converting and reports the
+// context's error. It reports false, with no error, for the
+// CARDDAV:supported-address-data-conversion precondition (RFC 6352 §8.7).
+func addressDataForQuery(ctx context.Context, raw string, query *addressDataQuery) (string, bool, error) {
 	if query == nil {
-		return raw, true
+		return raw, true, nil
 	}
-	return addressDataForVersion(raw, query.Version)
+	version := strings.TrimSpace(query.Version)
+	if version == "" {
+		return raw, true, nil
+	}
+	converted, err := convertVCardVersionContext(ctx, raw, version)
+	switch {
+	case err == nil:
+		return converted, true, nil
+	case errors.Is(err, errVCardConversionRefused):
+		return "", false, nil
+	default:
+		return "", false, err
+	}
 }
 
 // vcardDataForAccept negotiates the vCard version named by an Accept header,
@@ -589,7 +604,7 @@ func (h *DavServer) buildAddressObjectReportResponse(ctx context.Context, href s
 	addressDataReq := effectiveAddressDataRequest(req, topLevelAddressData)
 	var rawData string
 	if req == nil || addressDataReq != nil {
-		data, ok, err := addressDataForReport(ctx, contact.RawVCard, addressDataReq)
+		data, ok, err := addressDataForQuery(ctx, contact.RawVCard, addressDataReq)
 		if err != nil {
 			return response{}, err
 		}

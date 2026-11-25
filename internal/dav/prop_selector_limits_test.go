@@ -386,7 +386,7 @@ func TestPropertyFilterKeepsRequestOrderAroundAnsweredCustomProperties(t *testin
 		CustomXML:   []xml.Name{x("a"), x("b"), x("c"), x("a"), x("d"), x("e"), x("b")},
 	}}}
 
-	filtered := filterPropfindResponse(resp, req)
+	filtered := filterPropfindResponseNoCancel(resp, req)
 
 	if got, want := strings.Join(propstatNamesInOrder(t, filtered, "200"), " "), "{DAV:}getetag {urn:x}b {urn:x}d"; got != want {
 		t.Errorf("200 propstat = %s, want %s", got, want)
@@ -425,7 +425,7 @@ func filterRequestHeap(customNames, responses int) float64 {
 		}}}
 		copy(work, base)
 		for i := range work {
-			work[i] = filterPropfindResponse(work[i], req)
+			work[i] = filterPropfindResponseNoCancel(work[i], req)
 		}
 	}
 	runtime.ReadMemStats(&after)

@@ -241,7 +241,11 @@ func (h *DavServer) finishReportResponses(ctx context.Context, user *store.User,
 	default:
 		for i := range responses {
 			if len(responses[i].Propstat) != 0 {
-				responses[i] = filterPropfindResponse(responses[i], request)
+				filtered, err := filterPropfindResponse(ctx, responses[i], request)
+				if err != nil {
+					return nil, err
+				}
+				responses[i] = filtered
 			}
 		}
 	}

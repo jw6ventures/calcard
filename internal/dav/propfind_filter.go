@@ -2,6 +2,7 @@ package dav
 
 import (
 	"cmp"
+	"context"
 	"encoding/xml"
 	"slices"
 	"strings"
@@ -620,31 +621,37 @@ func filterPropfindResponseForKind(resp response, req *propfindRequest, kind pro
 }
 
 // filterPropfindResponse routes a response to the property table with the
-// right resource kind.
-func filterPropfindResponse(resp response, req *propfindRequest) response {
+// right resource kind. Its only error is ctx's, from a CARDDAV:address-data
+// conversion stopped because the request was cancelled; a card that cannot be
+// converted is answered in the response itself (RFC 6352 §8.7).
+func filterPropfindResponse(ctx context.Context, resp response, req *propfindRequest) (response, error) {
 	if req == nil || req.Prop == nil || len(resp.Propstat) == 0 {
-		return resp
+		return resp, nil
 	}
 	kind := propfindKindOf(resp)
 	if kind == kindAddressObject {
-		return filterAddressObjectPropfindResponse(resp, req)
+		return filterAddressObjectPropfindResponse(ctx, resp, req)
 	}
-	return filterPropfindResponseForKind(resp, req, kind)
+	return filterPropfindResponseForKind(resp, req, kind), nil
 }
 
 // filterAddressObjectPropfindResponse applies the address-data conversion
-// precondition (RFC 6352 §8.7) before the generic property filtering.
-func filterAddressObjectPropfindResponse(resp response, req *propfindRequest) response {
+// precondition (RFC 6352 §8.7) before the generic property filtering. The
+// conversion runs under ctx and its cancellation is returned as the error.
+func filterAddressObjectPropfindResponse(ctx context.Context, resp response, req *propfindRequest) (response, error) {
 	if req == nil || req.Prop == nil || len(resp.Propstat) == 0 {
-		return resp
+		return resp, nil
 	}
 	if !req.suppressData && req.Prop.AddressData != nil {
-		converted, ok := addressDataForQuery(string(resp.Propstat[0].Prop.AddressData), req.Prop.AddressData)
+		converted, ok, err := addressDataForQuery(ctx, string(resp.Propstat[0].Prop.AddressData), req.Prop.AddressData)
+		if err != nil {
+			return response{}, err
+		}
 		if !ok {
 			resp.Propstat = nil
 			resp.Status = httpStatusNotAcceptable
 			resp.Error = &responseError{SupportedAddressDataConversion: &struct{}{}}
-			return resp
+			return resp, nil
 		}
 		// The converted data belongs to this response alone, so the propstat is
 		// copied rather than rewritten where the caller built it.
@@ -655,7 +662,7 @@ func filterAddressObjectPropfindResponse(resp response, req *propfindRequest) re
 	}
 	resp.Status = ""
 	resp.Error = nil
-	return filterPropfindResponseForKind(resp, req, kindAddressObject)
+	return filterPropfindResponseForKind(resp, req, kindAddressObject), nil
 }
 
 // propnamePropfindResponse converts a fully built response into an RFC 4918

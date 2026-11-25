@@ -460,7 +460,7 @@ func (h *DavServer) calendarMultigetHrefIdentifiesResource(ctx context.Context, 
 	}
 	hrefCalendarID, matched, err := h.resolveCalendarID(ctx, user, resolved.Segment)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errAmbiguousCalendar) {
+		if collectionSegmentUnresolved(err) {
 			return false, nil
 		}
 		return false, err

@@ -146,7 +146,7 @@ func TestFilterAddressObjectPropfindCoversSupportedAndMissingProperties(t *testi
 		}},
 	}
 
-	filtered := filterAddressObjectPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterAddressObjectPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{
 			GetETag:                &struct{}{},
 			GetContentType:         &struct{}{},
@@ -175,7 +175,7 @@ func TestFilterAddressObjectPropfindCoversSupportedAndMissingProperties(t *testi
 		t.Fatalf("expected displayname in 404 propstat names, got %#v", notFound)
 	}
 
-	empty := filterAddressObjectPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{}})
+	empty := filterAddressObjectPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{}})
 	if len(empty.Propstat) != 1 || empty.Propstat[0].Status != httpStatusOK {
 		t.Fatalf("expected empty request to produce empty 200 propstat, got %#v", empty.Propstat)
 	}
@@ -196,11 +196,11 @@ func TestFilterAddressObjectPropfindResponseBranches(t *testing.T) {
 		Error:  &responseError{SupportedAddressDataConversion: &struct{}{}},
 	}
 
-	if got := filterAddressObjectPropfindResponse(base, nil); got.Status != httpStatusNotFound {
+	if got := filterAddressObjectPropfindResponseNoCancel(base, nil); got.Status != httpStatusNotFound {
 		t.Fatalf("expected nil request to return response unchanged, got %#v", got)
 	}
 
-	converted := filterAddressObjectPropfindResponse(base, &propfindRequest{Prop: &propfindPropQuery{
+	converted := filterAddressObjectPropfindResponseNoCancel(base, &propfindRequest{Prop: &propfindPropQuery{
 		AddressData: &addressDataQuery{ContentType: "text/vcard", Version: "3.0"},
 	}})
 	if len(converted.Propstat) == 0 || !strings.Contains(string(converted.Propstat[0].Prop.AddressData), "VERSION:3.0") {
@@ -212,14 +212,14 @@ func TestFilterAddressObjectPropfindResponseBranches(t *testing.T) {
 		Prop:   prop{AddressData: cdataString("BEGIN:VCARD\r\nUID:alice\r\nFN:Alice Example\r\nEND:VCARD\r\n")},
 		Status: httpStatusOK,
 	}}
-	notAcceptable := filterAddressObjectPropfindResponse(unversioned, &propfindRequest{Prop: &propfindPropQuery{
+	notAcceptable := filterAddressObjectPropfindResponseNoCancel(unversioned, &propfindRequest{Prop: &propfindPropQuery{
 		AddressData: &addressDataQuery{ContentType: "text/vcard", Version: "3.0"},
 	}})
 	if notAcceptable.Status != httpStatusNotAcceptable || notAcceptable.Error == nil || len(notAcceptable.Propstat) != 0 {
 		t.Fatalf("expected 406 response with conversion error, got %#v", notAcceptable)
 	}
 
-	filtered := filterAddressObjectPropfindResponse(base, &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterAddressObjectPropfindResponseNoCancel(base, &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{GetETag: &struct{}{}},
 		AddressData:       &addressDataQuery{Prop: []addressDataProp{{Name: "FN"}}},
 	}})
@@ -256,7 +256,7 @@ func TestFilterPrincipalPropfindResponseSupportsMixedRequests(t *testing.T) {
 		Status: httpStatusOK,
 	}}}
 
-	filtered := filterPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{
 			DisplayName:             &struct{}{},
 			ResourceType:            &struct{}{},
@@ -302,7 +302,7 @@ func TestFilterAddressBookCollectionPropfindResponseSupportsMixedRequests(t *tes
 		Status: httpStatusOK,
 	}}}
 
-	filtered := filterPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{
 			DisplayName:          &struct{}{},
 			SupportedAddressData: &struct{}{},
@@ -346,7 +346,7 @@ func TestFilterCalendarCollectionPropfindResponseSupportsMixedRequests(t *testin
 		Status: httpStatusOK,
 	}}}
 
-	filtered := filterPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{
 			DisplayName:             &struct{}{},
 			CalendarDescription:     &struct{}{},
@@ -431,7 +431,7 @@ func calendarObjectPropfindResponse() response {
 }
 
 func TestFilterCalendarObjectPropfindReportsCrossKindPropertiesNotFound(t *testing.T) {
-	filtered := filterPropfindResponse(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{
 			GetETag:              &struct{}{},
 			SupportedAddressData: &struct{}{},
@@ -465,7 +465,7 @@ func TestFilterAddressObjectPropfindReportsCalendarDataNotFound(t *testing.T) {
 		}},
 	}
 
-	filtered := filterPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{GetETag: &struct{}{}},
 		CalendarData:      &struct{}{},
 	}})
@@ -481,7 +481,7 @@ func TestFilterAddressObjectPropfindReportsCalendarDataNotFound(t *testing.T) {
 }
 
 func TestFilterObjectPropfindOnlyUnsupportedPropertyReturnsOnly404(t *testing.T) {
-	filtered := filterPropfindResponse(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
 		AddressData: &addressDataQuery{},
 	}})
 
@@ -495,7 +495,7 @@ func TestFilterObjectPropfindOnlyUnsupportedPropertyReturnsOnly404(t *testing.T)
 }
 
 func TestFilterPropfindOmitsUnrequestedResourceType(t *testing.T) {
-	filtered := filterPropfindResponse(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{GetETag: &struct{}{}},
 	}})
 
@@ -518,7 +518,7 @@ func TestFilterPropfindOmitsUnrequestedResourceType(t *testing.T) {
 // RFC 4918 §15.9: resourcetype is defined on every resource; object resources
 // answer it with an empty value, not a 404.
 func TestFilterObjectPropfindReturnsEmptyResourceType(t *testing.T) {
-	filtered := filterPropfindResponse(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
+	filtered := filterPropfindResponseNoCancel(calendarObjectPropfindResponse(), &propfindRequest{Prop: &propfindPropQuery{
 		propertySelection: propertySelection{GetETag: &struct{}{}, ResourceType: &struct{}{}},
 	}})
 

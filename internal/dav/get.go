@@ -21,14 +21,6 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if strings.HasPrefix(cleanPath, "/dav/addressbooks/") {
-		trimmed := strings.Trim(strings.TrimPrefix(cleanPath, "/dav/addressbooks"), "/")
-		if trimmed != "" && len(strings.Split(trimmed, "/")) > 2 {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-	}
-
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "missing user", http.StatusUnauthorized)

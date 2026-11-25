@@ -262,7 +262,7 @@ func TestPropfindObjectPrivilegeSetRequiresReadCurrentUserPrivilegeSet(t *testin
 			if err := h.decoratePropfindResponses(ctx, nil, stranger, responses, decorationMaskFor(req)); err != nil {
 				t.Fatalf("decorate responses: %v", err)
 			}
-			filtered := filterPropfindResponse(responses[0], req)
+			filtered := filterPropfindResponseNoCancel(responses[0], req)
 			forbiddenXML := marshalPropstatXML(t, propstatWithStatus(filtered.Propstat, httpStatusForbidden))
 			if !strings.Contains(forbiddenXML, "<d:current-user-privilege-set") {
 				t.Fatalf("expected current-user-privilege-set in the 403 propstat, got %q", forbiddenXML)

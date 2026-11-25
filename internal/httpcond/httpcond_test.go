@@ -62,7 +62,9 @@ func TestEntityTags(t *testing.T) {
 		{`"a",W/"b"`, false, []string{"a"}},
 		{`"a",W/"b"`, true, []string{"a", "b"}},
 		{`""`, true, nil},
-		{`*`, true, []string{"*"}},
+		{`*`, true, nil},
+		{`"a", *`, true, []string{"a"}},
+		{`"*"`, false, []string{"*"}},
 	} {
 		if got := EntityTags(tc.value, tc.allowWeak); !slices.Equal(got, tc.want) {
 			t.Errorf("EntityTags(%q, %t) = %q, want %q", tc.value, tc.allowWeak, got, tc.want)

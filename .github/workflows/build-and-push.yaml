@@ -125,14 +125,19 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # go test kills a package binary after 10 minutes by default. The
+      # internal/dav suite with PostgreSQL alone takes over 7 minutes under
+      # -race on a 16-core machine, so the defaults would fail the gate on a
+      # hosted runner for time, not for a test.
       - name: Test
-        run: go test ./... -count=1
+        run: go test ./... -count=1 -timeout 30m
 
       # The DAV and store guarantees that are properties of one PostgreSQL
       # transaction only fail under real interleaving, which a single pass can
       # miss. -race is what makes that failure a report rather than a flake.
+      # -count=2 runs both passes inside one binary, under one -timeout.
       - name: Test concurrency under the race detector
-        run: go test -race -count=2 ./internal/dav ./internal/store ./internal/auth
+        run: go test -race -count=2 -timeout 90m ./internal/dav ./internal/store ./internal/auth
 
       # The same cases run under "Test" above; this re-runs them verbosely so a
       # skip -- which is how they report a missing helm -- fails the job instead

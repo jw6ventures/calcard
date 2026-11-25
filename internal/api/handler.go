@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jw6ventures/calcard/internal/httpcond"
 	"io"
 	"net/http"
 	"net/url"
@@ -234,7 +235,7 @@ func (h *Handler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := h.events.DeleteEvent(r.Context(), user, calendarID, uid, r.Header.Get("If-Match"), r.Header.Get("If-None-Match"))
+	err := h.events.DeleteEvent(r.Context(), user, calendarID, uid, httpcond.ListField(r.Header, "If-Match"), httpcond.ListField(r.Header, "If-None-Match"))
 	if err != nil {
 		writeEventError(w, err)
 		return
@@ -244,8 +245,8 @@ func (h *Handler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 
 func decodeUpsertInput(r *http.Request) (events.UpsertInput, error) {
 	input := events.UpsertInput{
-		IfMatch:     r.Header.Get("If-Match"),
-		IfNoneMatch: r.Header.Get("If-None-Match"),
+		IfMatch:     httpcond.ListField(r.Header, "If-Match"),
+		IfNoneMatch: httpcond.ListField(r.Header, "If-None-Match"),
 	}
 	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(contentType, "text/calendar") || strings.HasPrefix(contentType, "application/ical") || strings.HasPrefix(contentType, "application/ics") {

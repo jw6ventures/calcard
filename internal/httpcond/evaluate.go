@@ -33,7 +33,7 @@ var conditionalFields = []string{"If-Match", "If-None-Match", "If-Modified-Since
 // Present reports whether header carries a field Evaluate reads.
 func Present(header http.Header) bool {
 	for _, field := range conditionalFields {
-		if strings.TrimSpace(header.Get(field)) != "" {
+		if ListField(header, field) != "" {
 			return true
 		}
 	}
@@ -51,14 +51,14 @@ func Present(header http.Header) bool {
 // asking.
 func Evaluate(header http.Header, method string, resource Validators) Result {
 	safe := method == http.MethodGet || method == http.MethodHead
-	if ifMatch := strings.TrimSpace(header.Get("If-Match")); ifMatch != "" {
+	if ifMatch := ListField(header, "If-Match"); ifMatch != "" {
 		if !resource.Exists || !ListMatches(ifMatch, resource.ETag, false) {
 			return PreconditionFailed
 		}
 	} else if since, ok := conditionDate(header.Get("If-Unmodified-Since"), resource); ok && modifiedAfter(resource, since) {
 		return PreconditionFailed
 	}
-	if ifNoneMatch := strings.TrimSpace(header.Get("If-None-Match")); ifNoneMatch != "" {
+	if ifNoneMatch := ListField(header, "If-None-Match"); ifNoneMatch != "" {
 		if resource.Exists && ListMatches(ifNoneMatch, resource.ETag, true) {
 			return failedFor(safe)
 		}

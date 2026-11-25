@@ -80,7 +80,11 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 		}
 		if propfindReq != nil && propfindReq.Prop != nil {
 			for i := range res {
-				res[i] = filterPropfindResponse(res[i], propfindReq)
+				filtered, err := filterPropfindResponse(ctx, res[i], propfindReq)
+				if err != nil {
+					return nil, err
+				}
+				res[i] = filtered
 			}
 		}
 		return res, nil
@@ -101,7 +105,11 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 		}
 		if propfindReq != nil && propfindReq.Prop != nil {
 			for i := range responses {
-				responses[i] = filterPropfindResponse(responses[i], propfindReq)
+				filtered, err := filterPropfindResponse(ctx, responses[i], propfindReq)
+				if err != nil {
+					return nil, err
+				}
+				responses[i] = filtered
 			}
 		}
 		return responses, nil
@@ -141,7 +149,11 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 		}
 		if propfindReq != nil && propfindReq.Prop != nil {
 			for i := range responses {
-				responses[i] = filterPropfindResponse(responses[i], propfindReq)
+				filtered, err := filterPropfindResponse(ctx, responses[i], propfindReq)
+				if err != nil {
+					return nil, err
+				}
+				responses[i] = filtered
 			}
 		}
 		return responses, nil
@@ -181,7 +193,11 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 		}
 		if propfindReq != nil && propfindReq.Prop != nil {
 			for i := range responses {
-				responses[i] = filterPropfindResponse(responses[i], propfindReq)
+				filtered, err := filterPropfindResponse(ctx, responses[i], propfindReq)
+				if err != nil {
+					return nil, err
+				}
+				responses[i] = filtered
 			}
 		}
 		return responses, nil
@@ -208,7 +224,11 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 		}
 		if propfindReq != nil && propfindReq.Prop != nil {
 			for i := range responses {
-				responses[i] = filterPropfindResponse(responses[i], propfindReq)
+				filtered, err := filterPropfindResponse(ctx, responses[i], propfindReq)
+				if err != nil {
+					return nil, err
+				}
+				responses[i] = filtered
 			}
 		}
 		return responses, nil

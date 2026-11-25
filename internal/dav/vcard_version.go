@@ -208,17 +208,11 @@ var errVCardConversionRefused = errors.New("vCard cannot be converted to the req
 // looks at the request context.
 const vcardConversionCheckInterval = 256
 
-// convertVCardVersion rewrites raw into the requested vCard version. It reports
-// false when the stored data cannot be mapped onto that version at all, which
-// is the CARDDAV:supported-address-data-conversion precondition.
-func convertVCardVersion(raw, target string) (string, bool) {
-	converted, err := convertVCardVersionContext(context.Background(), raw, target)
-	return converted, err == nil
-}
-
-// convertVCardVersionContext is convertVCardVersion for a caller with a
-// request to answer: it stops with the context's error once the request is
-// cancelled, and reports errVCardConversionRefused for the precondition.
+// convertVCardVersionContext rewrites raw into the requested vCard version for
+// a caller with a request to answer: it stops with the context's error once
+// the request is cancelled, and reports errVCardConversionRefused when the
+// stored data cannot be mapped onto that version at all, which is the
+// CARDDAV:supported-address-data-conversion precondition.
 func convertVCardVersionContext(ctx context.Context, raw, target string) (string, error) {
 	source, err := storedVCardVersion(raw)
 	if err != nil {
@@ -518,16 +512,6 @@ func splitVCardComponents(value string) []string {
 		}
 	}
 	return append(components, current.String())
-}
-
-// addressDataForVersion returns the data to hand a client that asked for a
-// specific vCard version, converting the stored copy when they differ.
-func addressDataForVersion(raw, version string) (string, bool) {
-	version = strings.TrimSpace(version)
-	if version == "" {
-		return raw, true
-	}
-	return convertVCardVersion(raw, version)
 }
 
 func upgradeVCardLine(line vcardLine) (vcardLine, bool) {

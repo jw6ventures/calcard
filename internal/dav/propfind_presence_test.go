@@ -99,7 +99,7 @@ func TestFilterPropfindThreeStatePresence(t *testing.T) {
 				src := prop{ResourceType: tc.rtype()}
 				apply(&src)
 				resp := response{Href: tc.href, Propstat: []propstat{{Prop: src, Status: httpStatusOK}}}
-				filtered := filterPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{propertySelection: tc.sel}})
+				filtered := filterPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{propertySelection: tc.sel}})
 				okXML = marshalPropstatXML(t, propstatWithStatus(filtered.Propstat, httpStatusOK))
 				nfXML = marshalPropstatXML(t, propstatWithStatus(filtered.Propstat, httpStatusNotFound))
 				// The property must appear in exactly one propstat.
@@ -142,7 +142,7 @@ func TestFilterCurrentUserPrivilegeSetPresence(t *testing.T) {
 	filter := func(href string, rtype *resourceType, set *currentUserPrivilegeSet) (okXML, nfXML string) {
 		src := prop{ResourceType: rtype, CurrentUserPrivilegeSet: set}
 		resp := response{Href: href, Propstat: []propstat{{Prop: src, Status: httpStatusOK}}}
-		filtered := filterPropfindResponse(resp, &propfindRequest{Prop: &propfindPropQuery{propertySelection: sel}})
+		filtered := filterPropfindResponseNoCancel(resp, &propfindRequest{Prop: &propfindPropQuery{propertySelection: sel}})
 		return marshalPropstatXML(t, propstatWithStatus(filtered.Propstat, httpStatusOK)),
 			marshalPropstatXML(t, propstatWithStatus(filtered.Propstat, httpStatusNotFound))
 	}

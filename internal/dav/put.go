@@ -36,7 +36,7 @@ const maxResourceStateRetries = 16
 // checkConditional validates the request's If-Match and If-None-Match headers
 // against the resource's entity tag.
 func checkConditional(r *http.Request, etag string, exists bool) bool {
-	return httpcond.Check(r.Header.Get("If-Match"), r.Header.Get("If-None-Match"), etag, exists)
+	return httpcond.Check(httpcond.ListField(r.Header, "If-Match"), httpcond.ListField(r.Header, "If-None-Match"), etag, exists)
 }
 
 // calendarAcceptsComponents reports whether every top-level component type in
@@ -402,11 +402,11 @@ func declaresCharset(contentType string, charsets ...string) bool {
 // gives If-None-Match weak comparison, so one may.
 func calendarObjectPrecondition(r *http.Request) store.CalendarObjectPrecondition {
 	precondition := store.CalendarObjectPrecondition{}
-	if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" {
-		precondition.IfMatch = &store.ETagCondition{Any: ifMatch == "*", ETags: httpcond.EntityTags(ifMatch, false)}
+	if ifMatch := httpcond.ListField(r.Header, "If-Match"); ifMatch != "" {
+		precondition.IfMatch = &store.ETagCondition{Any: httpcond.MatchesAny(ifMatch), ETags: httpcond.EntityTags(ifMatch, false)}
 	}
-	if ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match")); ifNoneMatch != "" {
-		precondition.IfNoneMatch = &store.ETagCondition{Any: ifNoneMatch == "*", ETags: httpcond.EntityTags(ifNoneMatch, true)}
+	if ifNoneMatch := httpcond.ListField(r.Header, "If-None-Match"); ifNoneMatch != "" {
+		precondition.IfNoneMatch = &store.ETagCondition{Any: httpcond.MatchesAny(ifNoneMatch), ETags: httpcond.EntityTags(ifNoneMatch, true)}
 	}
 	return precondition
 }

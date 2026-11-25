@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jw6ventures/calcard/internal/httpcond"
 	"io"
 	"net/http"
 	"strconv"
@@ -206,7 +207,7 @@ func (h *Handler) DeleteContact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := h.contacts.DeleteContact(r.Context(), user, bookID, uid, r.Header.Get("If-Match"), r.Header.Get("If-None-Match"))
+	err := h.contacts.DeleteContact(r.Context(), user, bookID, uid, httpcond.ListField(r.Header, "If-Match"), httpcond.ListField(r.Header, "If-None-Match"))
 	if err != nil {
 		writeContactError(w, err)
 		return
@@ -311,8 +312,8 @@ func shareRole(editor bool) string {
 
 func decodeContactInput(r *http.Request) (contacts.UpsertInput, error) {
 	input := contacts.UpsertInput{
-		IfMatch:     r.Header.Get("If-Match"),
-		IfNoneMatch: r.Header.Get("If-None-Match"),
+		IfMatch:     httpcond.ListField(r.Header, "If-Match"),
+		IfNoneMatch: httpcond.ListField(r.Header, "If-None-Match"),
 	}
 	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(contentType, "text/vcard") || strings.HasPrefix(contentType, "text/x-vcard") || strings.HasPrefix(contentType, "application/vcard") {

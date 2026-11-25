@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -200,7 +201,11 @@ func (e *ifHeaderEvaluator) stateOf(tag string) (ifResourceState, error) {
 		if !ok {
 			return ifResourceState{}, nil
 		}
-		resourcePath = path.Clean(resolved.Path)
+		target, ok := e.taggedTarget(resolved)
+		if !ok {
+			return ifResourceState{}, nil
+		}
+		resourcePath = target.CleanPath
 	}
 	canonicalPath, ok, err := e.canonicalPath(resourcePath)
 	if err != nil || !ok {
@@ -222,6 +227,41 @@ func (e *ifHeaderEvaluator) stateOf(tag string) (ifResourceState, error) {
 	}
 	e.states[canonicalPath] = state
 	return state, nil
+}
+
+// taggedTarget parses a resolved tag the way the dispatcher parses a
+// Request-URI: split only at the slashes it carries literally and refused in
+// every shape the dispatcher would answer 404 or 403 for whatever the method
+// (unservableTargetStatus, checked as for a read so a member named with an
+// encoded slash is not refused for its shape alone). A refused tag, such as an
+// object resource's name followed by "/", is another URI than any resource's
+// here and names nothing (RFC 3986 §6, RFC 4918 §10.4.4); cleaning it would
+// borrow the state of the resource it is not.
+//
+// Handlers resolve resources by decoded path, which cannot keep a member
+// segment's encoded slash apart from a segment boundary. Such a member is
+// therefore resolved only when it is the Request-URI's own parsed target,
+// which the request state carries by identity; any other tag naming one has
+// no state that could be read without confusing it with a deeper path.
+func (e *ifHeaderEvaluator) taggedTarget(resolved *url.URL) (davTarget, bool) {
+	probe := &http.Request{Method: http.MethodGet, URL: resolved}
+	if unservableTargetStatus(probe) != 0 {
+		return davTarget{}, false
+	}
+	target := parseRequestDAVTarget(probe)
+	if target.Domain == davPathUnknown {
+		return davTarget{CleanPath: path.Clean(resolved.Path)}, true
+	}
+	if !target.Valid {
+		return davTarget{}, false
+	}
+	if target.Resource && strings.Contains(target.MemberSegment, "/") {
+		primary, ok := davRequestStateFromContext(e.r.Context()).primaryDAVTarget(target.CleanPath)
+		if !ok || primary.CollectionSegment != target.CollectionSegment || primary.MemberSegment != target.MemberSegment {
+			return davTarget{}, false
+		}
+	}
+	return target, true
 }
 
 // canonicalPath resolves resourcePath to the path its locks are stored at,

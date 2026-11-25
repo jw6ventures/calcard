@@ -649,7 +649,11 @@ func (h *DavServer) selectACLReportProperties(r *http.Request, user *store.User,
 	}
 	for i := range responses {
 		if len(responses[i].Propstat) != 0 {
-			responses[i] = filterPropfindResponse(responses[i], propfindRequest)
+			filtered, err := filterPropfindResponse(r.Context(), responses[i], propfindRequest)
+			if err != nil {
+				return nil, err
+			}
+			responses[i] = filtered
 		}
 	}
 	return responses, nil
