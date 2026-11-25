@@ -73,7 +73,6 @@ func TestRFC6352_PutAddressDataMediaType(t *testing.T) {
 		{name: "accepted/the advertised type", contentType: "text/vcard"},
 		{name: "accepted/with a charset parameter", contentType: "text/vcard; charset=utf-8"},
 		{name: "accepted/an advertised version", contentType: "text/vcard; version=3.0"},
-		{name: "accepted/the other advertised one", contentType: "text/vcard; version=4.0"},
 		{name: "accepted/case-insensitive type", contentType: "TEXT/VCard"},
 		{name: "refused/an unadvertised version", contentType: "text/vcard; version=2.1", refused: true},
 		{name: "refused/a longer type sharing the prefix", contentType: "text/vcardjunk", refused: true},

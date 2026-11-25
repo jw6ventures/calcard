@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -48,6 +49,75 @@ func addressObjectHref(collectionHref, resourceName string) string {
 
 func objectHref(collectionHref, resourceName, extension string) string {
 	return strings.TrimSuffix(collectionHref, "/") + "/" + url.PathEscape(resourceName) + extension
+}
+
+// requestCollectionHref is the href of the collection the decoded, cleaned
+// Request-URI path names or holds a member of, in the Request-URI's own
+// spelling of that collection, percent-encoded (RFC 3986 §2.1). The responses
+// to a request are rooted at it so that they name what the client asked for:
+// RFC 4918 §8.3 has the client resolve them against the Request-URI, and
+// dav4jvm reads a response as the collection's own only when its href equals
+// the request URL, and as a member only when it shares the request's path.
+func requestCollectionHref(cleanPath string) string {
+	target := parseDAVTarget(cleanPath)
+	prefix := prefixForDomain(target.Domain)
+	switch {
+	case prefix == "":
+		return ensureCollectionHref(escapeDAVPath(cleanDAVPath(cleanPath)))
+	case target.CollectionSegment == "":
+		return prefix + "/"
+	}
+	return escapeDAVPath(prefix+"/"+target.CollectionSegment) + "/"
+}
+
+// requestObjectHref is the href naming the object resource at the decoded,
+// cleaned Request-URI path, spelled as the request spelled it: a member
+// segment the request wrote with %2F keeps it.
+func requestObjectHref(ctx context.Context, cleanPath string) string {
+	if target := parsedDAVTarget(ctx, cleanPath); target.Resource {
+		return requestCollectionHref(cleanPath) + url.PathEscape(target.MemberSegment)
+	}
+	return escapeDAVPath(cleanDAVPath(cleanPath))
+}
+
+// requestResourceHref is the href naming the resource the decoded, cleaned
+// Request-URI path names, in the request's spelling: an object resource's path
+// as it is, any other resource's with the trailing slash RFC 4918 §5.2 gives a
+// collection.
+func requestResourceHref(ctx context.Context, cleanPath string) string {
+	if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Resource {
+		return requestObjectHref(ctx, cleanPath)
+	}
+	return requestCollectionHref(cleanPath)
+}
+
+// setCollectionContentLocation names, in Content-Location, the trailing-slash
+// form of a collection the Request-URI reached without one, as RFC 4918 §5.2
+// asks of a server that serves such a request as the collection.
+func setCollectionContentLocation(w http.ResponseWriter, r *http.Request) {
+	if r == nil || r.URL == nil || strings.HasSuffix(r.URL.Path, "/") {
+		return
+	}
+	cleanPath := cleanDAVPath(r.URL.Path)
+	target := parseDAVTarget(cleanPath)
+	collection := (target.Valid && !target.Resource) || cleanPath == "/dav" || strings.HasPrefix(cleanPath, "/dav/principals")
+	if collection {
+		w.Header().Set("Content-Location", requestCollectionHref(cleanPath))
+	}
+}
+
+// createdMemberLocation is the Location a 201 creating the member at the
+// decoded path carries: the href the member is listed by, under the request's
+// spelling of its collection. The bool is false when that href is the path
+// itself, which a 201 then identifies without a Location (RFC 9110 §15.3.2).
+func createdMemberLocation(decodedPath string) (string, bool) {
+	cleanPath := cleanDAVPath(decodedPath)
+	target := parseDAVTarget(cleanPath)
+	if !target.Valid || !target.Resource {
+		return escapeDAVPath(cleanPath), false
+	}
+	href := objectHref(requestCollectionHref(cleanPath), target.ResourceName, memberExtension(target.Domain))
+	return href, href != escapeDAVPath(cleanPath)
 }
 
 func calendarResourceResponsesFilteredLimit(base string, events []store.Event, projection calendarDataProjection, limit int) []response {

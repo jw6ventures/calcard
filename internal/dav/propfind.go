@@ -106,9 +106,13 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		writeStatusText(w, status)
 		return
 	}
+	if !h.requireReadPreconditions(w, r) {
+		return
+	}
 	h.logger().Debug("Propfind", "%s returned %d responses", r.URL.Path, len(responses))
 	responses, limitExceeded := h.capMultistatusResponses(responses)
 	if limitExceeded {
+		setCollectionContentLocation(w, r)
 		h.writeBoundedMultiStatus(w, newMultistatus(responses, ""))
 		return
 	}
@@ -121,5 +125,6 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	setCollectionContentLocation(w, r)
 	h.writeBoundedMultiStatus(w, newMultistatus(responses, ""))
 }

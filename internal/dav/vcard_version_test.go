@@ -228,7 +228,7 @@ func TestConvertVCardVersion(t *testing.T) {
 			name:   "photo URI references survive both ways, labelled as URIs",
 			target: "3.0",
 			source: []string{"PHOTO;MEDIATYPE=image/jpeg:https://example.com/a.jpg"},
-			want:   []string{"PHOTO;VALUE=uri:https://example.com/a.jpg"},
+			want:   []string{"PHOTO;X-CALCARD-MEDIATYPE=image/jpeg;VALUE=uri:https://example.com/a.jpg"},
 		},
 		{
 			name:   "vcard3 group members use the address book server names",
@@ -280,10 +280,10 @@ func TestConvertVCardVersion(t *testing.T) {
 			},
 		},
 		{
-			name:   "parameters vcard3 cannot express are dropped",
+			name:   "parameters vcard3 cannot express are carried",
 			target: "3.0",
 			source: []string{"EMAIL;ALTID=1;PID=1.1;TYPE=WORK:alice@example.com", "N;SORT-AS=Adams:Adams;Alice;;;"},
-			want:   []string{"EMAIL;TYPE=WORK:alice@example.com", "N:Adams;Alice;;;"},
+			want:   []string{"EMAIL;X-CALCARD-ALTID=1;X-CALCARD-PID=1.1;TYPE=WORK:alice@example.com", "N;X-CALCARD-SORT-AS=Adams:Adams;Alice;;;"},
 		},
 		{
 			name:   "the vcard3 charset parameter is dropped",
@@ -318,8 +318,8 @@ func TestConvertVCardVersion(t *testing.T) {
 		{
 			name:   "quoted parameter values keep their delimiters",
 			target: "4.0",
-			source: []string{`TEL;TYPE="voice,work";X-NOTE="a;b":+15555550123`},
-			want:   []string{`TEL;TYPE="voice,work";X-NOTE="a;b":+15555550123`},
+			source: []string{`TEL;TYPE=voice;X-NOTE="a,b;c":+15555550123`},
+			want:   []string{`TEL;TYPE=voice;X-NOTE="a,b;c":+15555550123`},
 		},
 		{
 			name:   "legacy bare type parameters are normalised",

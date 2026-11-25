@@ -576,23 +576,61 @@ func (h *DavServer) loadCalendar(ctx context.Context, user *store.User, id int64
 	return h.loadCalendarWithAnyPrivilege(ctx, user, id, collectionResourcePath(calendarPrefix, id))
 }
 
+// calendarSegmentBinding ranks how a non-numeric collection segment names a
+// calendar, strongest first.
+type calendarSegmentBinding int
+
+const (
+	bindingOwnSlug calendarSegmentBinding = iota
+	bindingOwnName
+	bindingSharedSlug
+	bindingSharedName
+	bindingNone
+)
+
+func segmentBinding(user *store.User, cal store.CalendarAccess, segment string) calendarSegmentBinding {
+	own := user != nil && cal.UserID == user.ID
+	switch {
+	case cal.Slug != nil && *cal.Slug == strings.ToLower(segment) && own:
+		return bindingOwnSlug
+	case cal.Name == segment && own:
+		return bindingOwnName
+	case cal.Slug != nil && *cal.Slug == strings.ToLower(segment):
+		return bindingSharedSlug
+	case cal.Name == segment:
+		return bindingSharedName
+	}
+	return bindingNone
+}
+
+// loadCalendarByName resolves a non-numeric collection segment. A slug is the
+// URL a client bound by MKCALENDAR (RFC 4791 §5.3.1), so it outranks any
+// display name, and the user's own calendars outrank those shared with them:
+// neither a later displayname nor someone else's share can take a URL away
+// from the calendar it names. Only two calendars bound equally strongly make
+// the segment ambiguous.
 func (h *DavServer) loadCalendarByName(ctx context.Context, user *store.User, name string) (*store.CalendarAccess, error) {
 	accessible, err := h.accessibleCalendars(ctx, user)
 	if err != nil {
 		return nil, err
 	}
 	var match *store.CalendarAccess
-	for _, c := range accessible {
-		if (c.Slug != nil && *c.Slug == strings.ToLower(name)) || c.Name == name {
-			if match != nil {
-				return nil, errAmbiguousCalendar
-			}
-			copy := c
-			match = &copy
+	best, ambiguous := bindingNone, false
+	for i := range accessible {
+		binding := segmentBinding(user, accessible[i], name)
+		switch {
+		case binding < best:
+			copy := accessible[i]
+			match, best, ambiguous = &copy, binding, false
+		case binding == best && binding != bindingNone:
+			ambiguous = true
 		}
 	}
 	if match == nil {
 		return nil, store.ErrNotFound
+	}
+	if ambiguous {
+		return nil, errAmbiguousCalendar
 	}
 	return match, nil
 }

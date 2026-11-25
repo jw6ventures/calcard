@@ -187,7 +187,7 @@ func TestDeleteAddressBookNotFound(t *testing.T) {
 	}
 }
 
-func TestDeleteRejectsCanonicalResourceLockAcrossExtensions(t *testing.T) {
+func TestDeleteRejectsCanonicalResourceLockAcrossExtensionCase(t *testing.T) {
 	bookRepo := &fakeAddressBookRepo{
 		books: map[int64]*store.AddressBook{
 			5: {ID: 5, UserID: 1, Name: "Contacts"},
@@ -206,7 +206,7 @@ func TestDeleteRejectsCanonicalResourceLockAcrossExtensions(t *testing.T) {
 	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, Locks: lockRepo}}
 	user := &store.User{ID: 1}
 
-	req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.txt", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.VCF", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 

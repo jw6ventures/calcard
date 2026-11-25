@@ -215,8 +215,7 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 		http.Error(w, "source event not found", http.StatusNotFound)
 		return
 	}
-	if !h.checkConditionalHeaders(r, src) {
-		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+	if !h.requirePreconditions(w, r, eventValidators(src)) {
 		return
 	}
 	destCalID, destResourceName, destMatched, err := h.parseCalendarResourcePath(r.Context(), user, destPath)
@@ -335,8 +334,14 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
-			invalidateDAVRequestState(r.Context())
-			h.copyCalendarEventWithRetry(w, r, user, srcCalID, srcUID, destPath, overwrite, retries-1)
+			// The source stays the collection first resolved, as retriedMember
+			// describes; the destination is resolved and authorized afresh by
+			// every attempt.
+			retriedUID, ok := h.retriedMember(w, r, user, srcCalID, srcPath(r), h.parseCalendarResourcePath)
+			if !ok {
+				return
+			}
+			h.copyCalendarEventWithRetry(w, r, user, srcCalID, retriedUID, destPath, overwrite, retries-1)
 			return
 		}
 		if h.writeCalendarTransferError(w, r, err, result, destCalID, destResourceName, src.UID) {
@@ -349,7 +354,8 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	if result != nil && !result.Created {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
-		w.Header().Set("Location", destPath)
+		location, _ := createdMemberLocation(destPath)
+		w.Header().Set("Location", location)
 		w.WriteHeader(http.StatusCreated)
 	}
 }
@@ -386,8 +392,7 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if !h.checkConditionalHeadersContact(r, src) {
-		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+	if !h.requirePreconditions(w, r, contactValidators(src)) {
 		return
 	}
 	destBookID, destResourceName, destMatched, err := h.parseAddressBookResourcePath(r.Context(), user, destPath)
@@ -494,8 +499,11 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 		}
 		if errors.Is(err, store.ErrResourceStateChanged) {
 			if retries > 0 {
-				invalidateDAVRequestState(r.Context())
-				h.copyContactWithRetry(w, r, user, srcBookID, srcUID, destPath, overwrite, retries-1)
+				retriedUID, ok := h.retriedMember(w, r, user, srcBookID, srcPath(r), h.parseAddressBookResourcePath)
+				if !ok {
+					return
+				}
+				h.copyContactWithRetry(w, r, user, srcBookID, retriedUID, destPath, overwrite, retries-1)
 				return
 			}
 			http.Error(w, "resource changed; retry the request", http.StatusConflict)
@@ -512,7 +520,8 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 	if existingByName != nil {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
-		w.Header().Set("Location", destPath)
+		location, _ := createdMemberLocation(destPath)
+		w.Header().Set("Location", location)
 		w.WriteHeader(http.StatusCreated)
 	}
 }
@@ -627,8 +636,7 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	if !h.requireLocks(w, r, "source is locked", path.Clean(r.URL.Path), sourceParent) {
 		return
 	}
-	if !h.checkConditionalHeaders(r, src) {
-		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+	if !h.requirePreconditions(w, r, eventValidators(src)) {
 		return
 	}
 
@@ -727,8 +735,11 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
-			invalidateDAVRequestState(r.Context())
-			h.moveCalendarEventWithRetry(w, r, user, srcCalID, srcUID, destPath, overwrite, retries-1)
+			retriedUID, ok := h.retriedMember(w, r, user, srcCalID, srcPath(r), h.parseCalendarResourcePath)
+			if !ok {
+				return
+			}
+			h.moveCalendarEventWithRetry(w, r, user, srcCalID, retriedUID, destPath, overwrite, retries-1)
 			return
 		}
 		if h.writeCalendarTransferError(w, r, err, result, destCalID, destResourceName, src.UID) {
@@ -741,7 +752,8 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	if result != nil && !result.Created {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
-		w.Header().Set("Location", destPath)
+		location, _ := createdMemberLocation(destPath)
+		w.Header().Set("Location", location)
 		w.WriteHeader(http.StatusCreated)
 	}
 }
@@ -840,8 +852,7 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if !h.checkConditionalHeadersContact(r, src) {
-		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+	if !h.requirePreconditions(w, r, contactValidators(src)) {
 		return
 	}
 	destBookID, destResourceName, destMatched, err := h.parseAddressBookResourcePath(r.Context(), user, destPath)
@@ -939,8 +950,11 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		}
 		if errors.Is(err, store.ErrResourceStateChanged) {
 			if retries > 0 {
-				invalidateDAVRequestState(r.Context())
-				h.moveContactWithRetry(w, r, user, srcBookID, srcUID, destPath, overwrite, retries-1)
+				retriedUID, ok := h.retriedMember(w, r, user, srcBookID, srcPath(r), h.parseAddressBookResourcePath)
+				if !ok {
+					return
+				}
+				h.moveContactWithRetry(w, r, user, srcBookID, retriedUID, destPath, overwrite, retries-1)
 				return
 			}
 			http.Error(w, "resource changed; retry the request", http.StatusConflict)
@@ -957,7 +971,8 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 	if existingByName != nil {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
-		w.Header().Set("Location", destPath)
+		location, _ := createdMemberLocation(destPath)
+		w.Header().Set("Location", location)
 		w.WriteHeader(http.StatusCreated)
 	}
 }

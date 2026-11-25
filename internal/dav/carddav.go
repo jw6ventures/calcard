@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
 	"net/http"
@@ -121,64 +122,102 @@ func addressDataForQuery(raw string, query *addressDataQuery) (string, bool) {
 
 // vcardDataForAccept negotiates the vCard version named by an Accept header,
 // converting the stored copy when the client asked for the other advertised
-// version. It reports false when nothing the client accepts can be produced.
-func vcardDataForAccept(rawVCard, acceptHeader string) (string, bool) {
+// version. It reports whether the data it returns is a conversion rather than
+// the stored octets, and errVCardConversionRefused when nothing the client
+// accepts can be produced; it stops with ctx's error once ctx ends.
+//
+// A range that accepts text/vcard without naming a version, or names the
+// stored one, is answered with the stored copy wherever it sits in the header;
+// otherwise the first range naming a version the stored one converts to is.
+//
+// The Accept header is the client's to make as long as the server will read
+// it, and a card can be megabytes, so the work is O(card) + O(header) however
+// many ranges it holds: the stored VERSION is read once, a version the card
+// has no conversion to is refused by name alone, and since 3.0 and 4.0 are the
+// only pair that convert, at most one conversion is ever attempted.
+func vcardDataForAccept(ctx context.Context, rawVCard, acceptHeader string) (string, bool, error) {
 	acceptHeader = strings.TrimSpace(acceptHeader)
 	if acceptHeader == "" {
-		return rawVCard, true
+		return rawVCard, false, nil
 	}
 
-	var requestedVersions []string
-	for _, rawRange := range strings.Split(acceptHeader, ",") {
-		parts := strings.Split(rawRange, ";")
-		switch strings.ToLower(strings.TrimSpace(parts[0])) {
-		case "*/*", "text/*", "text/vcard":
-		default:
+	storedRead := false
+	stored, convertible := "", false
+	target := ""
+	for rawRange := range strings.SplitSeq(acceptHeader, ",") {
+		version, accepted := acceptedVCardVersion(rawRange)
+		if !accepted {
 			continue
 		}
-
-		quality := 1.0
-		requestedVersion := ""
-		for _, part := range parts[1:] {
-			param := strings.SplitN(strings.TrimSpace(part), "=", 2)
-			if len(param) != 2 {
-				continue
-			}
-			name := strings.TrimSpace(param[0])
-			value := strings.Trim(strings.TrimSpace(param[1]), `"`)
-			if strings.EqualFold(name, "q") {
-				if parsed, err := strconv.ParseFloat(value, 64); err == nil {
-					quality = parsed
-				}
-				continue
-			}
-			if strings.EqualFold(name, "version") {
-				requestedVersion = value
-				break
-			}
+		if version == "" {
+			return rawVCard, false, nil
 		}
-		if quality <= 0 {
+		if !storedRead {
+			stored, convertible = acceptStoredVCardVersion(rawVCard)
+			storedRead = true
+		}
+		if version == stored {
+			return rawVCard, false, nil
+		}
+		if target == "" && convertible && vcardConversionPossible(stored, version) {
+			target = version
+		}
+	}
+	if target == "" {
+		return "", false, errVCardConversionRefused
+	}
+	converted, err := convertVCardVersionFrom(ctx, rawVCard, stored, target)
+	if err != nil {
+		return "", false, err
+	}
+	return converted, true, nil
+}
+
+// acceptedVCardVersion reads one Accept range: whether it accepts text/vcard
+// at a nonzero quality, and the vCard version it names, "" for none.
+func acceptedVCardVersion(rawRange string) (string, bool) {
+	parts := strings.Split(rawRange, ";")
+	switch strings.ToLower(strings.TrimSpace(parts[0])) {
+	case "*/*", "text/*", "text/vcard":
+	default:
+		return "", false
+	}
+
+	quality := 1.0
+	version := ""
+	for _, part := range parts[1:] {
+		param := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(param) != 2 {
 			continue
 		}
-		if requestedVersion == "" {
-			return rawVCard, true
-		}
-		requestedVersions = append(requestedVersions, requestedVersion)
-	}
-
-	if storedVersion, err := extractVCardVersion(rawVCard); err == nil {
-		for _, version := range requestedVersions {
-			if version == storedVersion {
-				return rawVCard, true
+		name := strings.TrimSpace(param[0])
+		value := strings.TrimSpace(strings.Trim(strings.TrimSpace(param[1]), `"`))
+		if strings.EqualFold(name, "q") {
+			if parsed, err := strconv.ParseFloat(value, 64); err == nil {
+				quality = parsed
 			}
+			continue
+		}
+		if strings.EqualFold(name, "version") && version == "" {
+			version = value
 		}
 	}
-	for _, version := range requestedVersions {
-		if converted, ok := convertVCardVersion(rawVCard, version); ok {
-			return converted, true
-		}
+	if quality <= 0 {
+		return "", false
 	}
-	return "", false
+	return version, true
+}
+
+// acceptStoredVCardVersion is the VERSION a stored card declares, and whether
+// the card can be converted at all. A card whose VERSION the converter cannot
+// read is never converted, but one that still declares a plain VERSION line is
+// served to a client asking for that version.
+func acceptStoredVCardVersion(rawVCard string) (string, bool) {
+	if version, err := storedVCardVersion(rawVCard); err == nil {
+		return version, true
+	}
+	version, _ := extractVCardVersion(rawVCard)
+	return version, false
 }
 
 func validateCardFilter(filter *cardFilter) error {
@@ -536,25 +575,38 @@ func effectiveAddressDataRequest(req *reportProp, topLevelAddressData *addressDa
 	return topLevelAddressData
 }
 
-func (h *DavServer) buildAddressObjectReportResponse(href string, contact store.Contact, req *reportProp, topLevelAddressData *addressDataQuery) (response, error) {
+// buildAddressObjectReportResponse builds the DAV:response a CardDAV REPORT
+// gives one contact. Conversion to a requested vCard version runs under ctx, so
+// a report its client abandoned or its deadline stopped converts no further.
+//
+// A DAV:prop that names no CARDDAV:address-data, beside no top-level one, has
+// the data filtered out by finishReportResponses, so the response is built
+// without it: carrying it until then would keep every stored vCard the report
+// reaches alive for the whole build, and charge the multistatus byte budget for
+// octets the answer never carries. Without any DAV:prop the response goes out
+// as built, data included.
+func (h *DavServer) buildAddressObjectReportResponse(ctx context.Context, href string, contact store.Contact, req *reportProp, topLevelAddressData *addressDataQuery) (response, error) {
 	addressDataReq := effectiveAddressDataRequest(req, topLevelAddressData)
-	rawData, ok := addressDataForQuery(contact.RawVCard, addressDataReq)
-	if !ok {
-		return response{
-			Href:   href,
-			Status: httpStatusNotAcceptable,
-			Error:  &responseError{SupportedAddressDataConversion: &struct{}{}},
-		}, nil
-	}
-	if addressDataReq != nil {
-		rawData = filterVCardData(rawData, addressDataReq)
+	var rawData string
+	if req == nil || addressDataReq != nil {
+		data, ok, err := addressDataForReport(ctx, contact.RawVCard, addressDataReq)
+		if err != nil {
+			return response{}, err
+		}
+		if !ok {
+			return response{
+				Href:   href,
+				Status: httpStatusNotAcceptable,
+				Error:  &responseError{SupportedAddressDataConversion: &struct{}{}},
+			}, nil
+		}
+		rawData = filterVCardData(data, addressDataReq)
 	}
 	propertyStatus := etagProp(contact.ETag, rawData, false)
 	if req != nil && req.SupportedReportSet != nil {
 		propertyStatus.Prop.SupportedReportSet = addressbookSupportedReports()
 	}
-	resp := resourceResponse(href, propertyStatus)
-	return resp, nil
+	return resourceResponse(href, propertyStatus), nil
 }
 
 func stripAddressBookAllprop(responses []response) {

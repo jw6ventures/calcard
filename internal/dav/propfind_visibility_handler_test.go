@@ -55,6 +55,7 @@ func TestCurrentUserPrivilegeSetForCalendarOmitsDeniedReadFreeBusyAndTheReadCont
 	aclRepo := &fakeACLRepo{entries: []store.ACLEntry{
 		{ResourcePath: "/dav/calendars/5", PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "read-free-busy"},
 		{ResourcePath: "/dav/calendars/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
+		{ResourcePath: "/dav/calendars/5", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "write"},
 	}}
 	h := &DavServer{store: &store.Store{Calendars: calRepo, ACLEntries: aclRepo}}
 
@@ -63,13 +64,18 @@ func TestCurrentUserPrivilegeSetForCalendarOmitsDeniedReadFreeBusyAndTheReadCont
 		t.Fatal(err)
 	}
 	if privilegeSet == nil {
-		t.Fatal("expected privilege set for readable calendar")
+		t.Fatal("expected privilege set for writable calendar")
 	}
 	// CalCard's DAV:read contains read-free-busy, and RFC 3744 section 3.12
 	// makes an aggregate equivalent to what it contains, so the refused
 	// read-free-busy leaves DAV:read unreported as well.
-	if len(privilegeSet.Privileges) != 0 {
-		t.Fatalf("expected neither DAV:read nor the denied read-free-busy, got %#v", privilegeSet.Privileges)
+	for _, held := range privilegeSet.Privileges {
+		if held.Read != nil || held.ReadFreeBusy != nil {
+			t.Fatalf("expected neither DAV:read nor the denied read-free-busy, got %#v", privilegeSet.Privileges)
+		}
+	}
+	if len(privilegeSet.Privileges) == 0 {
+		t.Fatal("expected the write privileges the delegate holds")
 	}
 }
 

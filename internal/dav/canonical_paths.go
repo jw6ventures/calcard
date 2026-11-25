@@ -42,18 +42,23 @@ func (h *DavServer) canonicalCollectionPath(ctx context.Context, user *store.Use
 	if trimmed == "" {
 		return prefix, nil
 	}
-	parts := strings.Split(trimmed, "/")
-	if len(parts) > 2 {
-		return cleanPath, nil
+	// Collections do not nest, so everything below the collection segment of
+	// a decoded path is one member's name: a name holding a slash, as
+	// objectRequestPath and a decoded %2F href spell it, keeps it. A
+	// Request-URI reaching such a path other than by %2F is refused before
+	// dispatch (unservableTargetStatus).
+	segment, memberSegment, member := strings.Cut(trimmed, "/")
+	if target := parsedDAVTarget(ctx, cleanPath); target.Resource {
+		memberSegment = target.MemberSegment
 	}
-	segment := strings.TrimSpace(parts[0])
+	segment = strings.TrimSpace(segment)
 	if segment == "" {
 		return prefix, nil
 	}
 
 	id, ok, err := resolve(ctx, user, segment)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) && len(parts) == 1 {
+		if errors.Is(err, store.ErrNotFound) && !member {
 			if user != nil {
 				return pendingCollectionPath(prefix, user.ID, segment), nil
 			}
@@ -62,19 +67,20 @@ func (h *DavServer) canonicalCollectionPath(ctx context.Context, user *store.Use
 		return "", err
 	}
 	if !ok {
-		if len(parts) == 1 && user != nil {
+		if !member && user != nil {
 			return pendingCollectionPath(prefix, user.ID, segment), nil
 		}
 		return cleanPath, nil
 	}
 
 	canonical := path.Join(prefix, fmt.Sprint(id))
-	if len(parts) == 1 {
+	if !member {
 		return canonical, nil
 	}
-
-	resourcePart := parts[1]
-	resourceName := strings.TrimSuffix(resourcePart, path.Ext(resourcePart))
+	resourceName, err := h.resolveMemberName(ctx, domainForPrefix(prefix), id, memberSegment)
+	if err != nil {
+		return "", err
+	}
 	if resourceName == "" {
 		return cleanPath, nil
 	}

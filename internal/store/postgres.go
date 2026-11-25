@@ -3247,12 +3247,7 @@ func recurrenceBoundsFromICal(ical string) (*time.Time, *time.Time) {
 }
 
 func unescapeICalValue(s string) string {
-	s = strings.ReplaceAll(s, "\\n", "\n")
-	s = strings.ReplaceAll(s, "\\N", "\n")
-	s = strings.ReplaceAll(s, "\\,", ",")
-	s = strings.ReplaceAll(s, "\\;", ";")
-	s = strings.ReplaceAll(s, "\\\\", "\\")
-	return s
+	return icalpkg.UnescapeText(s)
 }
 
 // parseVCardFields extracts display_name, primary_email, and birthday from raw

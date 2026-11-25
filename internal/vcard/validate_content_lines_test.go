@@ -1,0 +1,79 @@
+package vcard
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func cardWithLines(version string, lines ...string) string {
+	return "BEGIN:VCARD\r\nVERSION:" + version + "\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VCARD\r\n"
+}
+
+// A line that is not a content line cannot be stored and served back as the
+// card the client wrote: it is either a mangled property or a stray fragment.
+func TestValidateRefusesLinesThatAreNotContentLines(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		{name: "bare text", line: "garbage"},
+		{name: "space in a property name", line: "X-BAD NAME:v"},
+		{name: "quoted-printable continuation without a colon", line: "=E2=80=A6"},
+		{name: "empty property name", line: ":v"},
+		{name: "empty group name", line: ".TEL:+15555550123"},
+		{name: "space in a group name", line: "my group.TEL:+15555550123"},
+		{name: "unterminated quoted parameter", line: `TEL;TYPE="work:+15555550123`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			card := cardWithLines("3.0", "UID:u", "FN:x", tt.line)
+			err := ValidateSubmitted(card, true)
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("ValidateSubmitted() error = %v, want ErrMalformed", err)
+			}
+			if err := Validate(card, true); err != nil {
+				t.Fatalf("Validate() of a stored card refused %q: %v", tt.line, err)
+			}
+		})
+	}
+}
+
+func TestValidateAcceptsEveryShapeOfContentLine(t *testing.T) {
+	lines := []string{
+		"item1.TEL;type=CELL;type=pref:+15555550123",
+		"item1.X-ABLabel:Direct",
+		"X-CUSTOM-1:kept",
+		"X-CUSTOM_FIELD:kept",
+		"item_1.EMAIL:a@example.com",
+		`ADR;GEO="geo:12.3457,78.910":;;1 Main;;;;`,
+		"NOTE:",
+		"EMAIL;TYPE=INTERNET,PREF:a@example.com",
+		"TEL;WORK;VOICE:+15555550123",
+	}
+	for _, line := range lines {
+		if err := ValidateSubmitted(cardWithLines("3.0", "UID:u", "FN:x", line), true); err != nil {
+			t.Errorf("ValidateSubmitted() refused %q: %v", line, err)
+		}
+	}
+}
+
+// RFC 6350 Section 6.2.1 requires the FN property; an empty text value is
+// grammatical, and a phone-only contact has no name to put in it.
+func TestValidateAcceptsAnEmptyFormattedName(t *testing.T) {
+	for _, fn := range []string{"FN:", "FN: ", "FN;LANGUAGE=en:"} {
+		t.Run(fn, func(t *testing.T) {
+			card := cardWithLines("3.0", "UID:u", fn, "TEL:+15555550123")
+			if err := Validate(card, true); err != nil {
+				t.Fatalf("Validate() refused an empty FN: %v", err)
+			}
+			s := ReadStructure(card)
+			if !s.HasFN {
+				t.Error("HasFN = false for a card that carries an FN property")
+			}
+		})
+	}
+	if err := Validate(cardWithLines("3.0", "UID:u", "TEL:+15555550123"), true); !errors.Is(err, ErrMissingFN) {
+		t.Fatalf("Validate() without any FN error = %v, want ErrMissingFN", err)
+	}
+}

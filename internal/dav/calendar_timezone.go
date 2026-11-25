@@ -186,6 +186,21 @@ func validICalendarToken(value string) bool {
 	return true
 }
 
+// timezoneID is the zone a VTIMEZONE defines, as ical.TimezoneComponent's
+// TZID reads it: its TZID property, unescaped, since that is TEXT (RFC 5545
+// §3.8.3.1) and the TZID parameters naming the zone are not (§3.2.19).
+func timezoneID(timezone *icalNode) string {
+	return ical.UnescapeText(timezoneWrittenID(timezone))
+}
+
+// timezoneWrittenID is a VTIMEZONE's TZID property as written, which it also
+// defines (ical.TimezoneComponent.Names): a TZID parameter repeating the
+// property's escape names it, as some producers write it and as objects were
+// stored before the property was unescaped.
+func timezoneWrittenID(timezone *icalNode) string {
+	return strings.TrimSpace(timezone.value("TZID"))
+}
+
 func unquoteICalendarParameter(value string) string {
 	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
 		return value[1 : len(value)-1]
@@ -244,6 +259,29 @@ func atMostOne(component *icalComponent, names ...string) bool {
 }
 
 func validCalendarTimezoneProperty(componentName string, property icalProperty) bool {
+	return validTimezonePropertyParameters(property) && validTimezonePropertyValue(componentName, property)
+}
+
+// validSubmittedTimezoneProperty is validCalendarTimezoneProperty for a
+// VTIMEZONE a PUT submits with the calendar data it defines times for, where
+// refusing the definition loses the object. Its TZNAME and COMMENT text is
+// held to no more than a component's SUMMARY is, since neither places a time.
+// Its observance rules may end by COUNT: RFC 5545 §3.6.5's UNTIL rule binds
+// their producer, and a COUNT still bounds the onsets to a finite set the
+// expansion reads.
+func validSubmittedTimezoneProperty(componentName string, property icalProperty) bool {
+	switch property.name {
+	case "TZNAME", "COMMENT":
+		return validTimezonePropertyParameters(property)
+	case "RRULE":
+		return validTimezonePropertyParameters(property) && validTimezoneRecurrenceRule(property.value, true)
+	}
+	return validCalendarTimezoneProperty(componentName, property)
+}
+
+// validTimezonePropertyParameters reports whether property carries none of
+// the RFC 5545 parameters its definition does not admit.
+func validTimezonePropertyParameters(property icalProperty) bool {
 	allowedParameters := map[string]struct{}{}
 	switch property.name {
 	case "DTSTART", "RDATE":
@@ -262,7 +300,12 @@ func validCalendarTimezoneProperty(componentName string, property icalProperty) 
 			return false
 		}
 	}
+	return true
+}
 
+// validTimezonePropertyValue reports whether property's value is one its
+// definition admits within a VCALENDAR, VTIMEZONE or observance.
+func validTimezonePropertyValue(componentName string, property icalProperty) bool {
 	switch property.name {
 	case "VERSION":
 		return componentName == "VCALENDAR" && property.value == "2.0"
@@ -282,7 +325,7 @@ func validCalendarTimezoneProperty(componentName string, property icalProperty) 
 	case "TZOFFSETFROM", "TZOFFSETTO":
 		return validUTCOffset(property.value)
 	case "RRULE":
-		return validTimezoneRecurrenceRule(property.value)
+		return validTimezoneRecurrenceRule(property.value, false)
 	case "RDATE":
 		return validTimezoneRDate(property)
 	case "COMMENT", "TZNAME":
@@ -323,8 +366,11 @@ func validTimezoneRDate(property icalProperty) bool {
 	return true
 }
 
-func validTimezoneRecurrenceRule(value string) bool {
-	parts := strings.Split(value, ";")
+// validTimezoneRecurrenceRule reports whether value is an RRULE a VTIMEZONE
+// observance may carry. countAllowed admits a COUNT, as a submitted object's
+// observances may carry one (validSubmittedTimezoneProperty).
+func validTimezoneRecurrenceRule(value string, countAllowed bool) bool {
+	parts := ical.RecurrenceRuleParts(value)
 	seen := make(map[string]struct{}, len(parts))
 	values := make(map[string]string, len(parts))
 	for _, part := range parts {
@@ -349,7 +395,10 @@ func validTimezoneRecurrenceRule(value string) bool {
 	}
 	// RFC 5545 §3.6.5 requires a time-zone observance with a finite end to
 	// express that end with an UTC UNTIL value rather than COUNT.
-	if values["COUNT"] != "" {
+	if value := values["COUNT"]; value != "" && (!countAllowed || !validPositiveInteger(value)) {
+		return false
+	}
+	if values["COUNT"] != "" && values["UNTIL"] != "" {
 		return false
 	}
 	if value := values["INTERVAL"]; value != "" && !validPositiveInteger(value) {

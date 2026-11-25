@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // ErrUIDConflict means the submitted UID is already bound to another resource
@@ -40,10 +41,49 @@ type CalendarObjectPrecondition struct {
 	IfNoneMatch *ETagCondition
 }
 
-// CalendarObjectResourceState records the existence class the HTTP layer used
-// to choose between DAV:bind and DAV:write-content authorization.
+// CalendarObjectResourceState records the state of the target resource the
+// HTTP layer decided the write on: whether it existed, which chose between
+// DAV:bind and DAV:write-content authorization, and, when it did, the row,
+// entity tag and modification date its conditional headers were evaluated
+// against. RFC 4918 §10.4's If header and RFC 9110 §13.1.4's
+// If-Unmodified-Since are decided on that read, outside the write
+// transaction, so a write applied over any other state would overwrite an
+// update the client never saw although its condition no longer holds. A row
+// that differs fails the write with ErrResourceStateChanged, and the HTTP
+// layer re-evaluates the conditions on what it reads next.
+//
+// A zero ID, ETag or LastModified pins nothing of that part, for writers that
+// decide nothing on the prior state.
 type CalendarObjectResourceState struct {
-	Exists bool
+	Exists       bool
+	ID           int64
+	ETag         string
+	LastModified time.Time
+}
+
+// CalendarObjectStateOf is the state existing pins: absent when it is nil, else
+// that row with that entity tag and modification date.
+func CalendarObjectStateOf(existing *Event) *CalendarObjectResourceState {
+	if existing == nil {
+		return &CalendarObjectResourceState{}
+	}
+	return &CalendarObjectResourceState{Exists: true, ID: existing.ID, ETag: existing.ETag, LastModified: existing.LastModified}
+}
+
+// matches reports whether existing, the row now at the target name, is the
+// one the state was read from. A nil state pins nothing.
+func (state *CalendarObjectResourceState) matches(existing *Event) bool {
+	switch {
+	case state == nil:
+		return true
+	case state.Exists != (existing != nil):
+		return false
+	case existing == nil:
+		return true
+	}
+	return (state.ID == 0 || state.ID == existing.ID) &&
+		(state.ETag == "" || state.ETag == existing.ETag) &&
+		(state.LastModified.IsZero() || state.LastModified.Equal(existing.LastModified))
 }
 
 func (p CalendarObjectPrecondition) satisfiedBy(existing *Event) bool {
@@ -172,7 +212,7 @@ func putCalendarObjectTx(ctx context.Context, tx *sql.Tx, write CalendarObjectWr
 	if err != nil {
 		return nil, err
 	}
-	if write.ExpectedState != nil && write.ExpectedState.Exists != (existing != nil) {
+	if !write.ExpectedState.matches(existing) {
 		return nil, ErrResourceStateChanged
 	}
 	if existing != nil && existing.UID != write.UID {
@@ -313,7 +353,7 @@ func putCalendarObjectViaRepository(ctx context.Context, events EventRepository,
 	if err != nil {
 		return nil, err
 	}
-	if write.ExpectedState != nil && write.ExpectedState.Exists != (existing != nil) {
+	if !write.ExpectedState.matches(existing) {
 		return nil, ErrResourceStateChanged
 	}
 	if existing != nil && existing.UID != write.UID {

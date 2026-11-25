@@ -69,9 +69,10 @@ func TestOptionsAdvertisesCopyMoveForSupportedResources(t *testing.T) {
 	}
 }
 
-func TestGetRootReturnsNotFound(t *testing.T) {
+func TestGetRootIsNotAllowed(t *testing.T) {
 	// GET has no defined body for collections; capability discovery belongs
-	// to OPTIONS. A 200 with an empty body confuses client probes.
+	// to OPTIONS. A 200 with an empty body confuses client probes, so GET is
+	// refused 405 and Allow leaves it out.
 	h := &DavServer{}
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/dav", nil)
@@ -79,8 +80,8 @@ func TestGetRootReturnsNotFound(t *testing.T) {
 
 	h.Get(rr, req)
 
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d", rr.Code)
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rr.Code)
 	}
 }
 

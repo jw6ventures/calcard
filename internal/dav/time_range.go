@@ -50,7 +50,7 @@ func newFloatingZone(icalText string) floatingZone {
 		if child.name != "VTIMEZONE" {
 			continue
 		}
-		tzid := strings.TrimSpace(child.value("TZID"))
+		tzid := timezoneID(child)
 		if tzid == "" {
 			return floatingZone{}
 		}

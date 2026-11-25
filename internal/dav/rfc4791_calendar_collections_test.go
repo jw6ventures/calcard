@@ -535,7 +535,7 @@ func TestRFC4791_ProppatchOnReadOnlyProperties(t *testing.T) {
 	h.Proppatch(rr, req)
 
 	ms := decodeMultistatus(t, rr)
-	resp := ms.responseForHref(t, "/dav/calendars/1")
+	resp := ms.responseForHref(t, "/dav/calendars/1/")
 	resp.assertPropstatNames(t, http.StatusForbidden, calQN("supported-calendar-component-set"))
 	resp.assertPropstatNames(t, http.StatusFailedDependency, davQN("displayname"))
 }
@@ -604,7 +604,7 @@ func TestRFC4791_CalendarDescriptionRoundTripsXMLLang(t *testing.T) {
 	h.Proppatch(rr, req)
 
 	decodeMultistatus(t, rr).
-		responseForHref(t, "/dav/calendars/1").
+		responseForHref(t, "/dav/calendars/1/").
 		assertPropstatNames(t, http.StatusOK, calQN("calendar-description"))
 
 	rr = httptest.NewRecorder()
@@ -688,7 +688,7 @@ END:VCALENDAR</cal:calendar-data>`},
 
 			h.Proppatch(rr, req)
 
-			resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1")
+			resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 			resp.assertPropstatNames(t, http.StatusForbidden, tc.name)
 			resp.assertPropstatNames(t, http.StatusFailedDependency, davQN("displayname"))
 			if got := calRepo.calendars[1].Name; got != "Test" {
@@ -882,7 +882,7 @@ func TestRFC4791_ProppatchCalendarTimezoneRequiresOneVTimezone(t *testing.T) {
 			h.Proppatch(rr, req)
 
 			decodeMultistatus(t, rr).
-				responseForHref(t, "/dav/calendars/1").
+				responseForHref(t, "/dav/calendars/1/").
 				assertPropstatNames(t, tc.wantStatus, calQN("calendar-timezone"))
 		})
 	}

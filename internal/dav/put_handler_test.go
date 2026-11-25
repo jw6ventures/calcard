@@ -223,13 +223,7 @@ func TestPutUpdatesExistingContactReturnsNoContent(t *testing.T) {
 
 func TestPutAddressBookMapsUpsertConflictsToCardDAVConflict(t *testing.T) {
 	user := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
-	bookRepo := &fakeAddressBookRepo{
-		books: map[int64]*store.AddressBook{
-			5: {ID: 5, UserID: user.ID, Name: "Contacts"},
-		},
-	}
-	contactRepo := &fakeContactRepo{upsertErr: store.ErrConflict}
-	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, Locks: &fakeLockRepo{}}}
+	h := racedContactServer(&racedContactWriter{holder: &store.Contact{AddressBookID: 5, UID: "alice", ResourceName: "holder"}})
 
 	req := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:alice", "FN:Alice Example")))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
@@ -242,6 +236,9 @@ func TestPutAddressBookMapsUpsertConflictsToCardDAVConflict(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "no-uid-conflict") {
 		t.Fatalf("expected CardDAV PUT conflict body to contain no-uid-conflict, got %s", rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "/dav/addressbooks/5/holder.vcf") {
+		t.Fatalf("expected no-uid-conflict to name the contact holding the UID, got %s", rr.Body.String())
 	}
 }
 

@@ -32,8 +32,16 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		if !strings.Contains(allowHeader, "PROPFIND") || !strings.Contains(allowHeader, "PROPPATCH") {
 			t.Errorf("RFC 6352 Section 3: CardDAV servers MUST support WebDAV property discovery/update methods, got Allow=%q", allowHeader)
 		}
-		if !strings.Contains(allowHeader, "PUT") || !strings.Contains(allowHeader, "DELETE") {
-			t.Errorf("RFC 6352 Sections 5.1 and 6.3.2: CardDAV servers MUST support address object retrieval/update lifecycle methods, got Allow=%q", allowHeader)
+		if strings.Contains(allowHeader, "PUT") {
+			t.Errorf("RFC 4918 Section 10.2: an address book collection cannot be written with PUT, got Allow=%q", allowHeader)
+		}
+
+		objectReq := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/1/card.vcf", nil)
+		objectRR := httptest.NewRecorder()
+		h.Options(objectRR, objectReq)
+		objectAllow := objectRR.Header().Get("Allow")
+		if !strings.Contains(objectAllow, "PUT") || !strings.Contains(objectAllow, "DELETE") || !strings.Contains(objectAllow, "GET") {
+			t.Errorf("RFC 6352 Sections 5.1 and 6.3.2: CardDAV servers MUST support address object retrieval/update lifecycle methods, got Allow=%q", objectAllow)
 		}
 		if !strings.Contains(allowHeader, "MKCOL") {
 			t.Errorf("RFC 6352 Section 6.3.1: Server SHOULD support MKCOL for address book creation, got Allow=%q", allowHeader)

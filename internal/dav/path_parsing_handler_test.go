@@ -96,6 +96,8 @@ func TestLoadAddressBookWrongUser(t *testing.T) {
 	}
 }
 
+// The canonical path drops the collection's own extension, in any case, and
+// keeps every other one as part of the name.
 func TestCanonicalDAVPathUsesExtensionlessResourceIdentity(t *testing.T) {
 	slug := "work"
 	h := &DavServer{store: &store.Store{
@@ -120,9 +122,11 @@ func TestCanonicalDAVPathUsesExtensionlessResourceIdentity(t *testing.T) {
 		want string
 	}{
 		{path: "/dav/calendars/2/event.ics", want: "/dav/calendars/2/event"},
-		{path: "/dav/calendars/work/event.txt", want: "/dav/calendars/2/event"},
+		{path: "/dav/calendars/work/event.ICS", want: "/dav/calendars/2/event"},
+		{path: "/dav/calendars/work/event.txt", want: "/dav/calendars/2/event.txt"},
 		{path: "/dav/addressbooks/5/alice.vcf", want: "/dav/addressbooks/5/alice"},
-		{path: "/dav/addressbooks/Contacts/alice.txt", want: "/dav/addressbooks/5/alice"},
+		{path: "/dav/addressbooks/Contacts/alice.txt", want: "/dav/addressbooks/5/alice.txt"},
+		{path: "/dav/addressbooks/Contacts/alice@example.com", want: "/dav/addressbooks/5/alice@example.com"},
 	}
 
 	for _, tc := range tests {

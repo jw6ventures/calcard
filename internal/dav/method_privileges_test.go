@@ -70,8 +70,9 @@ func TestRFC3744AppendixBMethodPrivilegeFailures(t *testing.T) {
 		privilege  xml.Name
 		configure  func(*http.Request)
 		// readsCollection grants DAV:read on the address book: a write refused on
-		// an existing object names the precise privilege only to a principal
-		// that may already see the object exists.
+		// an existing object, or an ACL refused on the collection, names the
+		// precise privilege only to a principal that may already see the
+		// resource exists.
 		readsCollection bool
 	}{
 		{name: "PROPFIND requires read", method: "PROPFIND", requestURI: bookPath + "/", href: bookPath, privilege: davQN("read")},
@@ -80,7 +81,7 @@ func TestRFC3744AppendixBMethodPrivilegeFailures(t *testing.T) {
 		{name: "existing PUT requires write-content on target", method: http.MethodPut, requestURI: bookPath + "/alice.vcf", body: vcard, href: bookPath + "/alice.vcf", privilege: davQN("write-content"), configure: func(r *http.Request) { r.Header.Set("Content-Type", "text/vcard") }, readsCollection: true},
 		{name: "DELETE requires unbind on parent", method: http.MethodDelete, requestURI: bookPath + "/alice.vcf", href: bookPath, privilege: davQN("unbind")},
 		{name: "PROPPATCH requires write-properties", method: "PROPPATCH", requestURI: bookPath + "/", body: propertyUpdate, href: bookPath, privilege: davQN("write-properties")},
-		{name: "ACL requires write-acl", method: "ACL", requestURI: bookPath + "/", href: bookPath, privilege: davQN("write-acl")},
+		{name: "ACL requires write-acl", method: "ACL", requestURI: bookPath + "/", href: bookPath, privilege: davQN("write-acl"), readsCollection: true},
 		{name: "existing LOCK requires write-content", method: "LOCK", requestURI: bookPath + "/alice.vcf", body: lockBody, href: bookPath + "/alice.vcf", privilege: davQN("write-content"), readsCollection: true},
 		{name: "new LOCK requires bind on parent", method: "LOCK", requestURI: bookPath + "/new.vcf", body: lockBody, href: bookPath, privilege: davQN("bind")},
 		{name: "UNLOCK requires unlock on target", method: "UNLOCK", requestURI: bookPath + "/alice.vcf", href: objectPath, privilege: davQN("unlock"), configure: func(r *http.Request) { r.Header.Set("Lock-Token", "<opaquelocktoken:test>") }},
@@ -864,7 +865,8 @@ func TestPropfindHidesTheLockOfAnUnreadableResource(t *testing.T) {
 // (§7.4), while a depth 0 lock on the collection covers its membership only
 // (§7.5), so it stops creating a member, by PUT or by a LOCK of the unmapped URL
 // (§9.10.4), but not rewriting or locking one that exists. The lock's creator
-// passes with the token.
+// passes with the token, in a list tagged to the collection for a depth 0
+// collection lock, whose token §10.4.4 matches to the collection alone.
 func TestWriteMeetsLocksOnlyOnceAuthorized(t *testing.T) {
 	const ownerToken = "opaquelocktoken:owner"
 	stranger := &store.User{ID: 2}
@@ -947,6 +949,9 @@ func TestWriteMeetsLocksOnlyOnceAuthorized(t *testing.T) {
 						continue
 					}
 					ifHeader := "(<" + ownerToken + ">)"
+					if membershipLockOnly {
+						ifHeader = "<" + d.collectionPath + "/> " + ifHeader
+					}
 					t.Run(prefix+"/lock creator with the token", func(t *testing.T) {
 						req := objectWriteRequest(d, method, requestURI, owner)
 						req.Header.Set("If", ifHeader)
@@ -975,7 +980,9 @@ func TestWriteMeetsLocksOnlyOnceAuthorized(t *testing.T) {
 // RFC 4918 §9.10.2 makes a LOCK without a body a refresh of the lock its If
 // header names, and one with a body a request for a new lock. A new lock on an
 // unmapped member of a collection locked to depth 0 submits the collection's
-// token in either list form. A LOCK of the collection that submits the
+// token in a list tagged to the collection: §10.4.4 matches the token only
+// within the lock's scope, which the new member is outside of, so an untagged
+// list naming it fails with 412. A LOCK of the collection that submits the
 // requester's own lock on it refreshes that lock, with no body as RFC 4918
 // has it, or with the lockinfo body some clients resend.
 func TestLockBodyDecidesBetweenCreatingAndRefreshing(t *testing.T) {
@@ -992,7 +999,7 @@ func TestLockBodyDecidesBetweenCreatingAndRefreshing(t *testing.T) {
 			name, target, ifHeader, body string
 			want                         int
 		}{
-			{name: "create with the collection's token untagged", target: d.collectionPath + "/new" + d.extension, ifHeader: "(<" + collectionToken + ">)", body: exclusiveWriteLockBody, want: http.StatusCreated},
+			{name: "create with the collection's token untagged", target: d.collectionPath + "/new" + d.extension, ifHeader: "(<" + collectionToken + ">)", body: exclusiveWriteLockBody, want: http.StatusPreconditionFailed},
 			{name: "create with the collection's token tagged", target: d.collectionPath + "/new" + d.extension, ifHeader: "<" + d.collectionPath + "/> (<" + collectionToken + ">)", body: exclusiveWriteLockBody, want: http.StatusCreated},
 			{name: "create without the collection's token", target: d.collectionPath + "/new" + d.extension, body: exclusiveWriteLockBody, want: http.StatusLocked},
 			{name: "refresh without a body", target: d.collectionPath + "/", ifHeader: "(<" + collectionToken + ">)", want: http.StatusOK},
@@ -1450,13 +1457,14 @@ func TestTransferChecksItsSourceBeforeTheDestinationName(t *testing.T) {
 	}
 }
 
-// A path names its stored object by the resource name left once the last
-// extension is dropped, so every such spelling is the same existing resource,
-// and RFC 3744 Appendix B makes locking it need DAV:write-content on it.
-func TestLockOfAnExistingObjectNeedsWriteContentWhateverItsExtension(t *testing.T) {
+// A path names its stored object by the resource name left once the
+// collection's extension, in any case, is dropped, so every such spelling is
+// the same existing resource, and RFC 3744 Appendix B makes locking it need
+// DAV:write-content on it.
+func TestLockOfAnExistingObjectNeedsWriteContentWhateverItsExtensionCase(t *testing.T) {
 	delegate := &store.User{ID: 2}
 	for _, d := range objectWriteDomains {
-		for _, suffix := range []string{"", ".ics", ".ICS", ".vcf", ".VCF", ".vcs", ".txt", "."} {
+		for _, suffix := range []string{"", d.extension, strings.ToUpper(d.extension)} {
 			requestURI := d.collectionPath + "/event" + suffix
 			t.Run(requestURI, func(t *testing.T) {
 				locks := &fakeLockRepo{locks: map[string]*store.Lock{}}

@@ -105,7 +105,7 @@ func TestRFC4791_SupportedPrivilegeSet_ReadFreeBusyAggregatedUnderRead(t *testin
 		"{DAV:}all",
 		"{DAV:}all/{DAV:}read",
 		"{DAV:}all/{DAV:}read-acl",
-		"{DAV:}all/{DAV:}read-current-user-privilege-set",
+		"{DAV:}all/{DAV:}read/{DAV:}read-current-user-privilege-set",
 		"{DAV:}all/{DAV:}read/{urn:ietf:params:xml:ns:caldav}read-free-busy",
 		"{DAV:}all/{DAV:}write",
 		"{DAV:}all/{DAV:}write-acl",

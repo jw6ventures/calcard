@@ -90,6 +90,9 @@ vm.runInNewContext(
     'globalThis._parseVCard = parseVCard;',
     'globalThis._setBirthdayFields = setBirthdayFields;',
     'globalThis._showContactModal = showContactModal;',
+    'var contacts = [];',
+    extract('renderContacts'),
+    'globalThis._renderContacts = function(list) { contacts = list; renderContacts(); };',
     'globalThis._formatVCardDate = formatVCardDate;',
   ].join('\n'),
   context,
@@ -226,17 +229,34 @@ for (const [stored, year, month, day] of [
     'PHOTO;ENCODING=b;TYPE=svg+xml:PHN2Zz48L3N2Zz4=',
     'PHOTO;VALUE=uri:data:text/html;base64,PHNjcmlwdD4=',
     'PHOTO;VALUE=uri:http://example.test/a"onerror="alert(1)',
+    // A referenced photo is a request to wherever the card's author chose,
+    // made by the browser of whoever opens a shared address book.
+    'PHOTO;VALUE=uri:https://attacker.example/track/abc123',
+    'PHOTO:http://attacker.example/track/abc123',
+    'PHOTO;VALUE=URL:HTTPS://attacker.example/track/abc123',
   ]) {
     context._showContactModal(context._parseVCard(card(refused)));
     html = byId['modal-body'].innerHTML;
-    if (refused.includes('http://')) {
-      assert.ok(!html.includes('"onerror'), `a photo URL broke out of its attribute: ${html}`);
-      continue;
-    }
     assert.ok(!html.includes('<img'), `${refused} was loaded: ${html}`);
+    assert.ok(!html.includes('attacker.example'), `${refused} reached the page: ${html}`);
     assert.ok(html.includes('>AL</div>'), `${refused} left neither a photo nor the initials: ${html}`);
     assert.ok(!html.includes('has-photo'), `${refused} is styled as a photo it does not show: ${html}`);
   }
+}
+
+// The contact grid shows every visible avatar as soon as the address book
+// opens, so it is where a remote photo would be fetched without any click.
+{
+  const remote = context._parseVCard(card('PHOTO;VALUE=uri:https://attacker.example/track/abc123'));
+  remote.uid = 'remote';
+  const embedded = context._parseVCard(card('PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRg=='));
+  embedded.uid = 'embedded';
+  delete byId['contacts-grid'];
+  context._renderContacts([remote, embedded]);
+  const [remoteCard, embeddedCard] = byId['contacts-grid'].children.map((c) => c.innerHTML);
+  assert.ok(!remoteCard.includes('<img') && !remoteCard.includes('attacker.example'), `a remote photo was loaded in the grid: ${remoteCard}`);
+  assert.ok(remoteCard.includes('>AL</div>'), `a remote photo left no initials in the grid: ${remoteCard}`);
+  assert.ok(embeddedCard.includes('<img src="data:image/jpeg;base64,/9j/4AAQSkZJRg=="'), `an embedded photo was not shown in the grid: ${embeddedCard}`);
 }
 
 // The server's structured edit writes into the first occurrence of each

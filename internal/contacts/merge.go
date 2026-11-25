@@ -126,7 +126,7 @@ func newCardMerge(stored, uid string) (*cardMerge, error) {
 		m.lines = append(m.lines, mergeLine{raw: raw, parsed: parsed, ok: ok})
 	}
 	if structure.UIDCount == 0 {
-		m.insertAfterBegin("UID:" + uid)
+		m.insertUID("UID:" + uid)
 	}
 	if len(structure.Versions) == 0 {
 		m.insertAfterBegin("VERSION:" + version)
@@ -155,9 +155,23 @@ func (m *cardMerge) remove(i int) {
 	}
 }
 
+// insertUID places the UID after the VERSION line, which has to stay the
+// line after BEGIN:VCARD (RFC 6350 Section 6.7.9).
+func (m *cardMerge) insertUID(raw string) {
+	at := 1
+	if len(m.lines) > 1 && m.lines[1].ok && m.lines[1].parsed.Is("VERSION") {
+		at = 2
+	}
+	m.insertAt(at, raw)
+}
+
 func (m *cardMerge) insertAfterBegin(raw string) {
+	m.insertAt(1, raw)
+}
+
+func (m *cardMerge) insertAt(at int, raw string) {
 	line, _ := vcard.ParseLine(raw)
-	m.lines = append(m.lines[:1], append([]mergeLine{{raw: raw, parsed: line, ok: true}}, m.lines[1:]...)...)
+	m.lines = append(m.lines[:at], append([]mergeLine{{raw: raw, parsed: line, ok: true}}, m.lines[at:]...)...)
 }
 
 func (m *cardMerge) insertBeforeEnd(raw string) {

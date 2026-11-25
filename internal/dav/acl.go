@@ -66,11 +66,20 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 			refusal = h.existingObjectWriteRefusal(r.Context(), user, cleanPath, refusal, func() error {
 				return requirePrivilegeAt(store.ErrNotFound, cleanPath, "write-acl")
 			})
+		} else if readable, err := h.canReadACLTarget(r.Context(), user, cleanPath, expected); err != nil {
+			writeServerFailure(w, err, "failed to evaluate ACL")
+			return
+		} else if !readable {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
 		}
 		_ = writePrivilegeRequirementError(w, refusal)
 		return
 	}
 	if !h.requireLock(w, r, cleanPath, "resource is locked") {
+		return
+	}
+	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
 
@@ -85,94 +94,24 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req aclRequest
-	if err := safeUnmarshalXML(body, &req); err != nil {
-		http.Error(w, "invalid ACL request", http.StatusBadRequest)
-		return
-	}
-	if len(req.Unknown) != 0 {
+	if err := safeUnmarshalXML(body, &req); err != nil || modelledUnknown(req.Unknown) {
 		http.Error(w, "invalid ACL request", http.StatusBadRequest)
 		return
 	}
 
-	var entries []store.ACLEntry
 	ownerPrincipal, err := h.ownerPrincipalForPath(r.Context(), user, canonicalPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve resource owner")
 		return
 	}
-	for acePosition, a := range req.ACE {
-		if err := validateACE(a); err != nil {
-			http.Error(w, "invalid ACL request", http.StatusBadRequest)
-			return
-		}
-		if len(a.Protected) != 0 {
-			writeDAVError(w, http.StatusForbidden, "no-protected-ace-conflict")
-			return
-		}
-		if len(a.Inherited) != 0 {
-			writeDAVError(w, http.StatusForbidden, "no-inherited-ace-conflict")
-			return
-		}
-		if len(a.Invert) != 0 {
-			writeDAVError(w, http.StatusForbidden, "no-invert")
-			return
-		}
-		principalHref, condition, err := h.resolveACLPrincipal(r, a.Principal[0])
-		if err != nil {
-			writeServerFailure(w, err, "failed to resolve principal")
-			return
-		}
-		if condition != "" {
-			writeDAVError(w, http.StatusForbidden, condition)
-			return
-		}
-		if len(a.Deny) != 0 && aclPrincipalMatchesProtectedOwner(principalHref, ownerPrincipal, canonicalPath) {
-			writeDAVError(w, http.StatusForbidden, "no-protected-ace-conflict")
-			return
-		}
-
-		if len(a.Grant) != 0 {
-			for _, priv := range a.Grant[0].Privileges {
-				if err := validateACEPrivilege(priv); err != nil {
-					if errors.Is(err, errUnsupportedACEPrivilege) {
-						writeDAVError(w, http.StatusForbidden, "not-supported-privilege")
-						return
-					}
-					http.Error(w, "invalid privilege in ACE", http.StatusBadRequest)
-					return
-				}
-				for _, name := range extractACEPrivilegeNames(priv) {
-					entries = append(entries, store.ACLEntry{
-						ResourcePath:  canonicalPath,
-						PrincipalHref: principalHref,
-						IsGrant:       true,
-						Privilege:     name,
-						Position:      acePosition,
-					})
-				}
-			}
-		}
-		if len(a.Deny) != 0 {
-			for _, priv := range a.Deny[0].Privileges {
-				if err := validateACEPrivilege(priv); err != nil {
-					if errors.Is(err, errUnsupportedACEPrivilege) {
-						writeDAVError(w, http.StatusForbidden, "not-supported-privilege")
-						return
-					}
-					http.Error(w, "invalid privilege in ACE", http.StatusBadRequest)
-					return
-				}
-				for _, name := range extractACEPrivilegeNames(priv) {
-					entries = append(entries, store.ACLEntry{
-						ResourcePath:  canonicalPath,
-						PrincipalHref: principalHref,
-						IsGrant:       false,
-						Privilege:     name,
-						Position:      acePosition,
-					})
-				}
-			}
-		}
+	entries, fault, err := h.aclRequestEntries(r, req, canonicalPath, ownerPrincipal)
+	if err != nil {
+		writeServerFailure(w, err, "failed to resolve principal")
+		return
+	}
+	if fault != nil {
+		fault.write(w)
+		return
 	}
 
 	lockPreconditions, ok := h.writeLockPreconditions(w, r, cleanPath)
@@ -194,6 +133,137 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 	invalidateDAVRequestState(r.Context())
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// aclFault is an ACL request refused for its body: a 403 naming the RFC 3744
+// section 8.1.1 precondition it fails, or a 400 when condition is empty.
+type aclFault struct {
+	condition string
+	message   string
+}
+
+func (f *aclFault) write(w http.ResponseWriter) {
+	if f.condition != "" {
+		writeDAVError(w, http.StatusForbidden, f.condition)
+		return
+	}
+	http.Error(w, f.message, http.StatusBadRequest)
+}
+
+func aclCondition(condition string) *aclFault { return &aclFault{condition: condition} }
+
+var errInvalidACLRequest = &aclFault{message: "invalid ACL request"}
+
+// aclRequestEntries turns the ACEs of an ACL request on canonicalPath into the
+// entries that replace its ACL, in ACE order, or the fault that refuses the
+// whole request: an ACL either applies entirely or not at all.
+func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonicalPath, ownerPrincipal string) ([]store.ACLEntry, *aclFault, error) {
+	var entries []store.ACLEntry
+	for acePosition, a := range req.ACE {
+		if err := validateACE(a); err != nil {
+			return nil, errInvalidACLRequest, nil
+		}
+		if len(a.Protected) != 0 {
+			unchanged, err := h.isUnchangedProtectedOwnerACE(r, a, ownerPrincipal)
+			if err != nil || !unchanged {
+				return nil, aclCondition("no-protected-ace-conflict"), err
+			}
+			// A read-modify-write client sends the protected ACE back as it
+			// read it, which modifies nothing (RFC 3744 section 8.1.1).
+			continue
+		}
+		if len(a.Inherited) != 0 {
+			return nil, aclCondition("no-inherited-ace-conflict"), nil
+		}
+		if len(a.Invert) != 0 {
+			return nil, aclCondition("no-invert"), nil
+		}
+		principalHref, condition, err := h.resolveACLPrincipal(r, a.Principal[0])
+		if err != nil || condition != "" {
+			return nil, aclCondition(condition), err
+		}
+		if len(a.Deny) != 0 && aclPrincipalMatchesProtectedOwner(principalHref, ownerPrincipal, canonicalPath) {
+			return nil, aclCondition("no-protected-ace-conflict"), nil
+		}
+		isGrant := len(a.Grant) != 0
+		privileges := aceDenyPrivileges(a)
+		if isGrant {
+			privileges = a.Grant[0].Privileges
+		}
+		names, fault := aceRequestPrivilegeNames(privileges)
+		if fault != nil {
+			return nil, fault, nil
+		}
+		if isGrant && grantsACLReadToEveryone(principalHref, names) {
+			return nil, aclCondition("allowed-principal"), nil
+		}
+		for _, name := range names {
+			entries = append(entries, store.ACLEntry{
+				ResourcePath:  canonicalPath,
+				PrincipalHref: principalHref,
+				IsGrant:       isGrant,
+				Privilege:     name,
+				Position:      acePosition,
+			})
+		}
+	}
+	return entries, nil, nil
+}
+
+func aceDenyPrivileges(a ace) []acePrivilege {
+	if len(a.Deny) == 0 {
+		return nil
+	}
+	return a.Deny[0].Privileges
+}
+
+// aceRequestPrivilegeNames lists the privileges an ACE's grant or deny names.
+func aceRequestPrivilegeNames(privileges []acePrivilege) ([]string, *aclFault) {
+	var names []string
+	for _, priv := range privileges {
+		if err := validateACEPrivilege(priv); err != nil {
+			if errors.Is(err, errUnsupportedACEPrivilege) {
+				return nil, aclCondition("not-supported-privilege")
+			}
+			return nil, &aclFault{message: "invalid privilege in ACE"}
+		}
+		names = append(names, extractACEPrivilegeNames(priv)...)
+	}
+	return names, nil
+}
+
+// grantsACLReadToEveryone reports whether a grant to principal of names would
+// let anyone, unauthenticated principals included, read the ACL. RFC 3744
+// section 12.2 advises against it: the ACL discloses who the resource is
+// shared with.
+func grantsACLReadToEveryone(principal string, names []string) bool {
+	if principal != acl.PrincipalAll {
+		return false
+	}
+	for _, name := range names {
+		if acl.PrivilegeMatches(name, "read-acl") {
+			return true
+		}
+	}
+	return false
+}
+
+// isUnchangedProtectedOwnerACE reports whether a, an ACE marked protected, is
+// the protected owner ACE as DAV:acl reports it: the owner's href granted
+// DAV:all, neither inverted nor inherited.
+func (h *DavServer) isUnchangedProtectedOwnerACE(r *http.Request, a ace, ownerPrincipal string) (bool, error) {
+	if ownerPrincipal == "" || len(a.Principal) != 1 || len(a.Principal[0].Href) != 1 || len(a.Grant) != 1 || len(a.Inherited) != 0 {
+		return false, nil
+	}
+	names, fault := aceRequestPrivilegeNames(a.Grant[0].Privileges)
+	if fault != nil || !slices.Equal(names, []string{"all"}) {
+		return false, nil
+	}
+	principalHref, condition, err := h.resolveACLPrincipalHref(r, a.Principal[0].Href[0])
+	if err != nil || condition != "" {
+		return false, err
+	}
+	return acl.NormalizePrincipalHref(principalHref) == acl.NormalizePrincipalHref(ownerPrincipal), nil
 }
 
 func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User, cleanPath string) (store.ACLResourceExpectation, error) {
@@ -271,8 +341,40 @@ func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User
 	}
 }
 
+// canReadACLTarget reports whether user may read the calendar or address-book
+// collection, or the member of one, that expected describes at cleanPath. A
+// request in the ACL family refused to a principal that may not read its
+// target is answered as for a target that is not there, so the refusal does
+// not disclose that the target exists (RFC 3744 section 3). Other targets have
+// no existence to hide and count as readable.
+func (h *DavServer) canReadACLTarget(ctx context.Context, user *store.User, cleanPath string, expected store.ACLResourceExpectation) (bool, error) {
+	var err error
+	switch {
+	case expected.ResourceState != nil:
+		return h.canReadObjectAt(ctx, user, cleanPath)
+	case expected.CollectionKind == "calendar":
+		_, err = h.loadCalendarWithPrivilege(ctx, user, expected.CollectionID, cleanPath, "read")
+	case expected.CollectionKind == "addressbook":
+		_, err = h.loadAddressBookWithPrivilege(ctx, user, expected.CollectionID, cleanPath, "read")
+	}
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, errForbidden):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// validateACE checks an ACE against the RFC 3744 section 5.5 content model.
+// Elements of other namespaces were set aside when the ACE was decoded and are
+// ignored here, as RFC 3744 section 10 and RFC 4918 section 17 have a
+// recipient ignore elements it does not know; the report grammars treat them
+// the same way. An undefined element in a namespace the model covers is
+// malformed.
 func validateACE(a ace) error {
-	if len(a.Unknown) != 0 || len(a.Principal)+len(a.Invert) != 1 {
+	if modelledUnknown(a.Unknown) || len(a.Principal)+len(a.Invert) != 1 {
 		return fmt.Errorf("expected exactly one principal")
 	}
 	if len(a.Principal) == 1 {
@@ -282,7 +384,7 @@ func validateACE(a ace) error {
 	}
 	if len(a.Invert) == 1 {
 		invert := a.Invert[0]
-		if len(invert.Principal) != 1 || len(invert.Unknown) != 0 {
+		if len(invert.Principal) != 1 || modelledUnknown(invert.Unknown) {
 			return fmt.Errorf("invert must contain exactly one principal")
 		}
 		if err := validateACEPrincipal(invert.Principal[0]); err != nil {
@@ -292,38 +394,45 @@ func validateACE(a ace) error {
 	if (len(a.Grant) == 1) == (len(a.Deny) == 1) || len(a.Grant) > 1 || len(a.Deny) > 1 {
 		return fmt.Errorf("expected exactly one of grant or deny")
 	}
-	if len(a.Grant) == 1 && (len(a.Grant[0].Privileges) == 0 || len(a.Grant[0].Unknown) != 0) {
+	if len(a.Grant) == 1 && (len(a.Grant[0].Privileges) == 0 || modelledUnknown(a.Grant[0].Unknown)) {
 		return fmt.Errorf("grant must contain at least one privilege")
 	}
-	if len(a.Deny) == 1 && (len(a.Deny[0].Privileges) == 0 || len(a.Deny[0].Unknown) != 0) {
+	if len(a.Deny) == 1 && (len(a.Deny[0].Privileges) == 0 || modelledUnknown(a.Deny[0].Unknown)) {
 		return fmt.Errorf("deny must contain at least one privilege")
 	}
 	if len(a.Protected) > 1 || len(a.Inherited) > 1 {
 		return fmt.Errorf("duplicate ACE metadata")
 	}
-	if len(a.Inherited) == 1 && (len(a.Inherited[0].Href) != 1 || len(a.Inherited[0].Unknown) != 0) {
+	if len(a.Inherited) == 1 && (len(a.Inherited[0].Href) != 1 || modelledUnknown(a.Inherited[0].Unknown)) {
 		return fmt.Errorf("inherited must contain exactly one href")
 	}
-	if len(a.Sequence) < 2 || (a.Sequence[0] != (xml.Name{Space: "DAV:", Local: "principal"}) &&
-		a.Sequence[0] != (xml.Name{Space: "DAV:", Local: "invert"})) ||
-		(a.Sequence[1] != (xml.Name{Space: "DAV:", Local: "grant"}) && a.Sequence[1] != (xml.Name{Space: "DAV:", Local: "deny"})) {
+	sequence := slices.DeleteFunc(slices.Clone(a.Sequence), func(name xml.Name) bool { return !modelledNamespace(name.Space) })
+	if len(sequence) < 2 || (sequence[0] != davQName("principal") && sequence[0] != davQName("invert")) ||
+		(sequence[1] != davQName("grant") && sequence[1] != davQName("deny")) {
 		return fmt.Errorf("invalid ACE child order")
 	}
 	next := 2
-	if next < len(a.Sequence) && a.Sequence[next] == (xml.Name{Space: "DAV:", Local: "protected"}) {
+	if next < len(sequence) && sequence[next] == davQName("protected") {
 		next++
 	}
-	if next < len(a.Sequence) && a.Sequence[next] == (xml.Name{Space: "DAV:", Local: "inherited"}) {
+	if next < len(sequence) && sequence[next] == davQName("inherited") {
 		next++
 	}
-	if next != len(a.Sequence) {
+	if next != len(sequence) {
 		return fmt.Errorf("invalid ACE child order")
 	}
 	return nil
 }
 
+// modelledUnknown reports whether any of the undefined elements decoded
+// beside an ACL element's defined children is in a namespace the ACL model
+// covers, which makes the element malformed rather than extended.
+func modelledUnknown(unknown []unsupportedPrivilege) bool {
+	return slices.ContainsFunc(unknown, func(element unsupportedPrivilege) bool { return modelledNamespace(element.XMLName.Space) })
+}
+
 func validateACEPrincipal(principal acePrincipal) error {
-	if len(principal.Unknown) != 0 {
+	if modelledUnknown(principal.Unknown) {
 		return fmt.Errorf("unsupported principal element")
 	}
 	count := len(principal.Href) + len(principal.All) + len(principal.Authenticated) + len(principal.Unauthenticated) + len(principal.Property) + len(principal.Self)
@@ -332,8 +441,8 @@ func validateACEPrincipal(principal acePrincipal) error {
 	}
 	if len(principal.Property) == 1 {
 		property := principal.Property[0]
-		if len(property.Unknown) != 0 || len(property.Owner)+len(property.Group) != 1 {
-			return fmt.Errorf("unsupported property principal")
+		if len(property.Owner)+len(property.Group)+len(property.Unknown) != 1 {
+			return fmt.Errorf("a property principal names exactly one property")
 		}
 	}
 	return nil
@@ -382,7 +491,14 @@ func (h *DavServer) resolveACLPrincipal(r *http.Request, principal acePrincipal)
 	case len(principal.Authenticated) != 0:
 		return acl.PrincipalAuthenticated, "", nil
 	case len(principal.Unauthenticated) != 0:
-		return acl.PrincipalUnauthenticated, "", nil
+		// Every DAV request is authenticated, so an ACE naming the
+		// unauthenticated principal could never apply (RFC 3744 section 8.1.1
+		// gives this as its allowed-principal example).
+		return "", "allowed-principal", nil
+	case len(principal.Property) != 0 && len(principal.Property[0].Unknown) != 0:
+		// Only DAV:owner and DAV:group are properties CalCard resolves to a
+		// principal.
+		return "", "allowed-principal", nil
 	case len(principal.Property) != 0 && len(principal.Property[0].Owner) != 0:
 		return acl.PrincipalPropertyOwner, "", nil
 	case len(principal.Property) != 0 && len(principal.Property[0].Group) != 0:
@@ -478,8 +594,8 @@ func extractACEPrivilegeNames(priv acePrivilege) []string {
 }
 
 // checkACLPrivilege reports whether user holds privilege on resourcePath. The
-// owner holds every privilege; otherwise the resource's own ACL decides, and
-// its collection's ACL decides when none of the resource's entries applies.
+// owner holds every privilege; otherwise the resource's own ACL decides each
+// privilege ahead of its collection's, an aggregate part by part.
 func (h *DavServer) checkACLPrivilege(ctx context.Context, user *store.User, resourcePath, privilege string) (bool, error) {
 	if h == nil || h.store == nil || h.store.ACLEntries == nil {
 		return true, nil
@@ -503,34 +619,7 @@ func (h *DavServer) checkACLPrivilege(ctx context.Context, user *store.User, res
 		return owner, err
 	}
 
-	if granted, applicable, err := h.aclDecision(ctx, user, resourcePath, privilege); err != nil {
-		return false, err
-	} else if applicable {
-		return granted, nil
-	}
-
-	switch {
-	case strings.HasPrefix(resourcePath, "/dav/calendars/"):
-		collectionPath := calendarCollectionPath(resourcePath)
-		if collectionPath != resourcePath {
-			if granted, applicable, err := h.aclDecision(ctx, user, collectionPath, privilege); err != nil {
-				return false, err
-			} else if applicable {
-				return granted, nil
-			}
-		}
-	case strings.HasPrefix(resourcePath, "/dav/addressbooks/"):
-		collectionPath := addressBookCollectionPath(resourcePath)
-		if collectionPath != resourcePath {
-			if granted, applicable, err := h.aclDecision(ctx, user, collectionPath, privilege); err != nil {
-				return false, err
-			} else if applicable {
-				return granted, nil
-			}
-		}
-	}
-
-	return false, nil
+	return h.aclDecisionThroughLayers(ctx, user, resourcePath, privilege)
 }
 
 func (h *DavServer) requireACLPrivilege(ctx context.Context, user *store.User, resourcePath, privilege string) error {
@@ -544,22 +633,29 @@ func (h *DavServer) requireACLPrivilege(ctx context.Context, user *store.User, r
 	return nil
 }
 
-func (h *DavServer) aclDecision(ctx context.Context, user *store.User, resourcePath, privilege string) (bool, bool, error) {
-	if h == nil || h.store == nil || h.store.ACLEntries == nil {
-		return false, false, nil
+// aclDecisionThroughLayers decides privilege from the ACLs of resourcePath and,
+// for a member, its collection, the member's own first (acl.DecisionThroughLayers).
+func (h *DavServer) aclDecisionThroughLayers(ctx context.Context, user *store.User, resourcePath, privilege string) (bool, error) {
+	paths := aclDecisionPaths(resourcePath)
+	layers := make([][]store.ACLEntry, 0, len(paths))
+	var all []store.ACLEntry
+	for _, decisionPath := range paths {
+		entries, err := h.aclEntriesForResource(ctx, decisionPath)
+		if err != nil {
+			return false, err
+		}
+		layers = append(layers, entries)
+		all = append(all, entries...)
 	}
-
-	entries, err := h.aclEntriesForResource(ctx, resourcePath)
-	if err != nil || len(entries) == 0 {
-		return false, false, err
+	if len(all) == 0 {
+		return false, nil
 	}
-
-	applicablePrincipals, err := h.applicablePrincipalsForPath(ctx, user, resourcePath, entries)
+	applicablePrincipals, err := h.applicablePrincipalsForPath(ctx, user, resourcePath, all)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	granted, applicable := acl.DecisionForPrivilege(entries, applicablePrincipals, privilege)
-	return granted, applicable, nil
+	granted, _ := acl.DecisionThroughLayers(applicablePrincipals, privilege, layers...)
+	return granted, nil
 }
 
 // applicablePrincipalsForPath resolves the principal set an ACL decision over
@@ -803,6 +899,7 @@ func defaultSupportedPrivilegeSet() *supportedPrivilegeSetProp {
 						Description: aclPrivilegeDescription("Read access"),
 						SubPrivs: []supportedPrivilege{
 							{Privilege: supportedPrivilegeType{ReadFreeBusy: &struct{}{}}, Description: aclPrivilegeDescription("Read free-busy data")},
+							{Privilege: supportedPrivilegeType{ReadCurrentUserPrivilegeSet: &struct{}{}}, Description: aclPrivilegeDescription("Read current user privilege set")},
 						},
 					},
 					{
@@ -816,7 +913,6 @@ func defaultSupportedPrivilegeSet() *supportedPrivilegeSetProp {
 						},
 					},
 					{Privilege: supportedPrivilegeType{ReadACL: &struct{}{}}, Description: aclPrivilegeDescription("Read ACL")},
-					{Privilege: supportedPrivilegeType{ReadCurrentUserPrivilegeSet: &struct{}{}}, Description: aclPrivilegeDescription("Read current user privilege set")},
 					{
 						Privilege:   supportedPrivilegeType{WriteACL: &struct{}{}},
 						Description: aclPrivilegeDescription("Write ACL"),

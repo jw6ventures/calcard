@@ -1987,6 +1987,7 @@ func (h *Handler) updateEventOnce(w http.ResponseWriter, r *http.Request, calend
 	}
 
 	header, components, footer := utils.SplitComponentLines(opts.Object)
+	objectTimes := ical.NewObjectTimes(opts.Object, nil, nil)
 	ical := ""
 	if editScope == "occurrence" && recurrenceID != "" && existing.RawICAL != "" {
 		// Update only a single occurrence by replacing/adding a RECURRENCE-ID component.
@@ -2010,7 +2011,7 @@ func (h *Handler) updateEventOnce(w http.ResponseWriter, r *http.Request, calend
 
 		var newComponents [][]string
 		for _, comp := range components {
-			if !utils.SameRecurrenceID(comp, override) {
+			if !utils.SameRecurrenceIDIn(comp, override, objectTimes.ResolvePropertyTime) {
 				newComponents = append(newComponents, comp)
 			}
 		}
@@ -3257,10 +3258,23 @@ func parseCalendarEventComponents(lines []string, zones *calendarEventZones) []c
 func parseCalendarEventComponent(lines []string, zones *calendarEventZones) calendarEventMetadata {
 	var event calendarEventMetadata
 	var alarm []string
+	// nested counts the components open inside one the event nests other than
+	// an alarm, such as RFC 9073's PARTICIPANT and VLOCATION, whose
+	// properties describe that component rather than the event.
+	nested := 0
 
 	for _, line := range lines {
 		key, params, value, ok := parseICalProperty(line)
 		if !ok {
+			continue
+		}
+		if nested > 0 {
+			switch key {
+			case "BEGIN":
+				nested++
+			case "END":
+				nested--
+			}
 			continue
 		}
 		if alarm != nil {
@@ -3277,6 +3291,8 @@ func parseCalendarEventComponent(lines []string, zones *calendarEventZones) cale
 		case "BEGIN":
 			if strings.EqualFold(strings.TrimSpace(value), "VALARM") {
 				alarm = []string{line}
+			} else {
+				nested = 1
 			}
 			continue
 		case "END":
@@ -3532,12 +3548,7 @@ func parseTriggerMinutes(value string) (int, bool) {
 }
 
 func unescapeICalText(value string) string {
-	value = strings.ReplaceAll(value, "\\n", "\n")
-	value = strings.ReplaceAll(value, "\\N", "\n")
-	value = strings.ReplaceAll(value, "\\,", ",")
-	value = strings.ReplaceAll(value, "\\;", ";")
-	value = strings.ReplaceAll(value, "\\\\", "\\")
-	return value
+	return ical.UnescapeText(value)
 }
 
 // splitICalTextList splits a TEXT list value (RFC 5545 §3.1.1) at the commas

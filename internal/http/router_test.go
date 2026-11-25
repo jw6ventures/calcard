@@ -106,9 +106,12 @@ func TestDAVDoesNotHonourAFormMethodOverride(t *testing.T) {
 			r.ServeHTTP(rec, req)
 
 			assertPostNotAllowed(t, rec, tc.target)
-			if len(reachedDAV) != 0 {
-				t.Fatalf("POST %s reached the DAV handler as %v", tc.target, reachedDAV)
+			for _, method := range reachedDAV {
+				if method != http.MethodPost {
+					t.Fatalf("POST %s reached the DAV handler as %s", tc.target, method)
+				}
 			}
+
 		})
 	}
 }

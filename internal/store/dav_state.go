@@ -21,7 +21,10 @@ import (
 // else collection-wide: the collection ctag counts every member write, so
 // requiring it to hold would fail an operation on one member whenever an
 // unrelated sibling was written. ACL, when set, pins the ACL entries the
-// privilege checks were decided on.
+// privilege checks were decided on. LastModified, when set, pins the
+// modification date an RFC 9110 §13.1.4 If-Unmodified-Since was evaluated
+// against, which moves without the entity tag when the resource's ACL is
+// changed.
 type DAVResourceState struct {
 	Exists       bool
 	ID           int64
@@ -29,6 +32,7 @@ type DAVResourceState struct {
 	ResourceName string
 	ETag         string
 	RawData      string
+	LastModified time.Time
 	ACL          *ACLGuard
 }
 
@@ -794,6 +798,9 @@ func eventDAVStateMatches(expected DAVResourceState, event *Event) bool {
 	if expected.ID != 0 && expected.ID != event.ID {
 		return false
 	}
+	if !expected.LastModified.IsZero() && !expected.LastModified.Equal(event.LastModified) {
+		return false
+	}
 	return expected.UID == event.UID && expected.ResourceName == storedResourceName(*event) &&
 		expected.ETag == event.ETag && expected.RawData == event.RawICAL
 }
@@ -806,6 +813,9 @@ func contactDAVStateMatches(expected DAVResourceState, contact *Contact) bool {
 		return true
 	}
 	if expected.ID != 0 && expected.ID != contact.ID {
+		return false
+	}
+	if !expected.LastModified.IsZero() && !expected.LastModified.Equal(contact.LastModified) {
 		return false
 	}
 	return expected.UID == contact.UID && expected.ResourceName == storedContactResourceName(*contact) &&

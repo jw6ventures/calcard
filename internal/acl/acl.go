@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -170,14 +171,20 @@ func isCanonicalPrincipalHref(raw string) bool {
 // event is what DELETE's any-privilege check asks of a member.
 var CalendarPrivilegeNames = []string{"read", "read-free-busy", "write", "write-content", "write-properties", "bind", "unbind"}
 
+// PrivilegeMatches reports whether an ACE naming granted covers requested:
+// the privilege itself, or one of the privileges the aggregate granted
+// contains (RFC 3744 section 3.12).
 func PrivilegeMatches(granted, requested string) bool {
 	if granted == requested || granted == "all" {
 		return true
 	}
-	if granted == "read" && requested == "read-free-busy" {
-		return true
+	switch granted {
+	case "read":
+		return slices.Contains(readParts, requested)
+	case "write":
+		return slices.Contains(writeParts, requested)
 	}
-	return granted == "write" && (requested == "write-content" || requested == "write-properties" || requested == "bind" || requested == "unbind")
+	return false
 }
 
 // DecisionForPrivilege decides privilege from one ACL: whether it is granted,
@@ -188,19 +195,21 @@ func DecisionForPrivilege(entries []store.ACLEntry, applicablePrincipals map[str
 
 // DecisionThroughLayers decides privilege from the ACLs of a resource and of
 // the collections it inherits from, the resource's own first: the first layer
-// whose entries decide a privilege decides it. DAV:write, which RFC 3744
-// section 3.2 makes the aggregate of DAV:write-content, DAV:write-properties,
-// DAV:bind and DAV:unbind, is decided part by part through the layers, so a
-// part the member's ACL leaves undecided is decided by its collection's, as a
-// request for that part alone would be. It is granted when every part is,
-// refused when any part is refused, and decided unheld when only some parts
-// are granted.
+// whose entries decide a privilege decides it. RFC 3744 section 3.12 makes an
+// aggregate privilege equivalent to the set of the privileges it contains, so
+// DAV:all, DAV:read and DAV:write are decided part by part through the layers:
+// a part the member's ACL leaves undecided is decided by its collection's, as
+// a request for that part alone would be. An aggregate is granted when every
+// part is, refused when any part is refused, and decided unheld when only some
+// parts are granted. A deny of read-free-busy therefore refuses DAV:read to a
+// method just as current-user-privilege-set leaves it unreported.
 func DecisionThroughLayers(applicablePrincipals map[string]struct{}, privilege string, layers ...[]store.ACLEntry) (granted, decided bool) {
-	if privilege != "write" {
+	parts, aggregate := aggregateParts[privilege]
+	if !aggregate {
 		return decideThroughLayers(applicablePrincipals, privilege, layers)
 	}
 	grantedAll := true
-	for _, part := range writeParts {
+	for _, part := range parts {
 		partGranted, partDecided := decideThroughLayers(applicablePrincipals, part, layers)
 		if partDecided && !partGranted {
 			return false, true
@@ -212,34 +221,37 @@ func DecisionThroughLayers(applicablePrincipals map[string]struct{}, privilege s
 }
 
 // HeldThroughLayers reports whether privilege is held through layers, as
-// current-user-privilege-set reports it: RFC 3744 section 3.12 makes an
-// aggregate privilege equivalent to the set of the privileges it contains, so
-// DAV:all is held when every privilege it contains is, and DAV:read when
-// read-free-busy, which PrivilegeMatches has it contain, is held as well.
-// DAV:write is decided part by part already. A method's own check decides the
-// privilege it needs with DecisionThroughLayers, not this.
+// current-user-privilege-set reports it. It agrees with DecisionThroughLayers,
+// which a method's own check uses, so the property never reports a privilege
+// differently from how the method that needs it is decided.
 func HeldThroughLayers(applicablePrincipals map[string]struct{}, privilege string, layers ...[]store.ACLEntry) bool {
-	parts := []string{privilege}
-	switch privilege {
-	case "all":
-		parts = allParts
-	case "read":
-		parts = []string{"read", "read-free-busy"}
-	}
-	for _, part := range parts {
-		if granted, _ := DecisionThroughLayers(applicablePrincipals, part, layers...); !granted {
-			return false
-		}
-	}
-	return true
+	granted, _ := DecisionThroughLayers(applicablePrincipals, privilege, layers...)
+	return granted
 }
 
-// allParts are the privileges DAV:all contains that a decision can resolve,
-// DAV:write among them standing for its own parts.
-var allParts = []string{"read", "read-free-busy", "read-acl", "read-current-user-privilege-set", "write", "write-acl", "unlock"}
+// readParts are the privileges DAV:read contains: the CalDAV read-free-busy
+// RFC 4791 section 6.1.1 puts under it, and read-current-user-privilege-set,
+// so that a principal that may read a resource may also see what it may do
+// there (RFC 3744 section 3.7).
+var readParts = []string{"read-free-busy", "read-current-user-privilege-set"}
+
+// readDecisionParts are the privileges a decision over DAV:read is made from.
+// read-current-user-privilege-set is not among them: refusing it refuses only
+// current-user-privilege-set, which a principal refused it cannot read and so
+// never sees report DAV:read, and an ACE naming it alone decides nothing about
+// reading the resource.
+var readDecisionParts = []string{"read", "read-free-busy"}
 
 // writeParts are the privileges DAV:write aggregates (RFC 3744 section 3.2).
 var writeParts = []string{"write-content", "write-properties", "bind", "unbind"}
+
+// aggregateParts maps each aggregate privilege to the privileges a decision
+// over it is made from.
+var aggregateParts = map[string][]string{
+	"all":   slices.Concat([]string{"read"}, readParts, []string{"read-acl", "write-acl", "unlock"}, writeParts),
+	"read":  readDecisionParts,
+	"write": writeParts,
+}
 
 func decideThroughLayers(applicablePrincipals map[string]struct{}, privilege string, layers [][]store.ACLEntry) (bool, bool) {
 	for _, entries := range layers {

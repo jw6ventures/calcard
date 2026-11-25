@@ -55,6 +55,51 @@ func (b *boundedXMLBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+// multistatusByteBudget bounds a report's answer while it is still being built.
+// writeBoundedMultiStatus enforces the configured multistatus byte ceiling only
+// once the whole answer is encoded, and a report whose responses carry vCard or
+// iCalendar data would by then hold every converted card or event in memory --
+// up to the response limit of near-maximum resources -- only to answer 507.
+//
+// The budget is charged with a floor under each response's encoding: the
+// octets of its href and of the address or calendar data it carries. Encoding
+// never shortens either (an href is escaped, the data goes out as CDATA, and
+// sanitizeXMLCharData only widens), so once the floor passes the ceiling the
+// finished multistatus cannot fit and the encoder would refuse it anyway.
+// Stopping there, before the next resource is read or converted, changes no
+// answer: a report the encoder accepts never exhausts the budget. A caller
+// charges only data the response will still carry once
+// finishReportResponses has filtered it, since data the filter removes costs
+// nothing on the wire.
+type multistatusByteBudget struct {
+	remaining int
+}
+
+// newMultistatusByteBudget starts a budget at the configured multistatus byte
+// ceiling, the one writeBoundedMultiStatus encodes against.
+func (h *DavServer) newMultistatusByteBudget() *multistatusByteBudget {
+	_, maxBytes := h.multistatusLimits()
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxMultistatusBytes
+	}
+	return &multistatusByteBudget{remaining: maxBytes}
+}
+
+// spend charges resp's floor and reports errMultistatusTooLarge, the error
+// the encoder's ceiling produces, once the charges pass the ceiling.
+func (b *multistatusByteBudget) spend(resp response) error {
+	cost := len(resp.Href)
+	for i := range resp.Propstat {
+		cost += len(resp.Propstat[i].Prop.AddressData) + len(resp.Propstat[i].Prop.CalendarData)
+	}
+	if cost > b.remaining {
+		b.remaining = -1
+		return errMultistatusTooLarge
+	}
+	b.remaining -= cost
+	return nil
+}
+
 func (h *DavServer) multistatusLimits() (int, int) {
 	if h != nil && h.cfg != nil {
 		return h.cfg.DAV.MaxMultistatusResponses, h.cfg.DAV.MaxMultistatusBytes

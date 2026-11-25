@@ -387,8 +387,10 @@ func TestTZIDRewriteNeverGrowsTheBodyForOrdinaryShapes(t *testing.T) {
 // and a list with more values than the parameter held letters comes out
 // longer. completeCalendarObject guards exactly this rewrite by limit, as it
 // already does for requiredPropertyEdits and hostTimezoneEdits, so a client
-// can always write back a body it read at the server's own limit; the trims
-// tzidRewriteEdits also makes are applied regardless, since they only shrink.
+// can always write back a body it read at the server's own limit: the line is
+// written folded where the folds fit, unfolded where only the line fits, and
+// not rewritten at all below that. The trims tzidRewriteEdits also makes are
+// applied regardless, since unfolded they only shrink.
 func TestTZIDRewriteUTCGrowthStaysWithinTheLimit(t *testing.T) {
 	values := make([]string, 20)
 	base := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
@@ -415,11 +417,15 @@ func TestTZIDRewriteUTCGrowthStaysWithinTheLimit(t *testing.T) {
 	}
 	growth := int64(len(converted) - len(raw))
 
-	if got := complete(int64(len(raw)) + growth - 1); got != raw {
-		t.Errorf("one octet under the limit, stored\n%q\nwant the object as submitted\n%q", got, raw)
-	}
 	if got := complete(int64(len(raw)) + growth); got != converted {
 		t.Errorf("at the limit, stored\n%q\nwant the converted body\n%q", got, converted)
+	}
+	unfolded := complete(int64(len(raw)) + growth - 1)
+	if len(unfolded) >= len(converted) || !slices.Equal(ical.UnfoldLines(unfolded), ical.UnfoldLines(converted)) {
+		t.Fatalf("one octet under the folded body's limit, stored\n%q\nwant the converted body unfolded", unfolded)
+	}
+	if got := complete(int64(len(unfolded)) - 1); got != raw {
+		t.Errorf("one octet under the unfolded body's limit, stored\n%q\nwant the object as submitted\n%q", got, raw)
 	}
 }
 

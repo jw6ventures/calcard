@@ -309,3 +309,33 @@ func foldedLength(lines []string) int {
 	}
 	return n
 }
+
+// UnescapeText decodes an RFC 5545 §3.3.11 TEXT value in one left-to-right
+// pass: "\\" is a backslash, "\n" or "\N" a line break, and "\," and "\;" the
+// character escaped. Any other backslash, a trailing one included, is kept as
+// written.
+func UnescapeText(value string) string {
+	if !strings.Contains(value, `\`) {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c != '\\' || i+1 == len(value) {
+			b.WriteByte(c)
+			continue
+		}
+		switch next := value[i+1]; next {
+		case 'n', 'N':
+			b.WriteByte('\n')
+		case '\\', ',', ';':
+			b.WriteByte(next)
+		default:
+			b.WriteByte(c)
+			continue
+		}
+		i++
+	}
+	return b.String()
+}

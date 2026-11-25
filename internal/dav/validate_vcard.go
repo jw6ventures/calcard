@@ -25,7 +25,7 @@ func validateVCardEnvelope(data string) error {
 }
 
 func (h *DavServer) validateVCard(data string) error {
-	return vcard.Validate(data, true)
+	return vcard.ValidateSubmitted(data, true)
 }
 
 // validateVCardForVersion reports whether data is a valid card of exactly the

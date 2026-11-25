@@ -356,8 +356,10 @@ func TestACLPrincipalHrefNamingThisServerIsRecognized(t *testing.T) {
 }
 
 // RFC 4918 §10.4.1 has a lock token submitted by its appearing in the If
-// header, whatever resource the tag of its list names: this server's through
-// either authority, or another server's.
+// header, and §10.4.4 evaluates a tagged list against the resource its tag
+// names: this server's through either authority holds the destination's lock,
+// while another server's resource, or one named through an origin that is not
+// this server's, has no state here, so the list fails with 412.
 func TestIfHeaderSubmitsATaggedTokenWhateverAuthorityTheTagNames(t *testing.T) {
 	const destToken = "opaquelocktoken:dest-calendar-lock"
 	tests := []struct {
@@ -369,8 +371,8 @@ func TestIfHeaderSubmitsATaggedTokenWhateverAuthorityTheTagNames(t *testing.T) {
 		{tag: "https://dav.example.com:443/dav/calendars/6/renamed.ics", wantStatus: http.StatusNoContent},
 		{tag: "https://calcard.internal:8080/dav/calendars/6/renamed.ics", wantStatus: http.StatusNoContent},
 		{tag: "http://calcard.internal:8080/dav/calendars/6/renamed.ics", wantStatus: http.StatusNoContent},
-		{tag: "https://other.example/dav/calendars/6/renamed.ics", wantStatus: http.StatusNoContent},
-		{tag: "http://dav.example.com/dav/calendars/6/renamed.ics", wantStatus: http.StatusNoContent},
+		{tag: "https://other.example/dav/calendars/6/renamed.ics", wantStatus: http.StatusPreconditionFailed},
+		{tag: "http://dav.example.com/dav/calendars/6/renamed.ics", wantStatus: http.StatusPreconditionFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tag, func(t *testing.T) {

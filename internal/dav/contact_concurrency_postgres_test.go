@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,7 +76,11 @@ func TestPostgresIndependentContactWrites(t *testing.T) {
 					if method == "create" || method == "update" {
 						verb = http.MethodPut
 					}
-					req := httptest.NewRequest(verb, fmt.Sprintf("/dav/addressbooks/%d/c%d.vcf", book.ID, i), strings.NewReader(strings.ReplaceAll(bodies[i], "FN:Contact", "FN:Updated")))
+					var body io.Reader
+					if verb == http.MethodPut {
+						body = strings.NewReader(strings.ReplaceAll(bodies[i], "FN:Contact", "FN:Updated"))
+					}
+					req := httptest.NewRequest(verb, fmt.Sprintf("/dav/addressbooks/%d/c%d.vcf", book.ID, i), body)
 					req.Header.Set("Content-Type", "text/vcard")
 					if etags[i] != "" {
 						req.Header.Set("If-Match", etags[i])
@@ -88,7 +93,7 @@ func TestPostgresIndependentContactWrites(t *testing.T) {
 					results <- rr
 				}(i)
 			}
-			barrier.ready.Wait()
+			waitForBarrier(t, &barrier.ready)
 			close(barrier.release)
 			want := http.StatusCreated
 			if method == "update" || method == "DELETE" {

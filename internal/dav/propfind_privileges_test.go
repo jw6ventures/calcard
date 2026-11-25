@@ -337,10 +337,10 @@ func TestCurrentUserPrivilegeSetReportsWriteWhosePartsTheMemberAndCollectionGran
 
 // RFC 3744 section 3.12 makes an aggregate privilege equivalent to the set of
 // the privileges it contains, so DAV:all is reported only while every
-// privilege it contains is held, and DAV:read only with read-free-busy, which
-// CalCard's DAV:read contains. A collection's grant of DAV:all and a member's
-// refusal of one contained privilege leave both the refused privilege and the
-// aggregates containing it unreported, and the rest reported.
+// privilege it contains is held, and DAV:write only with each of its parts. A
+// collection's grant of DAV:all and a member's refusal of one contained
+// privilege leave both the refused privilege and the aggregates containing it
+// unreported, and the rest reported.
 func TestCurrentUserPrivilegeSetReportsAnAggregateOnlyWithEveryPrivilegeItContains(t *testing.T) {
 	delegate := &store.User{ID: 2, PrimaryEmail: "delegate@example.com"}
 	cases := []struct {
@@ -348,7 +348,7 @@ func TestCurrentUserPrivilegeSetReportsAnAggregateOnlyWithEveryPrivilegeItContai
 		want, unwanted []string
 	}{
 		{"unbind", []string{"read", "read-free-busy", "write-content", "bind", "write-acl"}, []string{"all", "write", "unbind"}},
-		{"read-free-busy", []string{"read-acl", "write", "unbind"}, []string{"all", "read", "read-free-busy"}},
+		{"write-content", []string{"read", "read-free-busy", "read-acl", "bind", "unbind"}, []string{"all", "write", "write-content"}},
 		{"write-acl", []string{"read", "write"}, []string{"all", "write-acl"}},
 	}
 	for _, member := range []struct{ statePath, href string }{

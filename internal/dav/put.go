@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"path"
 	"slices"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/httpcond"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // maxResourceStateRetries bounds how often a write re-reads the state it was
@@ -34,22 +37,6 @@ const maxResourceStateRetries = 16
 // against the resource's entity tag.
 func checkConditional(r *http.Request, etag string, exists bool) bool {
 	return httpcond.Check(r.Header.Get("If-Match"), r.Header.Get("If-None-Match"), etag, exists)
-}
-
-func (h *DavServer) checkConditionalHeaders(r *http.Request, existing *store.Event) bool {
-	etag := ""
-	if existing != nil {
-		etag = existing.ETag
-	}
-	return checkConditional(r, etag, existing != nil)
-}
-
-func (h *DavServer) checkConditionalHeadersContact(r *http.Request, existing *store.Contact) bool {
-	etag := ""
-	if existing != nil {
-		etag = existing.ETag
-	}
-	return checkConditional(r, etag, existing != nil)
 }
 
 // calendarAcceptsComponents reports whether every top-level component type in
@@ -96,8 +83,11 @@ func (h *DavServer) put(w http.ResponseWriter, r *http.Request) {
 	// locks are held and whatever it sent.
 	cleanPath := path.Clean(r.URL.Path)
 	target := parsedDAVTarget(r.Context(), cleanPath)
-	if target.Domain == davPathCalendar && !target.Resource {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	// RFC 4918 §9.7.2: a PUT to a collection is refused with 405, which RFC
+	// 9110 §15.5.6 has carry the Allow header OPTIONS answers.
+	if target.Valid && !target.Resource && target.Domain != davPathUnknown {
+		w.Header().Set("Allow", h.allowHeaderForPath(cleanPath))
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -136,6 +126,29 @@ func (h *DavServer) put(w http.ResponseWriter, r *http.Request) {
 	if _, ok := readPutBody(w, r, davPathUnknown); ok {
 		http.Error(w, "unsupported path", http.StatusBadRequest)
 	}
+}
+
+// refusedPutContentHeaders refuses, and reports whether it refused, a PUT
+// whose content is not the whole representation as it is to be stored. RFC
+// 9110 §14.5 has a server that does not support partial PUT answer one
+// carrying Content-Range with 400, rather than store the part as the whole;
+// §8.4 answers a content coding the server does not decode with 415, and RFC
+// 7694 §3 names in Accept-Encoding the one it does.
+func refusedPutContentHeaders(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Content-Range") != "" {
+		http.Error(w, "partial PUT is not supported", http.StatusBadRequest)
+		return true
+	}
+	for _, field := range r.Header.Values("Content-Encoding") {
+		for coding := range strings.SplitSeq(field, ",") {
+			if coding = strings.TrimSpace(coding); coding != "" && !strings.EqualFold(coding, "identity") {
+				w.Header().Set("Accept-Encoding", "identity")
+				http.Error(w, "unsupported content coding", http.StatusUnsupportedMediaType)
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readPutBody reads a PUT body up to the resource size limit, answering the
@@ -182,6 +195,12 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	if !h.requireLock(w, r, cleanPath, "resource is locked") {
 		return
 	}
+	if refusedPutContentHeaders(w, r) {
+		return
+	}
+	if !h.requirePreconditions(w, r, eventValidators(existingByResource)) {
+		return
+	}
 	body, ok := readPutBody(w, r, davPathCalendar)
 	if !ok {
 		return
@@ -191,7 +210,10 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 
 	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
 	missingContentType := contentType == ""
-	if !missingContentType && !mediaTypeAdvertised(contentType, "text/calendar", calendarDataVersions) {
+	// RFC 5545 §3.1.4 makes UTF-8 the charset of iCalendar, and §6 has an
+	// application accept US-ASCII, its subset.
+	if !missingContentType && (!mediaTypeAdvertised(contentType, "text/calendar", calendarDataVersions) ||
+		!declaresCharset(contentType, "utf-8", "us-ascii")) {
 		writeCalDAVError(w, http.StatusForbidden, "supported-calendar-data")
 		return
 	}
@@ -215,8 +237,9 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	// UTC is rewritten as the UTC value, VERSION, PRODID and DTSTAMP are added
 	// where missing, and the host's definition of each zone the object names
 	// without defining is added, replacing any definition of that zone the
-	// server wrote before. The ETag names the stored octets, and the response
-	// withholds it when they differ from the submitted ones.
+	// server wrote before. A fold that splits a character is moved to the
+	// boundary before it. The ETag names the stored octets, and the
+	// response withholds it when they differ from the submitted ones.
 	storedText := validated.Body
 	if storedText != bodyText {
 		body = []byte(storedText)
@@ -259,7 +282,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 		ETag:              etag,
 		Metadata:          &validated.Analysis.Metadata,
 		Precondition:      calendarObjectPrecondition(r),
-		ExpectedState:     &store.CalendarObjectResourceState{Exists: existingByResource != nil},
+		ExpectedState:     store.CalendarObjectStateOf(existingByResource),
 		ExpectedACL:       aclGuard,
 		LockPreconditions: lockPreconditions,
 	}
@@ -268,8 +291,12 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 		// The per-request caches still hold the state the lost attempt was
 		// authorized against, so they have to be dropped first: re-reading through
 		// them would resend the same stale snapshot and lose again for the same
-		// reason.
-		invalidateDAVRequestState(r.Context())
+		// reason. The member the Request-URI names is resolved again with them,
+		// since the change may have removed the one it resolved to.
+		if resourceUID, ok = h.retriedMember(w, r, user, calendarID, cleanPath, h.parseCalendarResourcePath); !ok {
+			return
+		}
+		write.ResourceName = resourceUID
 		currentACL, aclErr := h.aclGuard(r.Context(), user, cleanPath)
 		if aclErr != nil {
 			writeServerFailure(w, aclErr, "failed to evaluate ACL")
@@ -279,6 +306,9 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 		if !authorized {
 			return
 		}
+		if !h.requirePreconditions(w, r, eventValidators(current)) {
+			return
+		}
 		if !calendarAcceptsComponents(currentCal, validated.Analysis.Components) {
 			writeCalDAVError(w, http.StatusForbidden, "supported-calendar-component")
 			return
@@ -286,10 +316,12 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 		if current == nil && !h.requireLock(w, r, path.Dir(cleanPath), "resource is locked") {
 			return
 		}
-		// The conditional headers are re-evaluated inside the write transaction
-		// against the state read here, so a writer whose own precondition is what
-		// failed still answers 412 rather than being retried into a wrong result.
-		write.ExpectedState = &store.CalendarObjectResourceState{Exists: current != nil}
+		// The conditional headers were re-evaluated against the state read here,
+		// and the write applies only over that state, so a writer whose own
+		// precondition is what failed still answers 412 rather than being retried
+		// into a wrong result, and one whose precondition held is not applied
+		// over a change it never saw.
+		write.ExpectedState = store.CalendarObjectStateOf(current)
 		write.ExpectedACL = currentACL
 		if write.LockPreconditions, ok = h.writeLockPreconditions(w, r, putLockPaths(cleanPath, current == nil)...); !ok {
 			return
@@ -339,11 +371,29 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	}
 	if result.Created {
 		h.logger().Info("Put", "created event %q in calendar %d", uid, calendarID)
+		if location, differs := createdMemberLocation(cleanPath); differs {
+			w.Header().Set("Location", location)
+		}
 		w.WriteHeader(http.StatusCreated)
 	} else {
 		h.logger().Info("Put", "updated event %q in calendar %d", uid, calendarID)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// declaresCharset reports whether contentType, a media type
+// mediaTypeAdvertised accepted, declares no charset or one of charsets,
+// compared without regard to case.
+func declaresCharset(contentType string, charsets ...string) bool {
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	charset, declared := params["charset"]
+	if !declared {
+		return true
+	}
+	return slices.ContainsFunc(charsets, func(allowed string) bool { return strings.EqualFold(strings.TrimSpace(charset), allowed) })
 }
 
 // calendarObjectPrecondition translates the request's conditional headers into
@@ -427,8 +477,9 @@ func putLockPaths(cleanPath string, createsMember bool) []string {
 	return []string{cleanPath}
 }
 
-// contactPutRequest is a contact PUT's target and body, read and checked once
-// however often the write is retried.
+// contactPutRequest is a contact PUT's target and the body it stores, read and
+// checked once however often the write is retried. storedAsSent reports
+// whether that body is the submitted octets.
 type contactPutRequest struct {
 	addressBookID int64
 	resourceName  string
@@ -438,6 +489,7 @@ type contactPutRequest struct {
 	bodyText      string
 	etag          string
 	uid           string
+	storedAsSent  bool
 }
 
 func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *store.User, addressBookID int64, resourceName, cleanPath string) {
@@ -448,25 +500,44 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 	if !h.requireLock(w, r, cleanPath, "resource is locked") {
 		return
 	}
+	if refusedPutContentHeaders(w, r) {
+		return
+	}
+	if !h.requirePreconditions(w, r, contactValidators(existingByName)) {
+		return
+	}
 	body, ok := readPutBody(w, r, davPathAddressBook)
 	if !ok {
 		return
 	}
+	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
+	// RFC 6350 §10.1: a charset other than UTF-8 MUST NOT be used.
+	if contentType != "" && (!mediaTypeAdvertised(contentType, "text/vcard", addressDataVersions) ||
+		!declaresCharset(contentType, "utf-8")) {
+		writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, "supported-address-data")
+		return
+	}
+	submitted := string(body)
+	if !storableContentLines(ical.UnfoldLines(submitted)) {
+		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		return
+	}
+	// The card is stored without a leading byte order mark, as calendar data
+	// is, and with a fold that splits a character moved to the boundary
+	// before it; every other octet is kept as sent.
+	stored := refoldedAtCharacters(ical.TrimByteOrderMark(submitted))
 	req := contactPutRequest{
 		addressBookID: addressBookID,
 		resourceName:  resourceName,
 		cleanPath:     cleanPath,
-		contentType:   strings.TrimSpace(r.Header.Get("Content-Type")),
-		body:          body,
-		bodyText:      string(body),
-		etag:          fmt.Sprintf("%x", sha256.Sum256(body)),
-	}
-	if req.contentType != "" && !mediaTypeAdvertised(req.contentType, "text/vcard", addressDataVersions) {
-		writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, "supported-address-data")
-		return
+		contentType:   contentType,
+		body:          []byte(stored),
+		bodyText:      stored,
+		etag:          fmt.Sprintf("%x", sha256.Sum256([]byte(stored))),
+		storedAsSent:  stored == submitted,
 	}
 
-	if err := h.validateVCard(req.bodyText); err != nil {
+	if err := h.validateVCard(req.bodyText); err != nil || !cardMatchesDeclaredVersion(contentType, req.bodyText) {
 		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
 		return
 	}
@@ -554,13 +625,6 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	existing := existingByUID
-
-	if !h.checkConditionalHeadersContact(r, existing) {
-		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
-		return
-	}
-
 	if err := h.davRegistry().validatePut(PutValidation{
 		Context:      r.Context(),
 		User:         user,
@@ -581,7 +645,13 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		writeServerFailure(w, err, "failed to resolve resource state")
 		return
 	}
+	// The write applies only over the contact the conditional headers were
+	// evaluated against, If-Unmodified-Since's modification date included, so a
+	// change landing since is retried and its conditions decided again.
 	expectedState := store.ContactDAVResourceState(existingByName)
+	if existingByName != nil {
+		expectedState.LastModified = existingByName.LastModified
+	}
 	expectedState.ACL = aclGuard
 	lockPreconditions, ok := h.writeLockPreconditions(w, r, putLockPaths(req.cleanPath, existingByName == nil)...)
 	if !ok {
@@ -607,19 +677,20 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		writeCardDAVUIDConflict(w, addressObjectConflictHref(req.addressBookID, contactResourceName(*result.Conflict)))
 		return
 	case errors.Is(err, store.ErrConflict):
-		writeCardDAVUIDConflict(w, req.cleanPath)
+		holder, lookupErr := h.contactHoldingUID(r.Context(), req, result)
+		switch {
+		case lookupErr != nil:
+			writeServerFailure(w, lookupErr, "failed to load contact")
+		case holder != nil:
+			writeCardDAVUIDConflict(w, addressObjectConflictHref(req.addressBookID, contactResourceName(*holder)))
+		default:
+			// Nothing holds the UID any more, so the write lost a race whose
+			// winner is gone, which is the state change it retries on.
+			h.retryContactPut(w, r, user, req, retries)
+		}
 		return
 	case errors.Is(err, store.ErrResourceStateChanged):
-		if retries > 0 {
-			invalidateDAVRequestState(r.Context())
-			currentACL, current, authorized := h.authorizeContactObjectTarget(w, r, user, req.addressBookID, req.resourceName, req.cleanPath)
-			if !authorized {
-				return
-			}
-			h.putContactWithRetry(w, r, user, req, currentACL, current, retries-1)
-			return
-		}
-		http.Error(w, "resource changed while writing; retry the request", http.StatusConflict)
+		h.retryContactPut(w, r, user, req, retries)
 		return
 	case errors.Is(err, store.ErrPreconditionFailed):
 		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
@@ -632,14 +703,110 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		writeServerFailure(w, err, "failed to save contact")
 		return
 	}
-	w.Header().Set("ETag", fmt.Sprintf("\"%s\"", req.etag))
+	// RFC 6352 §6.3.2.3: a strong ETag MUST NOT be returned for a card stored
+	// otherwise than as sent.
+	if req.storedAsSent {
+		w.Header().Set("ETag", fmt.Sprintf("\"%s\"", req.etag))
+	}
 	if result != nil && result.Created {
 		h.logger().Info("Put", "created contact %q in address book %d", req.uid, req.addressBookID)
+		if location, differs := createdMemberLocation(req.cleanPath); differs {
+			w.Header().Set("Location", location)
+		}
 		w.WriteHeader(http.StatusCreated)
 	} else {
 		h.logger().Info("Put", "updated contact %q in address book %d", req.uid, req.addressBookID)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// retryContactPut writes req again, against the state it re-reads, after the
+// store found the state it was authorized against changed, unless retries are
+// spent.
+func (h *DavServer) retryContactPut(w http.ResponseWriter, r *http.Request, user *store.User, req contactPutRequest, retries int) {
+	if retries <= 0 {
+		http.Error(w, "resource changed while writing; retry the request", http.StatusConflict)
+		return
+	}
+	resourceName, ok := h.retriedMember(w, r, user, req.addressBookID, req.cleanPath, h.parseAddressBookResourcePath)
+	if !ok {
+		return
+	}
+	req.resourceName = resourceName
+	currentACL, current, authorized := h.authorizeContactObjectTarget(w, r, user, req.addressBookID, req.resourceName, req.cleanPath)
+	if !authorized {
+		return
+	}
+	if !h.requirePreconditions(w, r, contactValidators(current)) {
+		return
+	}
+	h.putContactWithRetry(w, r, user, req, currentACL, current, retries-1)
+}
+
+// retriedMember resolves cleanPath, a retried write's Request-URI, again
+// through parse after the store refused the write with
+// store.ErrResourceStateChanged, and returns the member name it now names in
+// collectionID. On failure it has answered the request.
+//
+// The retry re-reads every decision the write was authorized on, but for the
+// collection it first resolved: had the URL's collection segment since been
+// bound to another collection, by a rename or a new collection taking the
+// name, the write would go to the first collection under a member name, ACL
+// and locks read from the second. A retry rebinding to the second instead
+// would be a different request from the one the client sent, so it is refused
+// as the conflicting state change it lost to: 409, as a retry that runs out of
+// attempts or finds the segment ambiguous is answered, and not 412, which RFC
+// 9110 §13.1 keeps for the client's own conditions.
+func (h *DavServer) retriedMember(w http.ResponseWriter, r *http.Request, user *store.User, collectionID int64, cleanPath string,
+	parse func(context.Context, *store.User, string) (int64, string, bool, error)) (string, bool) {
+	if err := h.invalidateRequestResolution(r); err != nil {
+		writeServerFailure(w, err, "failed to resolve resource")
+		return "", false
+	}
+	currentID, name, _, err := parse(r.Context(), user, cleanPath)
+	if err != nil {
+		writeRetryResolutionFailure(w, err)
+		return "", false
+	}
+	if currentID != collectionID {
+		http.Error(w, "collection changed while writing; retry the request", http.StatusConflict)
+		return "", false
+	}
+	return name, true
+}
+
+// contactHoldingUID is the contact at another name in req's address book that
+// holds req's UID after the store refused the write with store.ErrConflict:
+// the one result names, else the one a lookup finds now, else nil.
+func (h *DavServer) contactHoldingUID(ctx context.Context, req contactPutRequest, result *store.ContactObjectWriteResult) (*store.Contact, error) {
+	if result != nil && result.Conflict != nil {
+		return result.Conflict, nil
+	}
+	holder, err := h.store.Contacts.GetByUID(ctx, req.addressBookID, req.uid)
+	if err != nil || holder == nil || contactResourceName(*holder) == req.resourceName {
+		return nil, err
+	}
+	return holder, nil
+}
+
+// cardMatchesDeclaredVersion reports whether card, which validateVCard
+// accepted, carries the VERSION a version parameter on contentType names, as
+// RFC 6350 §10.1 requires of every card in a text/vcard body, or contentType
+// names none.
+func cardMatchesDeclaredVersion(contentType, card string) bool {
+	if contentType == "" {
+		return true
+	}
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	version, declared := params["version"]
+	if !declared {
+		return true
+	}
+	versions := vcard.ReadStructure(card).Versions
+	return len(versions) == 1 && versions[0] == strings.TrimSpace(version)
 }
 
 // storableMemberName reports whether a write may store an object as name:

@@ -955,14 +955,18 @@
         return '';
     }
 
-    // The source an avatar <img> may load: an http(s) URL, or an embedded
-    // raster image. Anything else yields '' and the initials are shown.
+    // The source an avatar <img> may load: only a photo embedded in the card
+    // as a raster image (RFC 6350 §6.2.4 allows PHOTO as a data: URI or as a
+    // reference). A referenced http(s) or protocol-relative PHOTO is not
+    // loaded: every visible avatar loads on open, so anyone able to write to a
+    // shared address book could otherwise plant a tracking URL that reports
+    // the owner's IP, user agent and visit time. Anything not embedded yields
+    // '' and the initials are shown instead.
     function contactPhotoSrc(photo) {
         if (/^data:image\/(png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+\/]+={0,2}$/i.test(photo || '')) {
             return photo;
         }
-        var url = safeUrl(photo);
-        return /^https?:/i.test(url) ? url : '';
+        return '';
     }
 
     // Parse all contacts
@@ -1010,7 +1014,7 @@
         var photoSrc = contactPhotoSrc(contact.photo);
         body += '<div class="modal-avatar' + (photoSrc ? ' has-photo' : '') + '">';
         if (photoSrc) {
-            body += '<img src="' + escapeHtml(photoSrc) + '" alt="">';
+            body += '<img src="' + escapeHtml(photoSrc) + '" alt="" referrerpolicy="no-referrer">';
         } else {
             body += escapeHtml(getInitials(contact.fn));
         }
@@ -1208,7 +1212,7 @@
             var photoSrc = contactPhotoSrc(contact.photo);
             html += '<div class="contact-avatar' + (photoSrc ? ' has-photo' : '') + '">';
             if (photoSrc) {
-                html += '<img src="' + escapeHtml(photoSrc) + '" alt="">';
+                html += '<img src="' + escapeHtml(photoSrc) + '" alt="" referrerpolicy="no-referrer">';
             } else {
                 html += escapeHtml(getInitials(contact.fn));
             }

@@ -2,6 +2,7 @@ package dav
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -150,9 +151,24 @@ func analyzeUnfoldedICalendar(raw string, lines []string, times *ical.ObjectTime
 	if len(analysis.Components) == 0 {
 		return analysis, fmt.Errorf("no calendar component found (VEVENT, VTODO, VJOURNAL, or VFREEBUSY required)")
 	}
+	analysis.Components = withoutExtensionComponents(analysis.Components)
 	analysis.Metadata = primaryEventMetadata(analysis.Components)
 	applyRecurrenceMetadata(&analysis.Metadata, times)
 	return analysis, nil
+}
+
+// withoutExtensionComponents drops the X- components beside an object's
+// calendar components, which validateCalendarObject reads as extensions
+// rather than as components of their own type. An object of nothing but X-
+// components keeps them, for the collection's component set to judge.
+func withoutExtensionComponents(components []calendarTopLevelComponent) []calendarTopLevelComponent {
+	standard := slices.DeleteFunc(slices.Clone(components), func(component calendarTopLevelComponent) bool {
+		return nonStandardICalendarName(component.Type)
+	})
+	if len(standard) == 0 {
+		return components
+	}
+	return standard
 }
 
 func attendeeLimitedComponent(componentType string) bool {
@@ -265,11 +281,7 @@ func applyRecurrenceMetadata(metadata *store.EventWriteMetadata, times *ical.Obj
 }
 
 func unescapeCalendarText(value string) string {
-	value = strings.ReplaceAll(value, `\n`, "\n")
-	value = strings.ReplaceAll(value, `\N`, "\n")
-	value = strings.ReplaceAll(value, `\,`, ",")
-	value = strings.ReplaceAll(value, `\;`, ";")
-	return strings.ReplaceAll(value, `\\`, `\`)
+	return ical.UnescapeText(value)
 }
 
 func (a calendarAnalysis) uid() (string, error) {

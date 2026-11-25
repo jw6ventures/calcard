@@ -160,14 +160,16 @@ func TestLockedWriteFindsTheLockWhateverTheTargetsSpelling(t *testing.T) {
 }
 
 // RFC 4918 §7.5 and §10.4.1 have a lock token submitted by its appearing in
-// the If header, whatever list it appears in and whether or not that list is
-// evaluated, so a COPY or MOVE may submit its destination's token untagged,
-// beside the source's, in one list with it, or beside the (Not <DAV:no-lock>)
-// idiom of §10.4.8. A tagged list submits it too, whatever resource its tag
-// names: the tag decides which resource the list's conditions are evaluated
-// against, not which locks its tokens are submitted for. A token appearing
-// only after Not is not submitted. Whatever the form, a token counts only in
-// its lock creator's hands (§6.4).
+// the If header, whatever list it appears in and whether or not that list
+// holds, so a COPY or MOVE may submit its destination's token untagged, beside
+// the source's, in one list with it, or beside the (Not <DAV:no-lock>) idiom
+// of §10.4.8. A tagged list submits it too, whatever resource its tag names:
+// the tag decides which resource the list's conditions are evaluated against,
+// not which locks its tokens are submitted for. A list naming the token
+// against a resource outside its lock is false (§10.4.4), so each such header
+// here carries the always-true idiom for the header to hold. A token
+// appearing only after Not is not submitted. Whatever the form, a token
+// counts only in its lock creator's hands (§6.4).
 func TestIfHeaderSubmitsEveryTokenItNamesForEveryResource(t *testing.T) {
 	const (
 		sourceToken      = "opaquelocktoken:source-lock"
@@ -178,6 +180,7 @@ func TestIfHeaderSubmitsEveryTokenItNamesForEveryResource(t *testing.T) {
 		eventSource, eventDestination     = "/dav/calendars/5/alice.ics", "/dav/calendars/6/renamed.ics"
 		contactSource, contactDestination = "/dav/addressbooks/7/carol.vcf", "/dav/addressbooks/8/renamed.vcf"
 	)
+	const alwaysTrue = "(Not <DAV:no-lock>)"
 	tests := []struct {
 		name, method, source, destination string
 		ifHeader                          string
@@ -187,11 +190,11 @@ func TestIfHeaderSubmitsEveryTokenItNamesForEveryResource(t *testing.T) {
 		{name: "source and destination tokens in separate untagged lists", method: "MOVE", source: eventSource, destination: eventDestination,
 			ifHeader: "(<" + sourceToken + ">) (<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "source and destination tokens in one untagged list", method: "MOVE", source: eventSource, destination: eventDestination,
-			ifHeader: "(<" + sourceToken + "> <" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "(<" + sourceToken + "> <" + destinationToken + ">) " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "destination token beside the no-lock idiom", method: "COPY", source: eventSource, destination: eventDestination,
 			ifHeader: "(<" + destinationToken + ">) (Not <DAV:no-lock>)", destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "destination token untagged", method: "COPY", source: eventSource, destination: eventDestination,
-			ifHeader: "(<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "(<" + destinationToken + ">) " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "destination token tagged", method: "COPY", source: eventSource, destination: eventDestination,
 			ifHeader: "<" + eventDestination + "> (<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "contact source and destination tokens in separate untagged lists", method: "MOVE", source: contactSource, destination: contactDestination,
@@ -199,7 +202,7 @@ func TestIfHeaderSubmitsEveryTokenItNamesForEveryResource(t *testing.T) {
 		{name: "contact destination token tagged", method: "MOVE", source: contactSource, destination: contactDestination,
 			ifHeader: "<" + contactSource + "> (<" + sourceToken + ">) <" + contactDestination + "> (<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "another principal's destination token untagged", method: "COPY", source: eventSource, destination: eventDestination,
-			ifHeader: "(<" + destinationToken + ">)", destinationLockedBy: other, want: http.StatusLocked},
+			ifHeader: "(<" + destinationToken + ">) " + alwaysTrue, destinationLockedBy: other, want: http.StatusLocked},
 		{name: "another principal's destination token beside the no-lock idiom", method: "COPY", source: eventSource, destination: eventDestination,
 			ifHeader: "(<" + destinationToken + ">) (Not <DAV:no-lock>)", destinationLockedBy: other, want: http.StatusLocked},
 		{name: "another principal's destination token tagged", method: "COPY", source: eventSource, destination: eventDestination,
@@ -207,23 +210,23 @@ func TestIfHeaderSubmitsEveryTokenItNamesForEveryResource(t *testing.T) {
 		{name: "another principal's contact destination token untagged", method: "MOVE", source: contactSource, destination: contactDestination,
 			ifHeader: "(<" + sourceToken + ">) (<" + destinationToken + ">)", destinationLockedBy: other, want: http.StatusLocked},
 		{name: "destination token in a list tagged with the source", method: "COPY", source: eventSource, destination: eventDestination,
-			ifHeader: "<" + eventSource + "> (<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "<" + eventSource + "> (<" + destinationToken + ">) <" + eventSource + "> " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "source and destination tokens each tagged with the other", method: "MOVE", source: eventSource, destination: eventDestination,
-			ifHeader: "<" + eventSource + "> (<" + destinationToken + ">) <" + eventDestination + "> (<" + sourceToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "<" + eventSource + "> (<" + destinationToken + ">) <" + eventDestination + "> (<" + sourceToken + ">) <" + eventSource + "> " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "destination token in a list tagged with another server's resource", method: "COPY", source: eventSource, destination: eventDestination,
-			ifHeader: "<http://elsewhere.example/dav/calendars/6/renamed.ics> (<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "<http://elsewhere.example/dav/calendars/6/renamed.ics> (<" + destinationToken + ">) <" + eventSource + "> " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "contact destination token in a list tagged with the source", method: "COPY", source: contactSource, destination: contactDestination,
-			ifHeader: "<" + contactSource + "> (<" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "<" + contactSource + "> (<" + destinationToken + ">) <" + contactSource + "> " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "contact source and destination tokens each tagged with the other", method: "MOVE", source: contactSource, destination: contactDestination,
-			ifHeader: "<" + contactSource + "> (<" + destinationToken + ">) <" + contactDestination + "> (<" + sourceToken + ">)", destinationLockedBy: owner, want: http.StatusNoContent},
+			ifHeader: "<" + contactSource + "> (<" + destinationToken + ">) <" + contactDestination + "> (<" + sourceToken + ">) <" + contactSource + "> " + alwaysTrue, destinationLockedBy: owner, want: http.StatusNoContent},
 		{name: "another principal's destination token in a list tagged with the source", method: "COPY", source: eventSource, destination: eventDestination,
-			ifHeader: "<" + eventSource + "> (<" + destinationToken + ">)", destinationLockedBy: other, want: http.StatusLocked},
+			ifHeader: "<" + eventSource + "> (<" + destinationToken + ">) <" + eventSource + "> " + alwaysTrue, destinationLockedBy: other, want: http.StatusLocked},
 		{name: "another principal's contact destination token in a list tagged with the source", method: "COPY", source: contactSource, destination: contactDestination,
-			ifHeader: "<" + contactSource + "> (<" + destinationToken + ">)", destinationLockedBy: other, want: http.StatusLocked},
+			ifHeader: "<" + contactSource + "> (<" + destinationToken + ">) <" + contactSource + "> " + alwaysTrue, destinationLockedBy: other, want: http.StatusLocked},
 		{name: "destination token only negated", method: "COPY", source: eventSource, destination: eventDestination,
 			ifHeader: "(Not <" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusLocked},
 		{name: "contact destination token only negated", method: "COPY", source: contactSource, destination: contactDestination,
-			ifHeader: "<" + contactDestination + "> (Not <" + destinationToken + ">)", destinationLockedBy: owner, want: http.StatusLocked},
+			ifHeader: "<" + contactDestination + "> (Not <" + destinationToken + ">) <" + contactSource + "> " + alwaysTrue, destinationLockedBy: owner, want: http.StatusLocked},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

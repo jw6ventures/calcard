@@ -1,10 +1,15 @@
 package dav
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/ical"
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // Address data is stored exactly as the writing client sent it, but CardDAV
@@ -27,14 +32,43 @@ var vcard3OnlyProperties = map[string]struct{}{
 	"SORT-STRING": {},
 }
 
-// Properties RFC 6350 introduced that RFC 2426 has no equivalent for, not even
-// a conventional X- name, so a downgrade carries them the same way.
+// Properties RFC 6350 and the registrations after it (RFC 6474, RFC 6715, RFC
+// 8605) introduced that RFC 2426 has no equivalent for, not even a conventional
+// X- name, so a downgrade carries them the same way.
 var vcard4OnlyProperties = map[string]struct{}{
-	"CLIENTPIDMAP": {},
-	"LANG":         {},
-	"RELATED":      {},
-	"XML":          {},
+	"BIRTHPLACE":    {},
+	"CLIENTPIDMAP":  {},
+	"CONTACT-URI":   {},
+	"DEATHDATE":     {},
+	"DEATHPLACE":    {},
+	"EXPERTISE":     {},
+	"HOBBY":         {},
+	"INTEREST":      {},
+	"LANG":          {},
+	"ORG-DIRECTORY": {},
+	"RELATED":       {},
+	"XML":           {},
 }
+
+// Of the carried properties, the ones whose value is a date, which is mapped
+// between the two ISO 8601 forms on the way.
+var vcardCarriedDateProperties = map[string]struct{}{
+	"DEATHDATE": {},
+}
+
+// vCard 3.0 allows one N and one FN, while vCard 4.0 allows alternatives of
+// them that share an ALTID (RFC 6350 Section 5.4) and any number of FN. The
+// first stays the 3.0 property and the others are carried. An N is restored
+// only as an alternative, since RFC 6350 Section 6.2.2 allows no other second N.
+var vcardAlternativeProperties = map[string]struct{}{
+	"FN": {},
+	"N":  {},
+}
+
+// Parameters RFC 6350 added. RFC 2426 parsers have no meaning for them, but the
+// card a 3.0 client PUTs back replaces the stored one, so they ride across
+// under vcardPreservedPropertyPrefix like the properties do.
+var vcard4OnlyParameters = []string{"ALTID", "PID", "SORT-AS", "MEDIATYPE"}
 
 // vcardPreservedPropertyPrefix carries a property the target version has no
 // name for. Clients read a card in their preferred version, edit one field and
@@ -137,12 +171,14 @@ var vcardDateProperties = map[string]struct{}{
 var (
 	extendedDateRe     = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})$`)
 	extendedMonthDayRe = regexp.MustCompile(`^--(\d{2})-(\d{2})$`)
-	extendedTimeRe     = regexp.MustCompile(`^(\d{2}):(\d{2}):(\d{2})(.*)$`)
-	extendedZoneRe     = regexp.MustCompile(`^([+-])(\d{2}):(\d{2})$`)
 	basicDateRe        = regexp.MustCompile(`^(\d{4})(\d{2})(\d{2})$`)
 	basicMonthDayRe    = regexp.MustCompile(`^--(\d{2})(\d{2})$`)
-	basicTimeRe        = regexp.MustCompile(`^(\d{2})(\d{2})(\d{2})(.*)$`)
-	basicZoneRe        = regexp.MustCompile(`^([+-])(\d{2})(\d{2})$`)
+	// vCard 4.0 times have no fractions of a second (RFC 6350 Section 4.3.3),
+	// so the extended form's fraction is not carried across.
+	extendedTimeRe = regexp.MustCompile(`^(\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?(Z|[+-]\d{2}(?::?\d{2})?)?$`)
+	basicTimeRe    = regexp.MustCompile(`^(\d{2})(?:(\d{2})(\d{2})?)?(Z|[+-]\d{2}(?:\d{2})?)?$`)
+	extendedOffset = regexp.MustCompile(`^([+-])(\d{2}):?(\d{2})?$`)
+	basicOffset    = regexp.MustCompile(`^([+-])(\d{2})(\d{2})?$`)
 )
 
 // vcardLine is one unfolded content line: an optional group prefix, the
@@ -163,17 +199,48 @@ type vcardLineParam struct {
 	values []string
 }
 
+// errVCardConversionRefused reports a card that cannot be mapped onto the
+// requested version, which is the CARDDAV:supported-address-data-conversion
+// precondition.
+var errVCardConversionRefused = errors.New("vCard cannot be converted to the requested version")
+
+// vcardConversionCheckInterval is how many content lines are converted between
+// looks at the request context.
+const vcardConversionCheckInterval = 256
+
 // convertVCardVersion rewrites raw into the requested vCard version. It reports
 // false when the stored data cannot be mapped onto that version at all, which
 // is the CARDDAV:supported-address-data-conversion precondition.
 func convertVCardVersion(raw, target string) (string, bool) {
-	target = strings.TrimSpace(target)
-	source, err := extractVCardVersion(raw)
+	converted, err := convertVCardVersionContext(context.Background(), raw, target)
+	return converted, err == nil
+}
+
+// convertVCardVersionContext is convertVCardVersion for a caller with a
+// request to answer: it stops with the context's error once the request is
+// cancelled, and reports errVCardConversionRefused for the precondition.
+func convertVCardVersionContext(ctx context.Context, raw, target string) (string, error) {
+	source, err := storedVCardVersion(raw)
 	if err != nil {
-		return "", false
+		return "", errVCardConversionRefused
 	}
+	return convertVCardVersionFrom(ctx, raw, source, target)
+}
+
+// vcardConversionPossible reports whether a card whose VERSION is source has
+// any conversion to target at all. Only 3.0 and 4.0 map onto each other, so
+// every other pair is refused without reading the card.
+func vcardConversionPossible(source, target string) bool {
+	return (source == "3.0" && target == "4.0") || (source == "4.0" && target == "3.0")
+}
+
+// convertVCardVersionFrom is convertVCardVersionContext for a caller that has
+// already read raw's VERSION as source, so the card is not parsed again just
+// to learn it.
+func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (string, error) {
+	target = strings.TrimSpace(target)
 	if source == target {
-		return raw, true
+		return raw, nil
 	}
 
 	var convert func(vcardLine) (vcardLine, bool)
@@ -181,61 +248,35 @@ func convertVCardVersion(raw, target string) (string, bool) {
 	case source == "3.0" && target == "4.0":
 		convert = upgradeVCardLine
 	case source == "4.0" && target == "3.0":
-		convert = downgradeVCardLine
+		convert = newVCardDowngrader()
 	default:
-		return "", false
+		return "", errVCardConversionRefused
 	}
 
-	lines := ical.UnfoldLines(raw)
-	out := make([]string, 0, len(lines))
-	var formattedName, structuredName string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parsed, ok := parseVCardLine(line)
-		if !ok {
-			// Malformed content lines are passed through untouched rather than
-			// dropped: the stored copy is the authority over its own content.
-			out = append(out, line)
-			continue
-		}
-		converted, keep := convert(parsed)
-		if !keep {
-			continue
-		}
-		switch strings.ToUpper(vcardPropertyBaseName(converted.name)) {
-		case "FN":
-			if formattedName == "" {
-				formattedName = converted.value
-			}
-		case "N":
-			if structuredName == "" {
-				structuredName = converted.value
-			}
-		}
-		out = append(out, converted.String())
+	card, err := convertContentLines(ctx, raw, convert)
+	if err != nil {
+		return "", err
 	}
-	if len(out) == 0 {
-		return "", false
-	}
+	out := card.lines
 
 	// Rewriting content lines one at a time cannot produce a property the
 	// source version never had, and the two versions do not require the same
 	// ones. Deriving the missing one is what keeps the conversion a conversion:
 	// refusing instead would hide the resource from the client for good, since
 	// the sync token advances either way and the card is never asked for again.
-	if target == "3.0" && structuredName == "" && formattedName != "" {
-		out = insertBeforeVCardEnd(out, "N:"+structuredNameFromFormatted(formattedName))
+	if target == "3.0" && card.formatted.seen {
+		out = card.structured.fill(out, "N", structuredNameFromFormatted(card.formatted.line.value))
 	}
-	if target == "4.0" && formattedName == "" && structuredName != "" {
-		if derived := formattedNameFromStructured(structuredName); derived != "" {
-			out = insertBeforeVCardEnd(out, "FN:"+derived)
-		}
+	if target == "4.0" && card.structured.seen {
+		out = card.formatted.fill(out, "FN", formattedNameFromStructured(card.structured.line.value))
 	}
+	out = versionLineAfterBegin(out, target)
 
-	converted := strings.Join(out, "\r\n") + "\r\n"
+	var folded strings.Builder
+	for _, line := range out {
+		vcard.WriteLine(&folded, line)
+	}
+	converted := folded.String()
 	if err := validateVCardForVersion(converted, target); err != nil {
 		// Judged against the card that was stored, not against the target
 		// version alone. A card already invalid in its own version is handed
@@ -246,10 +287,117 @@ func convertVCardVersion(raw, target string) (string, bool) {
 		// precondition, and with the repairs above nothing should reach it --
 		// which is what makes this worth checking rather than assuming.
 		if validateVCardForVersion(raw, source) == nil {
-			return "", false
+			return "", errVCardConversionRefused
 		}
 	}
-	return converted, true
+	return converted, nil
+}
+
+// convertedCard is the content lines of a card after conversion, with the FN
+// and N the conversion wrote.
+type convertedCard struct {
+	lines                 []string
+	formatted, structured derivedName
+}
+
+// convertContentLines converts every content line of raw, checking the
+// context as it goes.
+func convertContentLines(ctx context.Context, raw string, convert func(vcardLine) (vcardLine, bool)) (convertedCard, error) {
+	lines := ical.UnfoldLines(raw)
+	card := convertedCard{lines: make([]string, 0, len(lines))}
+	for i, line := range lines {
+		if i%vcardConversionCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return convertedCard{}, err
+			}
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parsed, ok := parseVCardLine(line)
+		if !ok {
+			// Malformed content lines are passed through untouched rather than
+			// dropped: the stored copy is the authority over its own content.
+			card.lines = append(card.lines, line)
+			continue
+		}
+		converted, keep := convert(parsed)
+		if !keep {
+			continue
+		}
+		switch strings.ToUpper(converted.name) {
+		case "FN":
+			card.formatted.note(converted, len(card.lines))
+		case "N":
+			card.structured.note(converted, len(card.lines))
+		}
+		card.lines = append(card.lines, converted.String())
+	}
+	if len(card.lines) == 0 {
+		return convertedCard{}, errVCardConversionRefused
+	}
+	return card, nil
+}
+
+// storedVCardVersion reads the VERSION of a stored card, wherever it sits in
+// the card and whatever group or parameters it was written with.
+func storedVCardVersion(raw string) (string, error) {
+	versions := vcard.ReadStructure(raw).Versions
+	switch len(versions) {
+	case 0:
+		return "", fmt.Errorf("no VERSION property found in vCard data")
+	case 1:
+		if versions[0] == "" {
+			return "", fmt.Errorf("empty VERSION property")
+		}
+		return versions[0], nil
+	default:
+		return "", fmt.Errorf("multiple VERSION properties found in vCard data")
+	}
+}
+
+// derivedName follows the first FN or N a conversion wrote, so the one the
+// target version requires can be derived from the other.
+type derivedName struct {
+	seen  bool
+	line  vcardLine
+	index int
+}
+
+func (d *derivedName) note(line vcardLine, index int) {
+	if !d.seen {
+		*d = derivedName{seen: true, line: line, index: index}
+	}
+}
+
+// fill writes the derived value into the property the card has, when that one
+// is empty, or adds the property when the card has none.
+func (d *derivedName) fill(out []string, name, derived string) []string {
+	switch {
+	case !d.seen:
+		return insertBeforeVCardEnd(out, name+":"+derived)
+	case strings.TrimSpace(d.line.value) == "" && derived != "":
+		d.line.value = derived
+		out[d.index] = d.line.String()
+	}
+	return out
+}
+
+// versionLineAfterBegin moves the VERSION line to follow BEGIN, which RFC 6350
+// Sections 3.3 and 6.7.9 require and a stored card may not do.
+func versionLineAfterBegin(lines []string, version string) []string {
+	if len(lines) < 2 || !strings.EqualFold(lines[0], "BEGIN:VCARD") {
+		return lines
+	}
+	declaration := "VERSION:" + version
+	at := slices.IndexFunc(lines, func(line string) bool { return strings.EqualFold(line, declaration) })
+	if at <= 1 {
+		return lines
+	}
+	moved := lines[at]
+	lines = slices.Delete(lines, at, at+1)
+	return slices.Insert(lines, 1, moved)
 }
 
 // insertBeforeVCardEnd puts a derived content line where a property belongs,
@@ -271,8 +419,11 @@ func insertBeforeVCardEnd(lines []string, line string) []string {
 // the way a 3.0 client expects. It is a guess about a name -- no split can be
 // derived from FN with certainty -- so it is only ever made when the card has no
 // N of its own, and never overwrites one.
+//
+// FN is one text value, so a semicolon or comma in it is part of a name and is
+// escaped here rather than read as a component or list separator of N.
 func structuredNameFromFormatted(formatted string) string {
-	words := strings.Fields(formatted)
+	words := strings.Fields(escapeTextDelimiters(formatted))
 	switch len(words) {
 	case 0:
 		return ";;;;"
@@ -283,14 +434,37 @@ func structuredNameFromFormatted(formatted string) string {
 	}
 }
 
+// escapeTextDelimiters escapes the semicolons and commas of a text value that
+// are not already escaped.
+func escapeTextDelimiters(value string) string {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		switch c := value[i]; c {
+		case '\\':
+			b.WriteByte(c)
+			if i+1 < len(value) {
+				i++
+				b.WriteByte(value[i])
+			}
+		case ';', ',':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 // formattedNameFromStructured derives the FN RFC 6350 Section 6.2.1 makes
 // mandatory from the N components, read in the order a name is spoken rather
-// than the order the property stores them.
+// than the order the property stores them. A component holding a list of names
+// (RFC 6350 Section 6.2.2) is spoken as the names one after another.
 func formattedNameFromStructured(structured string) string {
 	components := splitVCardComponents(structured)
 	component := func(i int) string {
 		if i < len(components) {
-			return strings.TrimSpace(components[i])
+			return spokenNames(components[i])
 		}
 		return ""
 	}
@@ -303,6 +477,24 @@ func formattedNameFromStructured(structured string) string {
 		}
 	}
 	return strings.Join(spoken, " ")
+}
+
+// spokenNames joins the elements of an N component's comma-separated list.
+func spokenNames(component string) string {
+	var names []string
+	start := 0
+	for i := 0; i <= len(component); i++ {
+		switch {
+		case i < len(component) && component[i] == '\\':
+			i++
+		case i == len(component) || component[i] == ',':
+			if name := strings.TrimSpace(component[start:i]); name != "" {
+				names = append(names, name)
+			}
+			start = i + 1
+		}
+	}
+	return strings.Join(names, " ")
 }
 
 // splitVCardComponents splits a structured property value on its unescaped
@@ -344,8 +536,7 @@ func upgradeVCardLine(line vcardLine) (vcardLine, bool) {
 	case "BEGIN", "END":
 		return line, true
 	case "VERSION":
-		line.value = "4.0"
-		return line, true
+		return vcardLine{name: line.name, value: "4.0"}, true
 	}
 	// Carried and restored verbatim: the value means nothing to this version,
 	// so any rewriting below would only corrupt what the other version reads.
@@ -353,7 +544,16 @@ func upgradeVCardLine(line vcardLine) (vcardLine, bool) {
 		line.name = vcardPreservedPropertyPrefix + line.name
 		return line, true
 	}
+	if name == vcardPreservedPropertyPrefix+"N" && len(line.paramValues("ALTID")) == 0 {
+		return line, true
+	}
+	if restoreVCardProperty(&line, name, vcardAlternativeProperties) {
+		return line, true
+	}
 	if restoreVCardProperty(&line, name, vcard4OnlyProperties) {
+		if _, dated := vcardCarriedDateProperties[strings.ToUpper(line.name)]; dated && !line.hasParamValue("VALUE", "TEXT") {
+			line.value = compactVCardDateTime(line.value)
+		}
 		return line, true
 	}
 
@@ -362,21 +562,37 @@ func upgradeVCardLine(line vcardLine) (vcardLine, bool) {
 	line.replaceParamValue("VALUE", "URL", "uri")
 	line.replaceParamValue("VALUE", "BINARY", "uri")
 
+	for _, param := range vcard4OnlyParameters {
+		line.renameParam(vcardPreservedPropertyPrefix+param, param)
+	}
 	upgradePreferenceParam(&line)
 	if name == "EMAIL" {
 		line.removeParamValues("TYPE", "INTERNET", "X400")
 	}
 	upgradeBinaryValue(&line, name)
-	if _, dated := vcardDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
-		line.value = compactVCardDateTime(line.value)
-	}
-	if name == "GEO" {
-		line.value = "geo:" + strings.Replace(line.value, ";", ",", 1)
-	}
+	upgradeTypedValue(&line, name)
 	if renamed, ok := vcardPropertyUpgrades[name]; ok {
 		line.name = renamed
 	}
 	return line, true
+}
+
+// newVCardDowngrader returns the line conversion for a 4.0 card. It keeps the
+// N and FN it has already passed, since which one stays the property depends on
+// the lines before it.
+func newVCardDowngrader() func(vcardLine) (vcardLine, bool) {
+	seen := map[string]struct{}{}
+	return func(line vcardLine) (vcardLine, bool) {
+		name := strings.ToUpper(line.name)
+		if _, single := vcardAlternativeProperties[name]; single {
+			if _, repeated := seen[name]; repeated {
+				line.name = vcardPreservedPropertyPrefix + line.name
+				return line, true
+			}
+			seen[name] = struct{}{}
+		}
+		return downgradeVCardLine(line)
+	}
 }
 
 func downgradeVCardLine(line vcardLine) (vcardLine, bool) {
@@ -385,11 +601,13 @@ func downgradeVCardLine(line vcardLine) (vcardLine, bool) {
 	case "BEGIN", "END":
 		return line, true
 	case "VERSION":
-		line.value = "3.0"
-		return line, true
+		return vcardLine{name: line.name, value: "3.0"}, true
 	}
 	// Carried and restored verbatim, as on the upgrade path above.
 	if _, added := vcard4OnlyProperties[name]; added {
+		if _, dated := vcardCarriedDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
+			line.value = expandVCardDateTime(line.value)
+		}
 		line.name = vcardPreservedPropertyPrefix + line.name
 		return line, true
 	}
@@ -403,41 +621,99 @@ func downgradeVCardLine(line vcardLine) (vcardLine, bool) {
 		line.value = line.value[len("tel:"):]
 		line.removeParamValues("VALUE", "URI")
 	}
-	if _, dated := vcardDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
-		line.value = expandVCardDateTime(line.value)
+	downgradeTypedValue(&line, name)
+	for _, param := range vcard4OnlyParameters {
+		line.renameParam(param, vcardPreservedPropertyPrefix+param)
 	}
-	if name == "GEO" {
-		line.value = strings.Replace(strings.TrimPrefix(line.value, "geo:"), ",", ";", 1)
-	}
-	// Parameters RFC 6350 added; RFC 2426 parsers have no meaning for them.
-	line.removeParams("ALTID", "PID", "SORT-AS", "MEDIATYPE")
 	if renamed, ok := vcardPropertyDowngrades[name]; ok {
 		line.name = renamed
 	}
 	return line, true
 }
 
+// upgradeTypedValue rewrites the values whose syntax differs between the
+// versions: time zones, dates and geographic positions.
+func upgradeTypedValue(line *vcardLine, name string) {
+	switch name {
+	case "TZ":
+		upgradeTimeZone(line)
+	case "GEO":
+		line.value = upgradeGeoValue(line.value)
+	default:
+		if _, dated := vcardDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
+			upgradeDateValue(line, name)
+		}
+	}
+}
+
+func downgradeTypedValue(line *vcardLine, name string) {
+	switch name {
+	case "TZ":
+		downgradeTimeZone(line)
+	case "GEO":
+		line.value = downgradeGeoValue(line.value)
+	default:
+		if _, dated := vcardDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
+			line.value = expandVCardDateTime(line.value)
+			standInYear(line)
+		}
+	}
+}
+
+// appleStandInYear is the year Apple writes in place of a missing one.
+const appleStandInYear = "1604"
+
+// standInYear gives a year-less date the form RFC 2426 can express, which has
+// no truncated date: the stand-in year Apple's clients write, named in
+// X-APPLE-OMIT-YEAR so that they and this server read it as no year.
+func standInYear(line *vcardLine) {
+	rest, ok := strings.CutPrefix(line.value, "--")
+	if !ok || len(line.paramValues("X-APPLE-OMIT-YEAR")) > 0 {
+		return
+	}
+	if len(rest) < 5 || rest[2] != '-' {
+		return
+	}
+	line.value = appleStandInYear + "-" + rest
+	line.setParamValues("X-APPLE-OMIT-YEAR", []string{appleStandInYear})
+}
+
 // upgradePreferenceParam turns the vCard 3.0 TYPE=PREF marker into the vCard
-// 4.0 PREF parameter.
+// 4.0 PREF parameter, restoring the rank a downgrade carried. A rank whose
+// marker a 3.0 client has since cleared is stale and is dropped with it.
 func upgradePreferenceParam(line *vcardLine) {
+	const carriedRank = vcardPreservedPropertyPrefix + "PREF"
+	rank := line.paramValues(carriedRank)
+	line.removeParams(carriedRank)
 	if !line.hasParamValue("TYPE", "PREF") {
 		return
 	}
 	line.removeParamValues("TYPE", "PREF")
-	if len(line.paramValues("PREF")) == 0 {
-		line.setParamValues("PREF", []string{"1"})
+	if len(line.paramValues("PREF")) > 0 {
+		return
 	}
+	if len(rank) == 0 {
+		rank = []string{"1"}
+	}
+	line.setParamValues("PREF", rank)
 }
 
 // downgradePreferenceParam turns the vCard 4.0 PREF parameter back into the
-// vCard 3.0 TYPE=PREF marker.
+// vCard 3.0 TYPE=PREF marker. The marker has no rank, so a rank other than 1 is
+// carried beside it. Ranks outside RFC 6350 Section 5.3's 1 to 100 are carried
+// as written.
 func downgradePreferenceParam(line *vcardLine) {
-	if len(line.paramValues("PREF")) == 0 {
+	ranks := line.paramValues("PREF")
+	if len(ranks) == 0 {
 		return
 	}
+	rank := strings.TrimSpace(ranks[0])
 	line.removeParams("PREF")
 	if !line.hasParamValue("TYPE", "PREF") {
 		line.setParamValues("TYPE", append(line.paramValues("TYPE"), "PREF"))
+	}
+	if rank != "1" {
+		line.setParamValues(vcardPreservedPropertyPrefix+"PREF", []string{rank})
 	}
 }
 
@@ -448,6 +724,8 @@ func upgradeBinaryValue(line *vcardLine, name string) {
 		return
 	}
 	if !line.hasParamValue("ENCODING", "B") && !line.hasParamValue("ENCODING", "BASE64") {
+		// A reference is the only form RFC 6350 has, so its label is redundant.
+		line.removeParamValues("VALUE", "uri")
 		return
 	}
 	mediaType, typeValue := vcardMediaTypeFor(line, name)
@@ -487,6 +765,8 @@ func downgradeBinaryValue(line *vcardLine, name string) {
 		markVCardURIValue(line)
 		return
 	}
+	// RFC 6350 erratum 3845 escapes the comma like any comma in a text value.
+	header = strings.TrimSuffix(header, `\`)
 	if !strings.HasSuffix(strings.ToLower(header), ";base64") {
 		// Only base64 payloads can be expressed as a vCard 3.0 inline value;
 		// the rest stay the URI they already are.
@@ -571,42 +851,153 @@ func vcardMediaTypeFor(line *vcardLine, name string) (mediaType, typeValue strin
 // than a media type, so only the bare form is written into one.
 var vcardMediaType = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$`)
 
+// upgradeGeoValue turns the vCard 3.0 "latitude;longitude" pair into the geo:
+// URI of vCard 4.0 (RFC 6350 Section 6.5.2).
+func upgradeGeoValue(value string) string {
+	if hasGeoScheme(value) {
+		return value
+	}
+	return "geo:" + strings.Replace(value, ";", ",", 1)
+}
+
+// downgradeGeoValue reads the latitude and longitude of a geo: URI. Altitude
+// and the URI's own parameters have no place in a vCard 3.0 pair, and RFC 6350
+// erratum 3846 escapes the comma like any comma in a text value.
+func downgradeGeoValue(value string) string {
+	position := strings.TrimSpace(value)
+	if hasGeoScheme(position) {
+		position = position[len("geo:"):]
+	}
+	position, _, _ = strings.Cut(position, ";")
+	coordinates := strings.Split(strings.ReplaceAll(position, `\,`, ","), ",")
+	if len(coordinates) < 2 {
+		return value
+	}
+	return strings.TrimSpace(coordinates[0]) + ";" + strings.TrimSpace(coordinates[1])
+}
+
+func hasGeoScheme(value string) bool {
+	value = strings.TrimSpace(value)
+	return len(value) >= len("geo:") && strings.EqualFold(value[:len("geo:")], "geo:")
+}
+
+// upgradeTimeZone gives a vCard 3.0 offset the type vCard 4.0 needs to read it
+// as one: RFC 2426 Section 3.4.1 defaults TZ to a UTC offset, RFC 6350 Section
+// 6.5.1 to text, and writes the offset without a colon.
+func upgradeTimeZone(line *vcardLine) {
+	switch {
+	case line.hasParamValue("VALUE", "utc-offset"):
+		if offset, ok := basicUTCOffset(line.value); ok {
+			line.value = offset
+		}
+	case len(line.paramValues("VALUE")) > 0:
+	default:
+		if offset, ok := basicUTCOffset(line.value); ok {
+			line.value = offset
+			line.setParamValues("VALUE", []string{"utc-offset"})
+		}
+	}
+}
+
+// downgradeTimeZone is the reverse of upgradeTimeZone.
+func downgradeTimeZone(line *vcardLine) {
+	switch {
+	case line.hasParamValue("VALUE", "utc-offset"):
+		if match := basicOffset.FindStringSubmatch(strings.TrimSpace(line.value)); match != nil {
+			line.value = match[1] + match[2] + ":" + minutesOrZero(match[3])
+		}
+		line.removeParams("VALUE")
+	case len(line.paramValues("VALUE")) == 0:
+		line.setParamValues("VALUE", []string{"text"})
+	}
+}
+
+func basicUTCOffset(value string) (string, bool) {
+	match := extendedOffset.FindStringSubmatch(strings.TrimSpace(value))
+	if match == nil {
+		return "", false
+	}
+	return match[1] + match[2] + match[3], true
+}
+
+func minutesOrZero(minutes string) string {
+	if minutes == "" {
+		return "00"
+	}
+	return minutes
+}
+
+// upgradeDateValue maps a vCard 3.0 date or timestamp to the basic ISO 8601
+// form of vCard 4.0.
+func upgradeDateValue(line *vcardLine, name string) {
+	line.value = compactVCardDateTime(line.value)
+	if name == "REV" && line.value != "" && !strings.Contains(line.value, "T") {
+		// RFC 6350 Section 6.7.4: REV is a timestamp, which a date is not.
+		line.value += "T000000Z"
+	}
+	// Apple has no year-less date, so it writes a stand-in year and names it;
+	// a 4.0 reader would show that year as the birth year.
+	standIn := line.paramValues("X-APPLE-OMIT-YEAR")
+	if len(standIn) == 0 || len(line.value) < 8 || !basicDateRe.MatchString(line.value[:8]) {
+		return
+	}
+	if line.value[:4] == strings.TrimSpace(standIn[0]) {
+		line.value = "--" + line.value[4:]
+		line.removeParams("X-APPLE-OMIT-YEAR")
+	}
+}
+
+// compactVCardDateTime rewrites an ISO 8601 extended date, time or timestamp in
+// the basic form. A value in any other shape is returned as it was, so a
+// conversion never leaves the two halves of a timestamp in different forms.
 func compactVCardDateTime(value string) string {
 	date, timeOfDay, hasTime := strings.Cut(value, "T")
 	if match := extendedDateRe.FindStringSubmatch(date); match != nil {
 		date = match[1] + match[2] + match[3]
 	} else if match := extendedMonthDayRe.FindStringSubmatch(date); match != nil {
 		date = "--" + match[1] + match[2]
+	} else if hasTime && date != "" {
+		return value
 	}
 	if !hasTime {
 		return date
 	}
-	if match := extendedTimeRe.FindStringSubmatch(timeOfDay); match != nil {
-		zone := match[4]
-		if zoneMatch := extendedZoneRe.FindStringSubmatch(zone); zoneMatch != nil {
-			zone = zoneMatch[1] + zoneMatch[2] + zoneMatch[3]
-		}
-		timeOfDay = match[1] + match[2] + match[3] + zone
+	match := extendedTimeRe.FindStringSubmatch(timeOfDay)
+	if match == nil {
+		return value
 	}
-	return date + "T" + timeOfDay
+	zone := strings.Replace(match[4], ":", "", 1)
+	return date + "T" + match[1] + match[2] + match[3] + zone
 }
 
+// expandVCardDateTime rewrites an ISO 8601 basic date, time or timestamp in the
+// extended form, with the same all-or-nothing rule as compactVCardDateTime.
 func expandVCardDateTime(value string) string {
 	date, timeOfDay, hasTime := strings.Cut(value, "T")
 	if match := basicDateRe.FindStringSubmatch(date); match != nil {
 		date = match[1] + "-" + match[2] + "-" + match[3]
 	} else if match := basicMonthDayRe.FindStringSubmatch(date); match != nil {
 		date = "--" + match[1] + "-" + match[2]
+	} else if hasTime && date != "" {
+		return value
 	}
 	if !hasTime {
 		return date
 	}
-	if match := basicTimeRe.FindStringSubmatch(timeOfDay); match != nil {
-		zone := match[4]
-		if zoneMatch := basicZoneRe.FindStringSubmatch(zone); zoneMatch != nil {
-			zone = zoneMatch[1] + zoneMatch[2] + ":" + zoneMatch[3]
-		}
-		timeOfDay = match[1] + ":" + match[2] + ":" + match[3] + zone
+	match := basicTimeRe.FindStringSubmatch(timeOfDay)
+	if match == nil {
+		return value
 	}
-	return date + "T" + timeOfDay
+	extended := match[1]
+	if match[2] != "" {
+		extended += ":" + match[2]
+		if match[3] != "" {
+			extended += ":" + match[3]
+		}
+	}
+	zone := match[4]
+	if len(zone) == 5 {
+		zone = zone[:3] + ":" + zone[3:]
+	}
+	return date + "T" + extended + zone
 }

@@ -431,7 +431,7 @@ func TestDeadPropertyRoundTripPreservesXMLStructure(t *testing.T) {
 			patchRequest = patchRequest.WithContext(auth.WithUser(patchRequest.Context(), user))
 			patchResponse := httptest.NewRecorder()
 			h.ServeHTTP(patchResponse, patchRequest)
-			patched := decodeMultistatus(t, patchResponse).responseForHref(t, "/dav/calendars/1")
+			patched := decodeMultistatus(t, patchResponse).responseForHref(t, "/dav/calendars/1/")
 			patched.assertPropStatus(t, tt.want.Name, http.StatusOK)
 
 			assertStoredDeadPropertyTree(t, dead, "/dav/calendars/1", tt.want)

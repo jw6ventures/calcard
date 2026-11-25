@@ -71,11 +71,11 @@ func TestRFC4791_MKCALENDAR_ResourcetypeIsCollectionAndCalendar(t *testing.T) {
 
 	h.Propfind(rr, req)
 
-	// PROPFIND answers on the canonical by-ID href rather than echoing the
-	// by-name Request-URI, which is legal: both URIs map to the one collection.
+	// RFC 4918 §8.3: PROPFIND answers on the Request-URI the client created
+	// the collection at.
 	ms := decodeMultistatus(t, rr)
-	ms.assertHrefs(t, "/dav/calendars/1/")
-	resp := ms.responseForHref(t, "/dav/calendars/1/")
+	ms.assertHrefs(t, "/dav/calendars/newcal/")
+	resp := ms.responseForHref(t, "/dav/calendars/newcal/")
 	resp.assertPropChildNames(t, davQN("resourcetype"), davQN("collection"), calQN("calendar"))
 }
 
@@ -131,7 +131,7 @@ func TestRFC4791_MKCALENDAR_BodySetsProperties(t *testing.T) {
 	h.Propfind(rr, req)
 
 	ms := decodeMultistatus(t, rr)
-	resp := ms.responseForHref(t, "/dav/calendars/1/")
+	resp := ms.responseForHref(t, "/dav/calendars/propscal/")
 	resp.assertPropValue(t, davQN("displayname"), http.StatusOK, "Strict Suite Calendar")
 	resp.assertPropValue(t, calQN("calendar-description"), http.StatusOK, "Strict suite test")
 	resp.assertPropValue(t, calQN("calendar-timezone"), http.StatusOK, timezone)

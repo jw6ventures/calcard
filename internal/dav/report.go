@@ -253,7 +253,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		writeServerFailure(w, err, "failed to load calendar")
 		return
 	}
-	canonicalPath := path.Join("/dav/calendars", fmt.Sprint(cal.ID))
+	responsePath := requestCollectionHref(cleanPath)
 	if calendarQueryExcludedByDepth(r, report, resourceName) {
 		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
 		return
@@ -272,7 +272,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 				return
 			}
 		}
-		if h.reportDeadlineExpired(w, r, report.XMLName.Local) {
+		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireReadPreconditions(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/calendar")
@@ -280,7 +280,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		_, _ = w.Write([]byte(freeBusyData))
 		return
 	}
-	answer, err := h.calendarReportResponses(r.Context(), user, cal, h.principalURL(user), canonicalPath, resourceName, report, r)
+	answer, err := h.calendarReportResponses(r.Context(), user, cal, h.principalURL(user), responsePath, resourceName, report, r)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "calendar object not found", http.StatusNotFound)
@@ -295,9 +295,10 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 // writeReportMultiStatus answers a REPORT and records what it answered with.
 // A REPORT that returns fewer responses than the client expected is otherwise
 // indistinguishable in the log from one the client mishandled, and the report
-// name and response count are what separate the two.
+// name and response count are what separate the two. A report reaches it only
+// once it has its answer, which is where its preconditions are evaluated.
 func (h *DavServer) writeReportMultiStatus(w http.ResponseWriter, r *http.Request, reportName string, responses []response, syncToken string) {
-	if h.reportDeadlineExpired(w, r, reportName) {
+	if h.reportDeadlineExpired(w, r, reportName) || !h.requireReadPreconditions(w, r) {
 		return
 	}
 	h.logger().Debug("Report", "%s %s returned %d responses", reportName, r.URL.Path, len(responses))
@@ -322,6 +323,9 @@ func (h *DavServer) writeReportAnswer(w http.ResponseWriter, r *http.Request, re
 	}
 	if answer.encoded == nil {
 		h.writeReportMultiStatus(w, r, reportName, answer.responses, answer.syncToken)
+		return
+	}
+	if !h.requireReadPreconditions(w, r) {
 		return
 	}
 	h.logger().Debug("Report", "%s %s returned %d responses", reportName, r.URL.Path, len(answer.responses))
@@ -461,7 +465,11 @@ func (h *DavServer) calendarMultigetHrefIdentifiesResource(ctx context.Context, 
 		}
 		return false, err
 	}
-	return matched && hrefCalendarID == calendarID && resolved.ResourceName == resourceName, nil
+	if !matched || hrefCalendarID != calendarID {
+		return false, nil
+	}
+	name, err := h.resolveMemberName(ctx, davPathCalendar, calendarID, resolved.MemberSegment)
+	return err == nil && name == resourceName, err
 }
 
 func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath, targetResource string, report reportRequest) {
@@ -503,7 +511,7 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 			h.writeReportFailure(w, r, report.XMLName.Local, freeBusyReportError(err))
 			return
 		}
-		if h.reportDeadlineExpired(w, r, report.XMLName.Local) {
+		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireReadPreconditions(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/calendar")

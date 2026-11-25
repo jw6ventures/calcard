@@ -13,7 +13,9 @@ package dav
 //   - every requested property is reported exactly once per DAV:response that
 //     carries propstats, under whatever status applies (RFC 4918 §9.1);
 //   - no DAV:response mixes a bare DAV:status with DAV:propstat (RFC 4918
-//     §14.24).
+//     §14.24);
+//   - every DAV:href naming a response uses one format, all absolute paths
+//     or all full URIs (RFC 4918 §8.3).
 //
 // The checks run over the raw element tree from parseRootElement rather than
 // over parseMultistatus's typed result, so they can be called from inside
@@ -61,7 +63,7 @@ func strictMultistatusViolations(body []byte, requested []xml.Name) []string {
 		violations = append(violations, statusAlternationViolations(label, response)...)
 		violations = append(violations, requestedPropertyViolations(label, response, requested)...)
 	}
-	return violations
+	return append(violations, hrefFormViolations(root)...)
 }
 
 // hrefViolations checks every DAV:href of one response for URI-reference syntax

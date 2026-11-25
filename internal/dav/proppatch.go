@@ -70,6 +70,9 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	if refusedMemberName(w, target) {
 		return
 	}
+	if !h.requireRequestPreconditions(w, r) {
+		return
+	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
 		if errors.Is(err, errRequestTooLarge) {
@@ -134,6 +137,12 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
+	// RFC 4918 §9.2.1: the response names the resource the Request-URI names,
+	// percent-encoded as the PROPFIND of it would name it.
+	for i := range responses {
+		responses[i].Href = requestResourceHref(r.Context(), cleanPath)
+	}
+	setCollectionContentLocation(w, r)
 	writeMultiStatus(w, newMultistatus(responses, ""))
 }
 

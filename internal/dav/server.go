@@ -1,8 +1,10 @@
 package dav
 
 import (
+	"io"
 	"net/http"
 	"path"
+	"strings"
 	"sync"
 
 	"github.com/jw6ventures/calcard/internal/auth"
@@ -110,8 +112,8 @@ func ensureRequestCaches(r *http.Request) *http.Request {
 	if davRequestStateFromContext(r.Context()) != nil {
 		return r
 	}
-	ctx := withDAVRequestState(r.Context())
-	davRequestStateFromContext(ctx).setPrimaryDAVTarget(parseDAVTarget(r.URL.Path))
+	ctx := withMemberNameCache(withDAVRequestState(r.Context()))
+	davRequestStateFromContext(ctx).setPrimaryDAVTarget(parseRequestDAVTarget(r))
 	return r.WithContext(ctx)
 }
 
@@ -122,12 +124,23 @@ func (h *DavServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	r = ensureRequestCaches(r)
+	if status := unservableTargetStatus(r); status != 0 {
+		writeStatusText(w, status)
+		return
+	}
+	if err := h.resolvePrimaryMemberName(r); err != nil {
+		writeServerFailure(w, err, "failed to resolve resource")
+		return
+	}
 	if _, authenticated := auth.UserFromContext(r.Context()); authenticated {
-		if rejectBirthdayCalendarMutation(w, r) {
+		if rejectBirthdayCalendarMutation(w, r) || h.refuseUnsupportedMethod(w, r) {
 			return
 		}
 	}
 	if h.handleRegisteredMethod(w, r) {
+		return
+	}
+	if rejectUnexpectedBody(w, r) {
 		return
 	}
 	switch r.Method {
@@ -162,8 +175,105 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	case "ACL":
 		h.acl(w, r)
 	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		h.refuseUnservedMethod(w, r, h.allowedMethods(path.Clean(r.URL.Path)))
 	}
+}
+
+// refuseUnsupportedMethod answers a method the target resource does not serve
+// with the 405 and Allow RFC 9110 §15.5.6 requires, or 501 for a method no
+// resource serves (§9.1). The methods a path serves are the ones OPTIONS
+// advertises for it, so the two cannot disagree. A path outside the default
+// modules is left to its handler, and so is a request without a user, which
+// the handlers answer 401.
+func (h *DavServer) refuseUnsupportedMethod(w http.ResponseWriter, r *http.Request) bool {
+	cleanPath := path.Clean(r.URL.Path)
+	kind := classifyAllowResource(cleanPath)
+	if kind == allowKindOther {
+		return false
+	}
+	// GET and HEAD on a collection path are left to the handler, which answers
+	// 405 for a collection that exists and 404 for one that does not; the path
+	// alone cannot tell the two apart.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (kind == allowKindCalendar || kind == allowKindAddressBook) {
+		return false
+	}
+	allowed := h.allowedMethods(cleanPath)
+	for _, method := range allowed {
+		if method == r.Method {
+			return false
+		}
+	}
+	h.refuseUnservedMethod(w, r, allowed)
+	return true
+}
+
+// refuseUnservedMethod answers a method that is not served at the target. A
+// method HTTP or DAV defines is a 405 whose Allow lists what the target
+// supports (RFC 9110 §15.5.6); one the server does not recognise is a 501
+// (RFC 9110 §9.1).
+func (h *DavServer) refuseUnservedMethod(w http.ResponseWriter, r *http.Request, allowed []string) {
+	if !h.isRecognisedMethod(r.Method) {
+		http.Error(w, "method not implemented", http.StatusNotImplemented)
+		return
+	}
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+}
+
+func (h *DavServer) isRecognisedMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodTrace, http.MethodConnect:
+		return true
+	}
+	for _, known := range davAllowMethods {
+		if known == method {
+			return true
+		}
+	}
+	for _, known := range h.RegisteredMethods() {
+		if known == method {
+			return true
+		}
+	}
+	return false
+}
+
+// methodsWithoutBody are the methods whose definition carries no request body.
+var methodsWithoutBody = map[string]struct{}{
+	http.MethodGet:     {},
+	http.MethodHead:    {},
+	http.MethodDelete:  {},
+	http.MethodOptions: {},
+	"COPY":             {},
+	"MOVE":             {},
+	"UNLOCK":           {},
+}
+
+// rejectUnexpectedBody answers 415 to a request that sends a body with a method
+// that defines none, which RFC 4918 §8.4 requires of a server that would
+// otherwise ignore it. A client that meant the body to change the request's
+// meaning must not have it dropped silently.
+func rejectUnexpectedBody(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := methodsWithoutBody[r.Method]; !ok || !requestCarriesBody(r) {
+		return false
+	}
+	http.Error(w, "request body not supported for "+r.Method, http.StatusUnsupportedMediaType)
+	return true
+}
+
+// requestCarriesBody reports whether the request has a non-empty body. A body
+// of unknown length, as a chunked request has, counts only once a byte of it
+// arrives.
+func requestCarriesBody(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return false
+	}
+	if r.ContentLength > 0 {
+		return true
+	}
+	var first [1]byte
+	n, _ := io.ReadFull(r.Body, first[:])
+	return n > 0
 }
 
 // The named method entry points are retained for callers that mount or test a

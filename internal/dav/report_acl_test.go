@@ -122,7 +122,12 @@ func TestPrincipalPropertySearchAndSearchPropertySet(t *testing.T) {
 		3: {ID: 3, PrimaryEmail: "malik@example.com", FullName: "Malik Ali"},
 		4: {ID: 4, PrimaryEmail: "bob@example.com", FullName: "Bob Brown"},
 	}}
-	h := NewDavServer(Options{Store: &store.Store{Users: users}})
+	// Principals 2 and 3 grant user 1 read; the search is limited to the
+	// principals the requester may read, so 4 stays out of reach.
+	h := NewDavServer(Options{Store: &store.Store{Users: users, ACLEntries: &fakeACLRepo{entries: []store.ACLEntry{
+		{ResourcePath: "/dav/principals/2", PrincipalHref: "/dav/principals/1/", IsGrant: true, Privilege: "read"},
+		{ResourcePath: "/dav/principals/3", PrincipalHref: "/dav/principals/1/", IsGrant: true, Privilege: "read"},
+	}}}})
 	propfindReq := httptest.NewRequest("PROPFIND", "/dav/principals/", strings.NewReader(`<d:propfind xmlns:d="DAV:"><d:prop><d:supported-report-set/></d:prop></d:propfind>`))
 	propfindReq.Header.Set("Depth", "0")
 	propfindReq = propfindReq.WithContext(auth.WithUser(propfindReq.Context(), &current))
@@ -158,7 +163,10 @@ func TestPrincipalPropertySearchAndSearchPropertySet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode principal-search-property-set: %v; body: %s", err, setRR.Body.String())
 	}
-	searchProperty := assertSoleChild(t, setRoot, davQN("principal-search-property"))
+	if got := qnList(setRoot.childNames()); got != qnList([]xml.Name{davQN("principal-search-property"), davQN("principal-search-property"), davQN("principal-search-property")}) {
+		t.Fatalf("principal-search-property-set children = %s, want three DAV:principal-search-property", got)
+	}
+	searchProperty := setRoot.Children[0]
 	if got := qnList(searchProperty.childNames()); got != qnList([]xml.Name{davQN("prop"), davQN("description")}) {
 		t.Fatalf("principal-search-property children = %s, want DAV:prop then DAV:description", got)
 	}

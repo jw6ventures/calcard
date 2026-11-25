@@ -186,7 +186,9 @@ func TestPostgres_CalendarCollectionWritesHonourEveryMembersLock(t *testing.T) {
 				if held, err := database.Locks.GetByToken(ctx, token); err != nil || held == nil {
 					t.Errorf("the refused %s left lock %s = %#v, %v", label, token, held, err)
 				}
-				header["If"] = "(<" + token + ">)"
+				// The token matches the member it locks, not the collection the
+				// request names (RFC 4918 §10.4.4), so its list is tagged to it.
+				header["If"] = "<" + lockedHref + "> (<" + token + ">)"
 				if rr := do(request.method, calendarCollectionResourcePath(source.ID)+"/", header, ""); rr.Code >= 300 {
 					t.Errorf("%s with member %q locked and its token = %d: %s", label, name, rr.Code, rr.Body.String())
 				}

@@ -229,7 +229,9 @@ func TestRFC3744ACLPropertiesRequireTheirReadPrivileges(t *testing.T) {
 
 	response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5/")
 	response.assertPropStatus(t, davQN("acl"), http.StatusForbidden)
-	response.assertPropStatus(t, davQN("current-user-privilege-set"), http.StatusForbidden)
+	// DAV:read contains read-current-user-privilege-set, so a reader sees its
+	// own privileges though not the ACL that grants them.
+	response.assertPropStatus(t, davQN("current-user-privilege-set"), http.StatusOK)
 	response.assertPropStatus(t, davQN("supported-privilege-set"), http.StatusOK)
 }
 
@@ -373,7 +375,7 @@ func TestACLMethodReturnsRFC3744PreconditionsWithoutMutatingACL(t *testing.T) {
 	}
 }
 
-func TestACLMethodRoundTripsUnauthenticatedAndPropertyPrincipals(t *testing.T) {
+func TestACLMethodRoundTripsAuthenticatedAndPropertyPrincipals(t *testing.T) {
 	owner := store.User{ID: 1, PrimaryEmail: "owner@example.com"}
 	calendar := store.Calendar{ID: 5, UserID: owner.ID, Name: "Work"}
 	aclRepo := &fakeACLRepo{}
@@ -386,7 +388,7 @@ func TestACLMethodRoundTripsUnauthenticatedAndPropertyPrincipals(t *testing.T) {
 		ACLEntries: aclRepo,
 	}})
 	body := `<d:acl xmlns:d="DAV:">
-		<d:ace><d:principal><d:unauthenticated/></d:principal><d:grant><d:privilege><d:read/></d:privilege></d:grant></d:ace>
+		<d:ace><d:principal><d:authenticated/></d:principal><d:grant><d:privilege><d:read/></d:privilege></d:grant></d:ace>
 		<d:ace><d:principal><d:property><d:owner/></d:property></d:principal><d:grant><d:privilege><d:read-acl/></d:privilege></d:grant></d:ace>
 	</d:acl>`
 	aclReq := httptest.NewRequest("ACL", "/dav/calendars/5/", strings.NewReader(body))
@@ -400,7 +402,7 @@ func TestACLMethodRoundTripsUnauthenticatedAndPropertyPrincipals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 || entries[0].PrincipalHref != "DAV:unauthenticated" || entries[1].PrincipalHref != "DAV:property:owner" {
+	if len(entries) != 2 || entries[0].PrincipalHref != "DAV:authenticated" || entries[1].PrincipalHref != "DAV:property:owner" {
 		t.Fatalf("stored principal forms = %#v", entries)
 	}
 
@@ -420,7 +422,7 @@ func TestACLMethodRoundTripsUnauthenticatedAndPropertyPrincipals(t *testing.T) {
 	}
 	// The protected owner ACE leads, then the two submitted principal forms in
 	// the order they were sent.
-	for i, want := range []xml.Name{davQN("unauthenticated"), davQN("property")} {
+	for i, want := range []xml.Name{davQN("authenticated"), davQN("property")} {
 		if got := qnList(acePrincipals(t, aces[i+1])); got != qnList([]xml.Name{want}) {
 			t.Errorf("ACE %d principal = %s, want %s", i+1, got, qnString(want))
 		}

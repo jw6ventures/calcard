@@ -431,8 +431,8 @@ func (h *DavServer) calendarResponses(ctx context.Context, cleanPath, depth stri
 		return res, nil
 	}
 
-	segments := strings.Split(relPath, "/")
-	if len(segments) > 2 {
+	segments, ok := propfindPathSegments(ctx, cleanPath, relPath)
+	if !ok {
 		return nil, http.ErrNotSupported
 	}
 	calID, err := strconv.ParseInt(segments[0], 10, 64)
@@ -473,12 +473,14 @@ func (h *DavServer) calendarResponses(ctx context.Context, cleanPath, depth stri
 	}
 
 	if len(segments) == 2 {
-		resourceName := strings.TrimSuffix(segments[1], path.Ext(segments[1]))
+		resourceName, err := h.resolveMemberName(ctx, davPathCalendar, cal.ID, segments[1])
+		if err != nil {
+			return nil, err
+		}
 		if resourceName == "" {
 			return nil, http.ErrNotSupported
 		}
-		href := ensureCollectionHref(path.Join("/dav/calendars", fmt.Sprint(cal.ID)))
-		resourceHref := calendarObjectHref(href, resourceName)
+		resourceHref := requestObjectHref(ctx, cleanPath)
 		allowed, err := h.canReadCalendarObject(ctx, user, cal, resourceName)
 		if err != nil {
 			return nil, err
@@ -503,7 +505,7 @@ func (h *DavServer) calendarResponses(ctx context.Context, cleanPath, depth stri
 		return nil, store.ErrNotFound
 	}
 
-	href := ensureCollectionHref(path.Join("/dav/calendars", fmt.Sprint(cal.ID)))
+	href := requestCollectionHref(cleanPath)
 	ctag := strconv.FormatInt(cal.CTag, 10)
 	syncToken := buildSyncToken("cal", cal.ID, cal.UpdatedAt)
 	principalHref := h.principalURL(user)
@@ -515,6 +517,18 @@ func (h *DavServer) calendarResponses(ctx context.Context, cleanPath, depth stri
 		}
 	}
 	return res, nil
+}
+
+// propfindPathSegments splits the path below a collection home into its
+// collection segment and, for a member, the decoded member segment, which
+// keeps a slash the Request-URI wrote %2F. The bool is false for a path deeper
+// than a member.
+func propfindPathSegments(ctx context.Context, cleanPath, relPath string) ([]string, bool) {
+	if target := parsedDAVTarget(ctx, cleanPath); target.Resource {
+		return []string{target.CollectionSegment, target.MemberSegment}, true
+	}
+	segments := strings.Split(relPath, "/")
+	return segments, len(segments) <= 2
 }
 
 func (h *DavServer) canReadCalendarCollection(ctx context.Context, user *store.User, cal *store.CalendarAccess) (bool, error) {
@@ -588,8 +602,8 @@ func (h *DavServer) addressBookResponses(ctx context.Context, cleanPath, depth s
 		return res, nil
 	}
 
-	segments := strings.Split(relPath, "/")
-	if len(segments) > 2 {
+	segments, ok := propfindPathSegments(ctx, cleanPath, relPath)
+	if !ok {
 		return nil, http.ErrNotSupported
 	}
 	bookID, ok, err := h.resolveAddressBookID(ctx, user, strings.TrimSpace(segments[0]))
@@ -608,21 +622,21 @@ func (h *DavServer) addressBookResponses(ctx context.Context, cleanPath, depth s
 		// A member the principal may not read is answered as an absent one
 		// is, by the address book's own read decision.
 		memberReadable = false
-		book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, path.Dir(cleanPath), "read")
+		book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, addressBookCollectionPath(cleanPath), "read")
 	}
 	if err != nil {
 		return nil, err
 	}
-	collectionHref := ensureCollectionHref(cleanPath)
+	collectionHref := requestCollectionHref(cleanPath)
 	if len(segments) == 2 {
-		collectionHref = ensureCollectionHref(strings.TrimSuffix(cleanPath, "/"+segments[1]))
-	}
-	if len(segments) == 2 {
-		resourceName := strings.TrimSuffix(segments[1], path.Ext(segments[1]))
+		resourceName, err := h.resolveMemberName(ctx, davPathAddressBook, book.ID, segments[1])
+		if err != nil {
+			return nil, err
+		}
 		if resourceName == "" {
 			return nil, http.ErrNotSupported
 		}
-		href := addressObjectHref(collectionHref, resourceName)
+		href := requestObjectHref(ctx, cleanPath)
 		if !memberReadable {
 			return []response{{Href: href, Status: httpStatusNotFound}}, nil
 		}

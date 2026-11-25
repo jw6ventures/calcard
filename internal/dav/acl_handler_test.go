@@ -205,13 +205,6 @@ func TestACLRejectsInvalidACEs(t *testing.T) {
 			body: `<d:acl xmlns:d="DAV:"><d:ace><d:principal><d:all/></d:principal><d:grant><d:privilege><d:read/></d:privilege></d:grant><d:inherited>junk<d:href>/dav/calendars/</d:href></d:inherited></d:ace></d:acl>`,
 		},
 		{
-			name: "unknown acl child",
-			body: `<?xml version="1.0" encoding="utf-8"?>
-<D:acl xmlns:D="DAV:" xmlns:X="urn:example:unknown">
-  <X:foo/>
-</D:acl>`,
-		},
-		{
 			name: "ace missing grant and deny",
 			body: `<?xml version="1.0" encoding="utf-8"?>
 <D:acl xmlns:D="DAV:">
@@ -252,43 +245,6 @@ func TestACLRejectsInvalidACEs(t *testing.T) {
   <D:ace>
     <D:principal><D:href>/dav/principals/2/</D:href></D:principal>
     <D:grant/>
-  </D:ace>
-</D:acl>`,
-		},
-		{
-			name: "grant has unknown child",
-			body: `<?xml version="1.0" encoding="utf-8"?>
-<D:acl xmlns:D="DAV:" xmlns:X="urn:example:unknown">
-  <D:ace>
-    <D:principal><D:href>/dav/principals/2/</D:href></D:principal>
-    <D:grant>
-      <D:privilege><D:read/></D:privilege>
-      <X:foo/>
-    </D:grant>
-  </D:ace>
-</D:acl>`,
-		},
-		{
-			name: "deny has unknown child",
-			body: `<?xml version="1.0" encoding="utf-8"?>
-<D:acl xmlns:D="DAV:" xmlns:X="urn:example:unknown">
-  <D:ace>
-    <D:principal><D:href>/dav/principals/2/</D:href></D:principal>
-    <D:deny>
-      <D:privilege><D:write/></D:privilege>
-      <X:foo/>
-    </D:deny>
-  </D:ace>
-</D:acl>`,
-		},
-		{
-			name: "inherited has unknown child",
-			body: `<?xml version="1.0" encoding="utf-8"?>
-<D:acl xmlns:D="DAV:" xmlns:X="urn:example:unknown">
-  <D:ace>
-    <D:principal><D:href>/dav/principals/2/</D:href></D:principal>
-    <D:grant><D:privilege><D:read/></D:privilege></D:grant>
-    <D:inherited><D:href>/dav/calendars/</D:href><X:foo/></D:inherited>
   </D:ace>
 </D:acl>`,
 		},

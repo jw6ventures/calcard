@@ -182,7 +182,16 @@ func decodeExpandPropertyElement(decoder *xml.Decoder, start xml.StartElement, l
 // exposes. Routing the target through those builders is what makes the reported
 // property set the requested one on calendar collections and calendar object
 // resources as well as on the DAV root.
+//
+// RFC 3253 §3.6 applies the report to the target and to every member the
+// Depth header reaches, Depth 0 when it is absent; the referenced resources
+// an expansion substitutes are each reported alone.
 func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request, user *store.User, targetPath string, req *expandPropertyRequest) {
+	depth, ok := reportDepth(r)
+	if !ok {
+		http.Error(w, "invalid Depth header", http.StatusBadRequest)
+		return
+	}
 	maxResponses, _ := h.multistatusLimits()
 	if maxResponses <= 0 {
 		maxResponses = defaultMaxMultistatusResponses
@@ -192,11 +201,15 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 		http.Error(w, http.StatusText(http.StatusInsufficientStorage), http.StatusInsufficientStorage)
 		return
 	}
-	responses, err := h.expandPropertyResponses(r.Context(), r, user, targetPath, expandPropertyList(req), expandPropertyMaxDepth, budget)
+	responses, err := h.expandPropertyResponses(r.Context(), r, user, targetPath, depth, expandPropertyList(req), expandPropertyMaxDepth, budget)
+	if err == nil && len(responses) > 1 {
+		err = budget.reserve(len(responses) - 1)
+	}
 	if err != nil {
 		// The target is resolved by the PROPFIND builders, so a failure to
-		// resolve it means here what it means there.
-		if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+		// resolve it means here what it means there: a principal holding no
+		// read on it is answered as for a target that is not there.
+		if errors.Is(err, errForbidden) {
 			writeNeedPrivileges(w, targetPath, "read")
 			return
 		}
@@ -216,10 +229,11 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 	h.writeReportMultiStatus(w, r, "expand-property", responses, "")
 }
 
-// expandPropertyResponses builds the DAV:response for one resource with each
-// named href-valued property expanded. depth bounds the recursion the request's
-// own nesting drives.
-func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request, user *store.User, targetPath string, properties []expandPropertyElement, depth int, budget *expandPropertyBudget) ([]response, error) {
+// expandPropertyResponses builds the DAV:response for the resource at
+// targetPath, and for the members targetDepth reaches, with each named
+// href-valued property expanded. depth bounds the recursion the request's own
+// nesting drives.
+func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request, user *store.User, targetPath, targetDepth string, properties []expandPropertyElement, depth int, budget *expandPropertyBudget) ([]response, error) {
 	query, err := propfindQueryFromExpandProperties(properties)
 	if err != nil {
 		return nil, err
@@ -252,7 +266,7 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 			return XMLProperty{Name: property.Name, Value: value}, true, nil
 		}
 	}
-	responses, err := h.buildPropfindResponses(ctx, r, targetPath, "0", user, request)
+	responses, err := h.buildPropfindResponses(ctx, r, targetPath, targetDepth, user, request)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +290,7 @@ func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Reque
 			expanded = append(expanded, response{Href: strings.TrimSpace(href), Status: httpStatusNotFound})
 			continue
 		}
-		referenced, err := h.expandPropertyResponses(ctx, r, user, cleanDAVPath(resolved.Path), nested, depth, budget)
+		referenced, err := h.expandPropertyResponses(ctx, r, user, cleanDAVPath(resolved.Path), "0", nested, depth, budget)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) ||
 				isPrivilegeNotGranted(err) || errors.Is(err, http.ErrNotSupported) {

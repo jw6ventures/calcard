@@ -46,6 +46,9 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 	if !h.requireLocks(w, r, "resource is locked", cleanPath, path.Dir(cleanPath)) {
 		return
 	}
+	if !h.requireRequestPreconditions(w, r) {
+		return
+	}
 	pendingLockPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve collection path")
@@ -153,6 +156,9 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.requireLocks(w, r, "resource is locked", cleanPath, path.Dir(cleanPath)) {
+		return
+	}
+	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
 

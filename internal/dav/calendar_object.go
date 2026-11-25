@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"net/http"
@@ -304,26 +305,39 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 		return fault
 	}
 	// VERSION is how vCalendar 1.0, a different format, is told from
-	// iCalendar, so a version other than 2.0 is refused. An object that leaves
-	// VERSION out is read as iCalendar: scripts write such objects, and no
-	// other format starts with BEGIN:VCALENDAR without saying which it is.
-	if version, present := firstICalProperty(root, "VERSION"); present && strings.TrimSpace(version.value) != "2.0" {
+	// iCalendar, so an object needing a version other than 2.0 is refused.
+	// §3.7.4 lets VERSION name the minimum and maximum versions an object
+	// needs as "minver;maxver", and only a maximum of 2.0 is iCalendar. An
+	// object that leaves VERSION out is read as iCalendar: scripts write such
+	// objects, and no other format starts with BEGIN:VCALENDAR without saying
+	// which it is.
+	if version, present := firstICalProperty(root, "VERSION"); present && !iCalendarVersion(version.value) {
 		return invalidCalendarData()
 	}
 	if calscale := strings.TrimSpace(root.value("CALSCALE")); calscale != "" && !strings.EqualFold(calscale, "GREGORIAN") {
 		return invalidCalendarData()
 	}
 
-	var scheduled []*icalNode
-	componentTypes := make(map[string]struct{})
+	// An X- component beside calendar components is an extension the
+	// object carries (RFC 5545 §3.4), not a second §4.1 component type, so
+	// only an object of nothing else is judged by it.
+	var scheduled, extensions []*icalNode
 	for _, child := range root.children {
 		if _, ok := allowedCalendarComponents[child.name]; !ok && !nonStandardICalendarName(child.name) {
 			return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"supported-calendar-component"}}
 		}
-		if _, ok := scheduledComponentTypes[child.name]; ok || nonStandardICalendarName(child.name) {
+		if _, ok := scheduledComponentTypes[child.name]; ok {
 			scheduled = append(scheduled, child)
-			componentTypes[child.name] = struct{}{}
+		} else if nonStandardICalendarName(child.name) {
+			extensions = append(extensions, child)
 		}
+	}
+	if len(scheduled) == 0 {
+		scheduled = extensions
+	}
+	componentTypes := make(map[string]struct{})
+	for _, component := range scheduled {
+		componentTypes[component.name] = struct{}{}
 	}
 	if len(scheduled) == 0 {
 		// A body carrying only VTIMEZONE components is well-formed iCalendar but
@@ -356,10 +370,36 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 	return validateRecurrenceIdentities(root, scheduled)
 }
 
+// iCalendarVersion reports whether value, a VERSION, admits iCalendar 2.0:
+// "2.0", or RFC 5545 §3.7.4's "minver;maxver" with a maximum of 2.0 and a
+// minimum no later than it.
+func iCalendarVersion(value string) bool {
+	minimum, maximum, ranged := strings.Cut(value, ";")
+	if !ranged {
+		return strings.TrimSpace(value) == "2.0"
+	}
+	least, err := strconv.ParseFloat(strings.TrimSpace(minimum), 64)
+	return strings.TrimSpace(maximum) == "2.0" && err == nil && least >= 0 && least <= 2.0
+}
+
 // nonStandardICalendarName reports whether name is one RFC 5545 §3.8.8.2 leaves
 // to implementations, which the server stores and returns rather than judges.
 func nonStandardICalendarName(name string) bool {
 	return strings.HasPrefix(name, "X-") && validICalendarToken(name)
+}
+
+// rfc5545Components are the components RFC 5545 defines, each of which its
+// content model places.
+var rfc5545Components = nameSet("VCALENDAR", "VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY",
+	"VTIMEZONE", "STANDARD", "DAYLIGHT", "VALARM")
+
+// extensionComponentName reports whether name is a component RFC 5545 leaves
+// to extensions: an x-comp, or an iana-comp such as RFC 9073's PARTICIPANT,
+// VLOCATION and VRESOURCE or RFC 10051's VSTATUS. §3.4 has applications ignore
+// one they do not recognise, and RFC 4791 §5.3.3 has the server store it as
+// sent, so beneath a component it is neither judged nor refused.
+func extensionComponentName(name string) bool {
+	return validICalendarToken(name) && !rfc5545Components.contains(name)
 }
 
 // validateRecurrenceSet applies the §4.1 rules binding the components of one
@@ -412,14 +452,18 @@ func validateRecurrenceSet(scheduled []*icalNode) *calendarObjectFault {
 	return nil
 }
 
+// recurrenceIdentitySignature is what RFC 5545 §3.8.4.4 holds a RECURRENCE-ID
+// to share with its series' DTSTART: the value type, and whether it is a date
+// with local time. The zone a fixed time is written in is not part of it, so
+// an override may name its instance in UTC or in another zone.
 type recurrenceIdentitySignature struct {
-	form icalDateForm
-	tzid string
+	dateOnly bool
+	floating bool
 }
 
 // validateRecurrenceIdentities applies the RECURRENCE-ID constraints that need
-// parsed DATE values and submitted VTIMEZONE definitions. An override must use
-// the same date form and TZID as the recurrence set's DTSTART, and two different
+// parsed DATE values and submitted VTIMEZONE definitions. An override must
+// have the signature of the recurrence set's DTSTART, and two different
 // spellings must not resolve to the same original recurrence instance.
 func validateRecurrenceIdentities(root *icalNode, scheduled []*icalNode) *calendarObjectFault {
 	if len(scheduled) != 0 && nonStandardICalendarName(scheduled[0].name) {
@@ -482,10 +526,14 @@ func recurrenceSignature(property icalProperty) (recurrenceIdentitySignature, bo
 	if !ok || !validICalDateValue(property, property.value) {
 		return recurrenceIdentitySignature{}, false
 	}
-	return recurrenceIdentitySignature{
-		form: form,
-		tzid: strings.TrimSpace(property.parameters["TZID"]),
-	}, true
+	return recurrenceIdentitySignature{dateOnly: form == icalDateOnly, floating: floatingLocalTime(property, form)}, true
+}
+
+// floatingLocalTime reports whether property, whose value has form, is a date
+// with local time (RFC 5545 §3.3.5 FORM #1): a DATE-TIME with neither a "Z"
+// nor a TZID.
+func floatingLocalTime(property icalProperty, form icalDateForm) bool {
+	return form == icalFloatingDateTime && strings.TrimSpace(property.parameters["TZID"]) == ""
 }
 
 // validateTimezoneReferences applies the §4.1 rule that a VTIMEZONE component is
@@ -505,7 +553,7 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 		if child.name != "VTIMEZONE" {
 			continue
 		}
-		tzid := strings.TrimSpace(child.value("TZID"))
+		tzid := timezoneID(child)
 		if tzid == "" {
 			return invalidCalendarData()
 		}
@@ -513,6 +561,11 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 			return invalidCalendarObjectResource()
 		}
 		defined[tzid] = struct{}{}
+	}
+	for _, child := range root.children {
+		if child.name == "VTIMEZONE" {
+			defined[timezoneWrittenID(child)] = struct{}{}
+		}
 	}
 
 	// Each name is looked up once, and the first the host lacks decides.
@@ -523,7 +576,7 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 		}
 		for _, property := range node.properties {
 			tzid, ok := property.parameters["TZID"]
-			if !ok {
+			if !ok || dateValuedProperty(property) {
 				continue
 			}
 			tzid = strings.TrimSpace(tzid)
@@ -559,6 +612,21 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 type bodyEdit struct {
 	start, end int
 	text       string
+	// unfolded, when set, is text as one unfolded line, which a body too
+	// close to its size limit for the folds of text takes instead.
+	unfolded string
+}
+
+// unfoldedEdits returns edits with each rewritten line written unfolded.
+func unfoldedEdits(edits []bodyEdit) []bodyEdit {
+	out := make([]bodyEdit, len(edits))
+	for i, edit := range edits {
+		if edit.unfolded != "" {
+			edit.text = edit.unfolded
+		}
+		out[i] = edit
+	}
+	return out
 }
 
 func editsDelta(edits []bodyEdit) int64 {
@@ -592,15 +660,18 @@ func applyBodyEdits(raw string, edits []bodyEdit) string {
 
 // completeCalendarObject is the body a submitted object that the validator
 // accepted is stored as: raw, whose unfolded content lines are lines and whose
-// components are root, with the edits oneDayDateEndEdits, tzidRewriteEdits,
-// requiredPropertyEdits and hostTimezoneEdits describe. tzidRewriteEdits'
-// trims are made unconditionally, like oneDayDateEndEdits: trimming a TZID
-// only shrinks a line. Its UTC rewrites, like requiredPropertyEdits' and
+// components are root, with the edits blankLineEdits, oneDayDateEndEdits,
+// tzidRewriteEdits, requiredPropertyEdits and hostTimezoneEdits describe.
+// tzidRewriteEdits' trims are made unconditionally, like blankLineEdits and
+// oneDayDateEndEdits: trimming or dropping a TZID only shrinks the unfolded
+// line, which is written folded only while the folds keep the object within
+// limit octets. Its UTC rewrites, like requiredPropertyEdits' and
 // hostTimezoneEdits', are made only while the object stays within limit
-// octets, so a client can always write back what it read: rewriting a value
-// naming UTC removes a whole ";TZID=..." parameter while adding one "Z" per
-// value it qualifies, which grows a line with more values in its list than
-// the parameter held letters. Everything else in raw is kept octet for octet.
+// octets, folded or else unfolded, so a client can always write back what it
+// read: rewriting a value naming UTC removes a whole ";TZID=..." parameter
+// while adding one "Z" per value it qualifies, which grows a line with more
+// values in its list than the parameter held letters. Everything else in raw
+// is kept octet for octet.
 // generate has ical.VTimezone's contract, and countedEnd is as
 // hostTimezoneSpans reads it.
 func completeCalendarObject(raw string, lines []string, root *icalNode, countedEnd, now time.Time, generate func(tzid string, first, last time.Time) (string, bool), limit int64) string {
@@ -608,10 +679,17 @@ func completeCalendarObject(raw string, lines []string, root *icalNode, countedE
 	if !ok {
 		return raw
 	}
-	edits := oneDayDateEndEdits(raw, lines, offsets)
+	edits := append(blankLineEdits(lines, offsets), oneDayDateEndEdits(raw, lines, offsets)...)
 	trims, utcRewrites := tzidRewriteEdits(raw, lines, offsets, root)
-	edits = append(edits, trims...)
 	size := int64(len(raw)) + editsDelta(edits)
+	if size+editsDelta(trims) > limit {
+		trims = unfoldedEdits(trims)
+	}
+	edits = append(edits, trims...)
+	size += editsDelta(trims)
+	if size+editsDelta(utcRewrites) > limit {
+		utcRewrites = unfoldedEdits(utcRewrites)
+	}
 	if size+editsDelta(utcRewrites) <= limit {
 		edits = append(edits, utcRewrites...)
 		size += editsDelta(utcRewrites)
@@ -624,6 +702,25 @@ func completeCalendarObject(raw string, lines []string, root *icalNode, countedE
 		edits = append(edits, zones...)
 	}
 	return applyBodyEdits(raw, edits)
+}
+
+// blankLineEdits removes each empty line inside the object, lines and offsets
+// being as completeCalendarObject reads them. RFC 5545 §3.1's grammar has no
+// empty content line, so one is not handed on to other clients, while the
+// object around it, which every reader here reads past it, is kept. Line
+// breaks after the object's last line are not inside it and are kept.
+func blankLineEdits(lines []string, offsets []int) []bodyEdit {
+	last := len(lines) - 1
+	for last >= 0 && strings.TrimSpace(lines[last]) == "" {
+		last--
+	}
+	var edits []bodyEdit
+	for i, line := range lines[:last+1] {
+		if strings.TrimSpace(line) == "" && offsets[i+1] > offsets[i] {
+			edits = append(edits, bodyEdit{start: offsets[i], end: offsets[i+1]})
+		}
+	}
+	return edits
 }
 
 // calDAVServerProdID is the PRODID of the iCalendar objects the server writes.
@@ -804,8 +901,12 @@ var tzidRewrittenProperties = nameSet("DTSTART", "DTEND", "DUE", "RECURRENCE-ID"
 //     duration -- with the TZID parameter removed, unless root defines a
 //     zone of that very name, as the readers look a TZID up, away from zero
 //     (heldUTCTZIDs);
+//   - a TZID on a property whose values are all DATEs, which RFC 5545
+//     §3.2.19 does not let a TZID qualify, is dropped;
 //   - every other value, including one naming UTC that a hold keeps, is
 //     trimmed of surrounding white space, its quoting kept.
+//
+// Each rewritten line is folded again (rewrittenLine).
 //
 // It is one linear pass over lines, the logical lines logicalLineOffsets
 // already split raw into, reading only the property lines named above and
@@ -883,22 +984,99 @@ func tzidRewriteLineEdit(raw, line string, lineStart, lineEnd int, held map[stri
 	// value, of white space just inside them, which every reader that places
 	// a value by this TZID trims again on its own (icalInstants among them).
 	// This rewrite does too, trimming to what those readers already use.
+	// §3.2.19: a TZID qualifies no DATE, so on a DATE value it places nothing
+	// and is dropped, which only shortens the line.
+	if dateValuedProperty(property) {
+		return rewrittenLineEdit(lineStart, lineEnd, withoutTZIDParameters(property.keyPart, parameters)+":"+property.value, newline), false, true
+	}
 	trimmed := strings.TrimSpace(tzid)
 	_, isHeld := held[trimmed]
 	if ical.UTCName(trimmed) && !isHeld {
 		isPeriods := property.name == "RDATE" && strings.EqualFold(property.parameters["VALUE"], "PERIOD")
 		newKeyPart := withoutTZIDParameters(property.keyPart, parameters)
 		newValue := utcRewrittenValue(property.value, isPeriods)
-		return bodyEdit{start: lineStart, end: lineEnd, text: newKeyPart + ":" + newValue + newline}, true, true
+		return rewrittenLineEdit(lineStart, lineEnd, newKeyPart+":"+newValue, newline), true, true
 	}
 	// Every other value is trimmed, its quoting kept -- a name other than
 	// UTC, and one naming UTC that a private definition of that very name holds back:
 	// the value stays what it was, but DAVx5 still keeps its white space, so
 	// an untrimmed one still names no zone it has.
 	if newKeyPart := withTZIDValuesReplaced(property.keyPart, parameters, trimmed); newKeyPart != property.keyPart {
-		return bodyEdit{start: lineStart, end: lineEnd, text: newKeyPart + ":" + property.value + newline}, false, true
+		return rewrittenLineEdit(lineStart, lineEnd, newKeyPart+":"+property.value, newline), false, true
 	}
 	return bodyEdit{}, false, false
+}
+
+// withoutDateTZIDs returns lines, an object's unfolded content lines, with the
+// TZID dropped from each property the write path drops it from as
+// tzidRewriteLineEdit does -- one of tzidRewrittenProperties outside every
+// VTIMEZONE whose values are all DATEs -- sharing lines when there is none.
+// Every reader of a stored object places a DATE carrying a TZID in that zone,
+// so the object's dates are read from these lines to agree with the body that
+// is stored.
+func withoutDateTZIDs(lines []string) []string {
+	out := lines
+	depth, timezoneDepth := 0, 0
+	for i, line := range lines {
+		switch {
+		case ical.HasPrefixFold(line, "BEGIN:"):
+			depth++
+			if timezoneDepth == 0 && strings.EqualFold(strings.TrimSpace(line[len("BEGIN:"):]), "VTIMEZONE") {
+				timezoneDepth = depth
+			}
+			continue
+		case ical.HasPrefixFold(line, "END:"):
+			if depth == timezoneDepth {
+				timezoneDepth = 0
+			}
+			depth--
+			continue
+		case timezoneDepth != 0:
+			continue
+		}
+		if keyPart, _, ok := ical.SplitContentLine(line); !ok ||
+			!tzidRewrittenProperties.contains(strings.ToUpper(strings.TrimSpace(ical.PropertyName(keyPart)))) {
+			continue
+		}
+		property, ok := readICalProperty(line, readSubmitted)
+		if _, zoned := property.parameters["TZID"]; !ok || !zoned || !tzidRewrittenProperties.contains(property.name) || !dateValuedProperty(property) {
+			continue
+		}
+		if len(out) > 0 && &out[0] == &lines[0] {
+			out = slices.Clone(lines)
+		}
+		out[i] = withoutTZIDParameters(property.keyPart, tzidParameters(property.keyPart)) + ":" + property.value
+	}
+	return out
+}
+
+// rewrittenLineEdit replaces raw[start:end], a logical line that ended in
+// newline, with line, folded as rewrittenLine folds it, or unfolded where the
+// size limit leaves no room for the folds.
+func rewrittenLineEdit(start, end int, line, newline string) bodyEdit {
+	return bodyEdit{start: start, end: end, text: rewrittenLine(line, newline), unfolded: line + newline}
+}
+
+// rewrittenLine is the content line line, written in place of one that ended
+// in newline: folded at character boundaries as RFC 5545 §3.1 asks of a
+// generated line, with newline between its folds, and ending in newline. A
+// line that ended the object without one ends the same way, folded with CRLF.
+func rewrittenLine(line, newline string) string {
+	if newline == "" {
+		return strings.TrimSuffix(foldedLine(line, "\r\n"), "\r\n")
+	}
+	return foldedLine(line, newline)
+}
+
+// dateValuedProperty reports whether every value property carries is a DATE,
+// which RFC 5545 §3.2.19 forbids a TZID to qualify.
+func dateValuedProperty(property icalProperty) bool {
+	for value := range strings.SplitSeq(property.value, ",") {
+		if form, ok := parseICalDateForm(strings.TrimSpace(value)); !ok || form != icalDateOnly {
+			return false
+		}
+	}
+	return true
 }
 
 // tzidParameter is one TZID parameter found on a date-valued property's key
@@ -1162,7 +1340,8 @@ func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClo
 			if defined == nil {
 				defined = make(map[string]struct{})
 			}
-			defined[strings.TrimSpace(child.value("TZID"))] = struct{}{}
+			defined[timezoneID(child)] = struct{}{}
+			defined[timezoneWrittenID(child)] = struct{}{}
 		}
 	}
 	var spans map[string]*wallClockSpan
@@ -1198,7 +1377,7 @@ func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClo
 		}
 		walkICalNodes(child, func(node *icalNode) {
 			for _, property := range node.properties {
-				if tzid, ok := property.parameters["TZID"]; ok {
+				if tzid, ok := property.parameters["TZID"]; ok && !dateValuedProperty(property) {
 					if span := spanOf(tzid); span != nil {
 						includeWallClocks(span, property.value)
 					}
@@ -1257,7 +1436,7 @@ func heldUTCTZIDs(root *icalNode) map[string]struct{} {
 		if child.name != "VTIMEZONE" {
 			continue
 		}
-		name := strings.TrimSpace(child.value("TZID"))
+		name := timezoneID(child)
 		if _, earlier := seen[name]; earlier || !ical.UTCName(name) {
 			continue
 		}
@@ -1353,7 +1532,7 @@ func walkICalNodes(node *icalNode, visit func(*icalNode)) {
 // model for its type: the sub-components it may contain, the standard properties
 // it admits, those it requires, and those that may not repeat.
 func validateComponentContentModel(node *icalNode) *calendarObjectFault {
-	if nonStandardICalendarName(node.name) {
+	if extensionComponentName(node.name) {
 		return nil
 	}
 	rules, known := icalObjectComponentRules[node.name]
@@ -1372,7 +1551,7 @@ func validateComponentContentModel(node *icalNode) *calendarObjectFault {
 	}
 	for _, property := range node.properties {
 		if (node.name == "VTIMEZONE" || node.name == "STANDARD" || node.name == "DAYLIGHT") &&
-			!validCalendarTimezoneProperty(node.name, property) {
+			!validSubmittedTimezoneProperty(node.name, property) {
 			return invalidCalendarData()
 		}
 		if _, ok := rules.allowed[property.name]; ok {
@@ -1386,7 +1565,7 @@ func validateComponentContentModel(node *icalNode) *calendarObjectFault {
 		return fault
 	}
 	for _, child := range node.children {
-		if _, ok := rules.children[child.name]; !ok && !nonStandardICalendarName(child.name) {
+		if !rules.children.contains(child.name) && !extensionComponentName(child.name) {
 			return invalidCalendarData()
 		}
 		if fault := validateComponentContentModel(child); fault != nil {
@@ -1414,7 +1593,11 @@ func validateComponentPairs(node *icalNode) *calendarObjectFault {
 		case "RRULE":
 			valid := ical.ValidRecurrenceRule(property.value)
 			if node.name == "STANDARD" || node.name == "DAYLIGHT" {
-				valid = validTimezoneRecurrenceRule(property.value)
+				valid = validTimezoneRecurrenceRule(property.value, true)
+			}
+			if _, rscale := ical.RRuleParam(property.value, "RSCALE"); !valid && rscale {
+				// RFC 7529 §10: a server without RSCALE support SHOULD say so.
+				return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"supported-rscale"}}
 			}
 			if !valid {
 				return invalidCalendarData()
@@ -1432,12 +1615,10 @@ func validateComponentPairs(node *icalNode) *calendarObjectFault {
 			return invalidCalendarData()
 		}
 	case "VTODO":
-		// §3.6.2: DUE and DURATION are alternatives, and DURATION only means
-		// something relative to a DTSTART.
+		// §3.6.2: DUE and DURATION are alternatives. RFC 10051 §11.1 drops
+		// the rule that DURATION needs a DTSTART, so a task may carry only
+		// a DURATION.
 		if node.count("DUE") > 0 && node.count("DURATION") > 0 {
-			return invalidCalendarData()
-		}
-		if node.count("DURATION") > 0 && node.count("DTSTART") == 0 {
 			return invalidCalendarData()
 		}
 	case "VALARM":
@@ -1654,8 +1835,22 @@ func dateLimitFault(values []time.Time, minDate, maxDate time.Time) *calendarObj
 // validateSubmittedCalendarProperties holds a submitted VCALENDAR's UID (RFC
 // 7986 §5.3) to naming something, as a component's is, and its LAST-MODIFIED
 // (§5.4) to the UTC DATE-TIME within the date limits a component's is held
-// to. COPY/MOVE of stored objects is not held to either.
+// to; every inline binary value in the object to validInlineBinary, every
+// duration to ical.ValidDuration, and every event's or task's end to
+// submittedEndMatchesStart. COPY/MOVE of stored objects is not held to any of
+// these: an object stored before they applied must stay copyable and movable,
+// and every reader goes on reading it as it did.
 func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
+	corrupt := false
+	walkICalNodes(root, func(node *icalNode) {
+		corrupt = corrupt || !submittedEndMatchesStart(node)
+		for _, property := range node.properties {
+			corrupt = corrupt || !validInlineBinary(property) || !strictDurations(node, property)
+		}
+	})
+	if corrupt {
+		return invalidCalendarData()
+	}
 	for _, property := range root.properties {
 		if property.name == "UID" && strings.TrimSpace(property.value) == "" {
 			return invalidCalendarData()
@@ -1673,6 +1868,59 @@ func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
 		}
 	}
 	return nil
+}
+
+// submittedEndMatchesStart reports whether node's DTEND, for a VEVENT, or DUE,
+// for a VTODO, is a date with local time exactly when its DTSTART is, as RFC
+// 5545 §3.8.2.2 and §3.8.2.3 require: a floating end read against a fixed
+// start gives the component a different length for every reader's zone.
+// validateComponentDateRelationships has already held the two to one value
+// type and a valid spelling.
+func submittedEndMatchesStart(node *icalNode) bool {
+	endName := map[string]string{"VEVENT": "DTEND", "VTODO": "DUE"}[node.name]
+	start, hasStart := firstICalProperty(node, "DTSTART")
+	end, hasEnd := firstICalProperty(node, endName)
+	if endName == "" || !hasStart || !hasEnd {
+		return true
+	}
+	startForm, startOK := parseICalDateForm(start.value)
+	endForm, endOK := parseICalDateForm(end.value)
+	return !startOK || !endOK || floatingLocalTime(start, startForm) == floatingLocalTime(end, endForm)
+}
+
+// strictDurations reports whether every duration property of node carries is
+// one ical.ValidDuration accepts: a DURATION, a VALARM's relative TRIGGER, and
+// the duration that ends a PERIOD of an RDATE or FREEBUSY.
+func strictDurations(node *icalNode, property icalProperty) bool {
+	switch {
+	case property.name == "DURATION":
+		return ical.ValidDuration(property.value)
+	case property.name == "TRIGGER" && node.name == "VALARM":
+		return strings.EqualFold(property.parameters["VALUE"], "DATE-TIME") || ical.ValidDuration(property.value)
+	case property.name == "FREEBUSY" || (property.name == "RDATE" && strings.EqualFold(property.parameters["VALUE"], "PERIOD")):
+		for period := range strings.SplitSeq(property.value, ",") {
+			_, end, _ := strings.Cut(strings.TrimSpace(period), "/")
+			if _, isDate := parseICalDateForm(end); !isDate && !ical.ValidDuration(end) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// validInlineBinary reports whether property, when it carries inline binary,
+// is the base64 RFC 5545 requires: §3.2.7 makes VALUE=BINARY say
+// ENCODING=BASE64, and §3.3.1 makes such a value decode. Padding may be left
+// out, which changes nothing the value decodes to.
+func validInlineBinary(property icalProperty) bool {
+	binary := strings.EqualFold(strings.TrimSpace(property.parameters["VALUE"]), "BINARY")
+	encoding, encoded := property.parameters["ENCODING"]
+	base64Encoded := encoded && strings.EqualFold(strings.TrimSpace(encoding), "BASE64")
+	if !base64Encoded {
+		return !binary
+	}
+	_, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(property.value), "="))
+	return err == nil
 }
 
 // icalPropertyDateValues returns the instants a property carries, or false when
@@ -1728,7 +1976,12 @@ func icalRecurrenceUntil(root, node *icalNode, property icalProperty) ([]time.Ti
 		return nil, true
 	}
 
+	// A task may recur without a DTSTART, anchored on its DUE (RFC 5545
+	// requires no DTSTART of a VTODO), whose value type UNTIL then follows.
 	dtstart, ok := firstICalProperty(node, "DTSTART")
+	if !ok && node.name == "VTODO" {
+		dtstart, ok = firstICalProperty(node, "DUE")
+	}
 	if !ok {
 		return nil, false
 	}
@@ -1820,7 +2073,11 @@ func validICalDateValue(property icalProperty, value string) bool {
 	// §3.3.5 makes DATE-TIME the default, so a DATE should say VALUE=DATE. An
 	// eight-digit value cannot be read as anything but a DATE, though, and every
 	// reader here takes it as one, so a value that leaves VALUE out is admitted.
-	if _, zoned := property.parameters["TZID"]; zoned && form != icalFloatingDateTime {
+	// §3.2.19's MUST NOT on a TZID qualifying a DATE binds the producer: on a
+	// DATE the parameter places nothing, every reader ignores it, and the
+	// write path drops it (tzidRewriteLineEdit), so Exchange's events that
+	// carry one are kept. A UTC value names its own zone.
+	if _, zoned := property.parameters["TZID"]; zoned && form == icalUTCDateTime {
 		return false
 	}
 	return true
@@ -1832,7 +2089,7 @@ func validICalDateValue(property icalProperty, value string) bool {
 // object's definition nor the host can place is refused. Other values use the
 // shared DATE/DATE-TIME parser.
 func icalInstants(root *icalNode, property icalProperty, value string) ([]time.Time, bool) {
-	if tzid := strings.TrimSpace(property.parameters["TZID"]); tzid != "" {
+	if tzid := strings.TrimSpace(property.parameters["TZID"]); tzid != "" && len(strings.TrimSpace(value)) != len(ical.DateLayout) {
 		wall, err := ical.ParseDateTime(value)
 		if err != nil {
 			return nil, false
@@ -1930,19 +2187,23 @@ func readSubmittedZones(root *icalNode, pool *ical.RequestWork) *submittedZones 
 		work:        ical.NewObservanceWork(pool),
 		observances: make(map[string]*ical.IndexedTimezoneObservances),
 	}
-	for _, child := range root.children {
-		if child.name != "VTIMEZONE" {
-			continue
+	// An unescaped TZID names its VTIMEZONE before a spelling as written
+	// does, as ical.TimezoneComponent.Names orders them.
+	for _, name := range []func(*icalNode) string{timezoneID, timezoneWrittenID} {
+		for _, child := range root.children {
+			if child.name != "VTIMEZONE" {
+				continue
+			}
+			tzid := name(child)
+			if _, earlier := zones.timezones[tzid]; earlier {
+				continue
+			}
+			if hostGeneratedTimezone(child) {
+				zones.timezones[tzid] = nil
+				continue
+			}
+			zones.timezones[tzid] = child
 		}
-		tzid := strings.TrimSpace(child.value("TZID"))
-		if _, earlier := zones.timezones[tzid]; earlier {
-			continue
-		}
-		if hostGeneratedTimezone(child) {
-			zones.timezones[tzid] = nil
-			continue
-		}
-		zones.timezones[tzid] = child
 	}
 	return zones
 }
@@ -2004,7 +2265,7 @@ func readSubmittedTimezone(timezone *icalNode) (ical.TimezoneObservances, bool) 
 // the shape ical.V11GeneratedDefinition recognises, as ical.TimezoneComponents
 // decides for the same component.
 func hostGeneratedTimezone(timezone *icalNode) bool {
-	if _, known := ical.HostLocation(strings.TrimSpace(timezone.value("TZID"))); !known {
+	if _, known := ical.HostLocation(timezoneID(timezone)); !known {
 		return false
 	}
 	for _, property := range timezone.properties {

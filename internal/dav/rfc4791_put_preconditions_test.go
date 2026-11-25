@@ -617,7 +617,9 @@ func TestRFC4791_PutWithDifferentUIDsRejected(t *testing.T) {
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-object-resource"))
 }
 
-// Section 5.3.2.1: Calendar object resources MUST NOT be created directly in calendar-home
+// Section 5.3.2.1: Calendar object resources MUST NOT be created directly in
+// calendar-home. A URL there names a calendar collection, so the PUT is the
+// RFC 4918 §9.7.2 PUT to a collection, refused with 405.
 func TestRFC4791_PutCalendarObjectAtCalendarHomeRejected(t *testing.T) {
 	calRepo := &fakeCalendarRepo{
 		accessible: []store.CalendarAccess{
@@ -635,8 +637,8 @@ func TestRFC4791_PutCalendarObjectAtCalendarHomeRejected(t *testing.T) {
 
 	h.Put(rr, req)
 
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("PUT of a calendar object directly into the calendar home = %d, want 403 Forbidden", rr.Code)
+	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") == "" {
+		t.Errorf("PUT of a calendar object directly into the calendar home = %d with Allow %q, want 405 with Allow", rr.Code, rr.Header().Get("Allow"))
 	}
 }
 

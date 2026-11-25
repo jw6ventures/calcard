@@ -352,6 +352,9 @@ func boundedRecurrenceUntil(dtstart time.Time, dtend *time.Time, durationPropert
 	if !ok {
 		return nil, false
 	}
+	if allDay {
+		rule.ignoreTimeOfDayParts()
+	}
 	if rule.Until != nil {
 		// The DTSTART is the first instance even when UNTIL falls before it
 		// (RFC 5545 §3.8.5.3).
@@ -605,7 +608,10 @@ type objectTimezone struct {
 // TimezoneComponents reads it.
 type TimezoneComponent struct {
 	// TZID is the value of its first TZID property, less surrounding white
-	// space, or "" when it has none.
+	// space, or "" when it has none. The property is TEXT (RFC 5545
+	// §3.8.3.1), which Outlook escapes, and the TZID parameters naming the
+	// zone are not (§3.2.19), so the value is unescaped (UnescapeText) to
+	// compare equal to them.
 	TZID string
 	// HostDefinition reports that the server wrote it from the host's time
 	// zone database: it carries HostDefinitionProperty marked TRUE
@@ -617,8 +623,22 @@ type TimezoneComponent struct {
 	// is its BEGIN line, and lines[End-1] the line that closes it.
 	Start, End int
 
-	named       bool
+	named bool
+	// written is the TZID property as written, less surrounding white space:
+	// TZID before it is unescaped.
+	written     string
 	observances [][]PropertyValue
+}
+
+// Names are the TZIDs timezone defines: TZID, and, when it differs, the
+// property as written, which a TZID parameter repeating the property's escape
+// names. Producers write that form, and objects were stored with it before the
+// property was unescaped.
+func (timezone TimezoneComponent) Names() []string {
+	if timezone.written == timezone.TZID {
+		return []string{timezone.TZID}
+	}
+	return []string{timezone.TZID, timezone.written}
 }
 
 // TimezoneComponents lists, in order, every VTIMEZONE directly beneath the
@@ -665,7 +685,8 @@ func TimezoneComponents(lines []string) []TimezoneComponent {
 			}
 			switch name := strings.TrimSpace(PropertyName(keyPart)); {
 			case strings.EqualFold(name, "TZID") && !timezone.named:
-				timezone.TZID, timezone.named = strings.TrimSpace(value), true
+				timezone.written = strings.TrimSpace(value)
+				timezone.TZID, timezone.named = UnescapeText(timezone.written), true
 			case strings.EqualFold(name, HostDefinitionProperty) && HostDefinitionMarked(value):
 				timezone.HostDefinition = true
 			}
@@ -687,20 +708,25 @@ func TimezoneComponents(lines []string) []TimezoneComponent {
 }
 
 // objectTimezones indexes the VTIMEZONEs beneath the object's VCALENDAR by
-// their first TZID. A TZID is resolved through the first VTIMEZONE it names, as
-// the DAV layer resolves it. Reading every definition in one pass keeps an
-// object naming many zones from being read once per zone.
+// their first TZID, unescaped, and then by its spelling as written where that
+// differs (TimezoneComponent.Names). A TZID is resolved through the first
+// VTIMEZONE it names, an unescaped name before one as written, as the DAV
+// layer resolves it. Reading every definition in one pass keeps an object
+// naming many zones from being read once per zone.
 func objectTimezones(lines []string) map[string]objectTimezone {
 	timezones := TimezoneComponents(lines)
 	indexed := make(map[string]objectTimezone, len(timezones))
-	for _, timezone := range timezones {
-		if !timezone.named {
-			continue
+	for alias := range 2 {
+		for _, timezone := range timezones {
+			names := timezone.Names()
+			if !timezone.named || alias >= len(names) {
+				continue
+			}
+			if _, earlier := indexed[names[alias]]; earlier {
+				continue
+			}
+			indexed[names[alias]] = objectTimezone{observances: timezone.observances, hostGenerated: timezone.HostDefinition}
 		}
-		if _, earlier := indexed[timezone.TZID]; earlier {
-			continue
-		}
-		indexed[timezone.TZID] = objectTimezone{observances: timezone.observances, hostGenerated: timezone.HostDefinition}
 	}
 	return indexed
 }

@@ -9,7 +9,9 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -25,53 +27,123 @@ type davTarget struct {
 	CleanPath         string
 	Domain            davPathDomain
 	CollectionSegment string
-	ResourceName      string
-	Resource          bool
-	Valid             bool
+	// MemberSegment is the decoded last segment naming the member, and
+	// ResourceName the stored name it resolves to.
+	MemberSegment string
+	ResourceName  string
+	Resource      bool
+	Valid         bool
 }
 
 // parseDAVTarget and parsedDAVTarget take a decoded path, such as
 // r.URL.Path; a DAV:href from a body goes through normalizeDAVHref first.
 func parseDAVTarget(rawPath string) davTarget {
 	cleanPath := cleanDAVPath(rawPath)
-	target := davTarget{CleanPath: cleanPath}
-	for _, candidate := range []struct {
-		prefix string
-		domain davPathDomain
-	}{
-		{prefix: calendarPrefix, domain: davPathCalendar},
-		{prefix: addressBookPrefix, domain: davPathAddressBook},
-	} {
-		if cleanPath == candidate.prefix {
-			target.Domain = candidate.domain
-			target.Valid = true
-			return target
+	domain, rest, ok := splitDAVDomain(cleanPath)
+	if !ok {
+		return davTarget{CleanPath: cleanPath}
+	}
+	return buildDAVTarget(cleanPath, domain, rest, strings.Split(rest, "/"))
+}
+
+// parseRequestDAVTarget parses the Request-URI from its percent-encoded path,
+// split only at the slashes it carries literally. A member segment written
+// with %2F therefore names the one member whose name holds a slash, as the
+// hrefs this server reports for such a member spell it (RFC 3986 §2.2).
+// CleanPath stays the decoded path the handlers resolve the request by.
+func parseRequestDAVTarget(r *http.Request) davTarget {
+	cleanPath := cleanDAVPath(r.URL.Path)
+	domain, rest, ok := splitDAVDomain(cleanDAVPath(r.URL.EscapedPath()))
+	if !ok {
+		return parseDAVTarget(cleanPath)
+	}
+	escaped := strings.Split(rest, "/")
+	parts := make([]string, len(escaped))
+	for i, segment := range escaped {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil {
+			return davTarget{CleanPath: cleanPath, Domain: domain}
 		}
-		if !strings.HasPrefix(cleanPath, candidate.prefix+"/") {
-			continue
+		parts[i] = decoded
+	}
+	return buildDAVTarget(cleanPath, domain, rest, parts)
+}
+
+// splitDAVDomain finds the collection home a clean path lies in and returns
+// the rest of the path below it.
+func splitDAVDomain(cleanPath string) (davPathDomain, string, bool) {
+	for _, domain := range []davPathDomain{davPathCalendar, davPathAddressBook} {
+		prefix := prefixForDomain(domain)
+		if cleanPath == prefix {
+			return domain, "", true
 		}
-		target.Domain = candidate.domain
-		parts := strings.Split(strings.TrimPrefix(cleanPath, candidate.prefix+"/"), "/")
-		if len(parts) == 0 || parts[0] == "" {
-			return target
+		if rest, ok := strings.CutPrefix(cleanPath, prefix+"/"); ok {
+			return domain, rest, true
 		}
-		target.CollectionSegment = parts[0]
-		if len(parts) == 1 {
-			target.Valid = true
-			return target
-		}
-		if len(parts) != 2 || parts[1] == "" {
-			return target
-		}
-		target.ResourceName = strings.TrimSuffix(parts[1], path.Ext(parts[1]))
-		if target.ResourceName == "" {
-			return target
-		}
-		target.Resource = true
+	}
+	return davPathUnknown, "", false
+}
+
+func buildDAVTarget(cleanPath string, domain davPathDomain, rest string, parts []string) davTarget {
+	target := davTarget{CleanPath: cleanPath, Domain: domain}
+	if rest == "" {
 		target.Valid = true
 		return target
 	}
+	if parts[0] == "" || strings.Contains(parts[0], "/") {
+		return target
+	}
+	target.CollectionSegment = parts[0]
+	if len(parts) == 1 {
+		target.Valid = true
+		return target
+	}
+	if len(parts) != 2 || parts[1] == "" {
+		return target
+	}
+	target.MemberSegment = parts[1]
+	target.ResourceName = memberNameFromSegment(parts[1], domain)
+	if target.ResourceName == "" {
+		return target
+	}
+	target.Resource = true
+	target.Valid = true
 	return target
+}
+
+// legacyMemberName is the name a release that stripped every extension stored
+// a member written at segment under: the segment without its last extension.
+func legacyMemberName(segment string) string {
+	return strings.TrimSuffix(segment, path.Ext(segment))
+}
+
+// memberExtension is the extension a member's href carries in the collections
+// of domain.
+func memberExtension(domain davPathDomain) string {
+	switch domain {
+	case davPathCalendar:
+		return ".ics"
+	case davPathAddressBook:
+		return ".vcf"
+	}
+	return ""
+}
+
+// memberNameFromSegment is the stored name of the member the decoded last path
+// segment names. A member's href is its stored name followed by its
+// collection's extension (objectHref), so the segment loses that extension,
+// matched in any case, and nothing else: x.ics, x.ICS and x name one member,
+// while x.txt and uid@host.example.com are names of their own.
+func memberNameFromSegment(segment string, domain davPathDomain) string {
+	extension := memberExtension(domain)
+	if extension == "" || len(segment) < len(extension) {
+		return segment
+	}
+	stem, suffix := segment[:len(segment)-len(extension)], segment[len(segment)-len(extension):]
+	if strings.EqualFold(suffix, extension) {
+		return stem
+	}
+	return segment
 }
 
 func parsedDAVTarget(ctx context.Context, rawPath string) davTarget {
@@ -82,6 +154,152 @@ func parsedDAVTarget(ctx context.Context, rawPath string) davTarget {
 		}
 	}
 	return parseDAVTarget(cleanPath)
+}
+
+// memberNameCacheKey names one member segment of one collection.
+type memberNameCacheKey struct {
+	domain       davPathDomain
+	collectionID int64
+	segment      string
+}
+
+type memberNameCache struct {
+	mu    sync.Mutex
+	names map[memberNameCacheKey]string
+}
+
+type memberNameCacheContextKey struct{}
+
+// withMemberNameCache gives a request one cache of the member names its
+// segments resolved to, so each costs its lookups once.
+func withMemberNameCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, memberNameCacheContextKey{}, &memberNameCache{names: map[memberNameCacheKey]string{}})
+}
+
+// resolveMemberName is the stored name the decoded member segment of
+// collection collectionID names. That is the segment without the collection's
+// extension (memberNameFromSegment), unless no member has that name and one
+// has the segment's legacyMemberName, the segment without its last extension:
+// rows stored under that rule stay reached at the URLs their clients wrote.
+// A stored name does not record which rule produced it, so any member whose
+// name is a URL's legacyMemberName answers at that URL while no member has the
+// URL's own name: meeting answers at meeting.2026.
+func (h *DavServer) resolveMemberName(ctx context.Context, domain davPathDomain, collectionID int64, segment string) (string, error) {
+	name := memberNameFromSegment(segment, domain)
+	legacy := legacyMemberName(segment)
+	if legacy == name || legacy == "" || collectionID == birthdayCalendarID || h == nil || h.store == nil {
+		return name, nil
+	}
+	key := memberNameCacheKey{domain: domain, collectionID: collectionID, segment: segment}
+	cache, _ := ctx.Value(memberNameCacheContextKey{}).(*memberNameCache)
+	if cache != nil {
+		cache.mu.Lock()
+		cached, ok := cache.names[key]
+		cache.mu.Unlock()
+		if ok {
+			return cached, nil
+		}
+	}
+	resolved, err := h.chooseMemberName(ctx, domain, collectionID, name, legacy)
+	if err != nil {
+		return "", err
+	}
+	if cache != nil {
+		cache.mu.Lock()
+		cache.names[key] = resolved
+		cache.mu.Unlock()
+	}
+	return resolved, nil
+}
+
+func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, collectionID int64, name, legacy string) (string, error) {
+	exists := func(candidate string) (bool, error) {
+		switch {
+		case domain == davPathCalendar && h.store.Events != nil:
+			event, err := h.store.Events.GetByResourceName(ctx, collectionID, candidate)
+			return event != nil, err
+		case domain == davPathAddressBook && h.store.Contacts != nil:
+			contact, err := h.store.Contacts.GetByResourceName(ctx, collectionID, candidate)
+			return contact != nil, err
+		}
+		return false, nil
+	}
+	for _, candidate := range []string{name, legacy} {
+		found, err := exists(candidate)
+		if err != nil {
+			return "", err
+		}
+		if found {
+			return candidate, nil
+		}
+	}
+	return name, nil
+}
+
+// invalidateRequestResolution drops what the request has read and resolved --
+// the cached state invalidateDAVRequestState drops, and the member the
+// Request-URI was resolved to -- and resolves the Request-URI again. A request
+// retried because the state it was authorized against changed calls it, since
+// the member its URL resolved to may be the change.
+func (h *DavServer) invalidateRequestResolution(r *http.Request) error {
+	invalidateDAVRequestState(r.Context())
+	if cache, _ := r.Context().Value(memberNameCacheContextKey{}).(*memberNameCache); cache != nil {
+		cache.mu.Lock()
+		clear(cache.names)
+		cache.mu.Unlock()
+	}
+	if state := davRequestStateFromContext(r.Context()); state != nil {
+		if target, ok := state.primaryDAVTarget(cleanDAVPath(r.URL.Path)); ok && target.Resource {
+			target.ResourceName = memberNameFromSegment(target.MemberSegment, target.Domain)
+			state.setPrimaryDAVTarget(target)
+		}
+	}
+	return h.resolvePrimaryMemberName(r)
+}
+
+// writeRetryResolutionFailure answers a retried request whose Request-URI no
+// longer resolves: its collection went away or became ambiguous meanwhile.
+func writeRetryResolutionFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		http.Error(w, "collection not found", http.StatusNotFound)
+	case errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
+		http.Error(w, "ambiguous collection path", http.StatusConflict)
+	default:
+		writeServerFailure(w, err, "failed to resolve resource")
+	}
+}
+
+// resolvePrimaryMemberName settles the member the Request-URI names, so every
+// handler reading the request's target (parsedDAVTarget) reads the member
+// resolveMemberName chose.
+func (h *DavServer) resolvePrimaryMemberName(r *http.Request) error {
+	state := davRequestStateFromContext(r.Context())
+	user, ok := auth.UserFromContext(r.Context())
+	if state == nil || !ok {
+		return nil
+	}
+	target, ok := state.primaryDAVTarget(cleanDAVPath(r.URL.Path))
+	if !ok || !target.Resource {
+		return nil
+	}
+	resolve := h.resolveCalendarID
+	if target.Domain == davPathAddressBook {
+		resolve = h.resolveAddressBookID
+	}
+	collectionID, found, err := resolve(r.Context(), user, target.CollectionSegment)
+	if err != nil || !found {
+		return nil
+	}
+	name, err := h.resolveMemberName(r.Context(), target.Domain, collectionID, target.MemberSegment)
+	if err != nil {
+		return err
+	}
+	if name != target.ResourceName {
+		target.ResourceName = name
+		state.setPrimaryDAVTarget(target)
+	}
+	return nil
 }
 
 func (h *DavServer) resolveAddressBookID(ctx context.Context, user *store.User, segment string) (int64, bool, error) {
@@ -178,7 +396,11 @@ func (h *DavServer) parseCalendarResourcePath(ctx context.Context, user *store.U
 	if !ok {
 		return 0, target.ResourceName, true, store.ErrNotFound
 	}
-	return id, target.ResourceName, true, nil
+	name, err := h.resolveMemberName(ctx, davPathCalendar, id, target.MemberSegment)
+	if err != nil {
+		return 0, "", false, err
+	}
+	return id, name, true, nil
 }
 
 func parseAddressBookResourceSegments(rawPath string) (string, string, bool) {
@@ -207,7 +429,11 @@ func (h *DavServer) parseAddressBookResourcePath(ctx context.Context, user *stor
 	if !ok {
 		return 0, target.ResourceName, true, store.ErrNotFound
 	}
-	return id, target.ResourceName, true, nil
+	name, err := h.resolveMemberName(ctx, davPathAddressBook, id, target.MemberSegment)
+	if err != nil {
+		return 0, "", false, err
+	}
+	return id, name, true, nil
 }
 
 // parseResourcePath extracts the numeric collection ID and resource name from a
@@ -215,14 +441,7 @@ func (h *DavServer) parseAddressBookResourcePath(ctx context.Context, user *stor
 // href matched the expected prefix and named both parts.
 func parseResourcePath(href, prefix string) (int64, string, bool) {
 	target := parseDAVTarget(normalizeDAVHref(href))
-	wantedDomain := davPathUnknown
-	switch prefix {
-	case calendarPrefix:
-		wantedDomain = davPathCalendar
-	case addressBookPrefix:
-		wantedDomain = davPathAddressBook
-	}
-	if !target.Valid || !target.Resource || target.Domain != wantedDomain {
+	if !target.Valid || !target.Resource || target.Domain != domainForPrefix(prefix) {
 		return 0, "", false
 	}
 	id, err := strconv.ParseInt(target.CollectionSegment, 10, 64)
@@ -230,6 +449,28 @@ func parseResourcePath(href, prefix string) (int64, string, bool) {
 		return 0, "", false
 	}
 	return id, target.ResourceName, true
+}
+
+// domainForPrefix is the domain of the collections under prefix.
+func domainForPrefix(prefix string) davPathDomain {
+	switch prefix {
+	case calendarPrefix:
+		return davPathCalendar
+	case addressBookPrefix:
+		return davPathAddressBook
+	}
+	return davPathUnknown
+}
+
+// prefixForDomain is the path prefix the collections of domain live under.
+func prefixForDomain(domain davPathDomain) string {
+	switch domain {
+	case davPathCalendar:
+		return calendarPrefix
+	case davPathAddressBook:
+		return addressBookPrefix
+	}
+	return ""
 }
 
 // normalizeDAVHref turns a percent-encoded href into the decoded, cleaned path
@@ -492,9 +733,10 @@ func davHrefReferenceBase(requestPath string) string {
 // the href resolved at all, including when it names no object resource, so a
 // response can still carry the best href the request gave for it.
 type resolvedObjectHref struct {
-	Path         string
-	Segment      string
-	ResourceName string
+	Path          string
+	Segment       string
+	MemberSegment string
+	ResourceName  string
 }
 
 // resolveCalendarHrefForRequest and resolveAddressBookHrefForRequest resolve one
@@ -517,13 +759,22 @@ func (h *DavServer) resolveObjectHrefForRequest(rawHref, prefix string, r *http.
 	if !ok {
 		return resolvedObjectHref{}, false
 	}
-	cleanPath := path.Clean(resolved.EscapedPath())
-	segment, resourceName, ok := parseEscapedResourcePath(cleanPath, prefix)
-	return resolvedObjectHref{Path: cleanPath, Segment: segment, ResourceName: resourceName}, ok
+	escapedPath := resolved.EscapedPath()
+	cleanPath := path.Clean(escapedPath)
+	segment, memberSegment, ok := parseEscapedResourcePath(cleanPath, prefix)
+	if ok && strings.HasSuffix(escapedPath, "/") {
+		// RFC 3986 makes x.ics/ another URI than x.ics, and one no object
+		// resource has.
+		return resolvedObjectHref{Path: cleanPath + "/"}, false
+	}
+	resourceName := memberNameFromSegment(memberSegment, domainForPrefix(prefix))
+	return resolvedObjectHref{Path: cleanPath, Segment: segment, MemberSegment: memberSegment, ResourceName: resourceName}, ok
 }
 
 // parseEscapedResourcePath splits an already-cleaned object-resource path that
-// is still percent-encoded, which is the form a resolved DAV:href arrives in.
+// is still percent-encoded, which is the form a resolved DAV:href arrives in,
+// into its decoded collection and member segments. A member segment may hold
+// a slash written %2F; a collection segment may not.
 func parseEscapedResourcePath(cleanPath, prefix string) (string, string, bool) {
 	collectionPrefix := prefix + "/"
 	if !strings.HasPrefix(cleanPath, collectionPrefix) {
@@ -537,15 +788,58 @@ func parseEscapedResourcePath(cleanPath, prefix string) (string, string, bool) {
 	if err != nil {
 		return "", "", false
 	}
-	resourceSegment, err := url.PathUnescape(parts[1])
-	if err != nil {
+	memberSegment, err := url.PathUnescape(parts[1])
+	if err != nil || segment == "" || strings.Contains(segment, "/") {
 		return "", "", false
 	}
-	resourceName := strings.TrimSuffix(resourceSegment, path.Ext(resourceSegment))
-	if segment == "" || resourceName == "" {
+	if memberNameFromSegment(memberSegment, domainForPrefix(prefix)) == "" {
 		return "", "", false
 	}
-	return segment, resourceName, true
+	return segment, memberSegment, true
+}
+
+// unservableTargetStatus is the status a request is answered with when its
+// Request-URI names a location in a calendar or address book home that no
+// resource here can have, or 0 when it names one that can exist.
+//
+// The decoded path the handlers resolve cannot tell a %2F from a slash, which
+// RFC 3986 §2.2 keeps distinct:
+//   - %2F in a collection segment, or a path deeper than a member, would
+//     reach another resource than the one named, so such a URI names
+//     nothing; a request that would create one is refused.
+//   - %2F in the member segment names a member stored under a name holding a
+//     slash, which listings report so. It is served for reading only: the
+//     handlers that change a member find its collection from the decoded path,
+//     and new names holding a slash are refused anyway (store.ValidMemberName).
+//
+// A trailing slash after an object resource's name is likewise another URI
+// than the object's (RFC 3986 §6), and one no collection here can be created
+// at, so it names nothing. MKCOL and MKCALENDAR answer their own
+// preconditions for all of these.
+func unservableTargetStatus(r *http.Request) int {
+	if r == nil || r.URL == nil || r.Method == "MKCOL" || r.Method == "MKCALENDAR" {
+		return 0
+	}
+	request := parseRequestDAVTarget(r)
+	if request.Domain == davPathUnknown {
+		return 0
+	}
+	switch {
+	case request.Resource && strings.Contains(request.MemberSegment, "/"):
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, "PROPFIND", "REPORT", http.MethodOptions:
+			return 0
+		}
+		return http.StatusForbidden
+	case !request.Valid && (request.CollectionSegment != "" || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f")):
+		if r.Method == http.MethodPut || r.Method == "LOCK" {
+			return http.StatusForbidden
+		}
+		return http.StatusNotFound
+	case request.Resource && strings.HasSuffix(r.URL.Path, "/"):
+		return http.StatusNotFound
+	}
+	return 0
 }
 
 // isValidCalendarSlug validates calendar slugs for path safety.

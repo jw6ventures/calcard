@@ -29,6 +29,7 @@ func parseVCardLine(line string) (vcardLine, bool) {
 	if parsed.name == "" {
 		return vcardLine{}, false
 	}
+	params := vcardParamBuilder{index: make(map[string]int, len(segments)-1)}
 	for _, segment := range segments[1:] {
 		if strings.TrimSpace(segment) == "" {
 			continue
@@ -37,7 +38,7 @@ func parseVCardLine(line string) (vcardLine, bool) {
 		if !named {
 			// vCard 2.1 shorthand still found in stored data: a bare parameter
 			// value is a TYPE value.
-			parsed.addParamValue("TYPE", strings.TrimSpace(segment))
+			params.add("TYPE", strings.TrimSpace(segment))
 			continue
 		}
 		paramKey := strings.ToUpper(strings.TrimSpace(paramName))
@@ -46,9 +47,10 @@ func parseVCardLine(line string) (vcardLine, bool) {
 			values = []string{paramValue}
 		}
 		for _, value := range values {
-			parsed.addParamValue(paramKey, unquoteParamValue(value))
+			params.addValue(paramKey, unquoteParamValue(value))
 		}
 	}
+	parsed.params = params.params
 	return parsed, true
 }
 
@@ -93,14 +95,49 @@ func (l *vcardLine) hasParamValue(name, value string) bool {
 	return false
 }
 
-func (l *vcardLine) addParamValue(name, value string) {
+// vcardParamBuilder collects parameters in the order they were written, merging
+// repeated names. The index keeps a line with thousands of parameters linear.
+type vcardParamBuilder struct {
+	params []vcardLineParam
+	index  map[string]int
+}
+
+func (b *vcardParamBuilder) add(name, value string) {
+	if i, ok := b.index[name]; ok {
+		b.params[i].values = append(b.params[i].values, value)
+		return
+	}
+	b.index[name] = len(b.params)
+	b.params = append(b.params, vcardLineParam{name: name, values: []string{value}})
+}
+
+// addValue adds one parsed value. A TYPE value may be a quoted list (RFC 6350
+// Section 6.4.1, erratum 3488), which is the same set of values as the
+// unquoted list.
+func (b *vcardParamBuilder) addValue(name, value string) {
+	if name != "TYPE" || !strings.Contains(value, ",") {
+		b.add(name, value)
+		return
+	}
+	for _, part := range strings.Split(value, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			b.add(name, part)
+		}
+	}
+}
+
+// renameParam renames a parameter in place, so the order the client wrote
+// survives. It leaves the parameter alone when the new name is taken.
+func (l *vcardLine) renameParam(from, to string) {
+	if len(l.paramValues(to)) > 0 {
+		return
+	}
 	for i := range l.params {
-		if l.params[i].name == name {
-			l.params[i].values = append(l.params[i].values, value)
+		if l.params[i].name == from {
+			l.params[i].name = to
 			return
 		}
 	}
-	l.params = append(l.params, vcardLineParam{name: name, values: []string{value}})
 }
 
 func (l *vcardLine) setParamValues(name string, values []string) {

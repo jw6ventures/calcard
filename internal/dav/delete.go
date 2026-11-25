@@ -189,8 +189,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
 			return
 		}
-		if !h.checkConditionalHeaders(r, existing) {
-			http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		if !h.requirePreconditions(w, r, eventValidators(existing)) {
 			return
 		}
 		canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
@@ -212,7 +211,10 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 			}
 			if errors.Is(err, store.ErrResourceStateChanged) {
 				if retries > 0 {
-					invalidateDAVRequestState(r.Context())
+					if err := h.invalidateRequestResolution(r); err != nil {
+						writeServerFailure(w, err, "failed to resolve resource")
+						return
+					}
 					h.deleteWithRetry(w, r, retries-1)
 					return
 				}
@@ -278,8 +280,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
 			return
 		}
-		if !h.checkConditionalHeadersContact(r, existing) {
-			http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		if !h.requirePreconditions(w, r, contactValidators(existing)) {
 			return
 		}
 		canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
@@ -301,7 +302,10 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 			}
 			if errors.Is(err, store.ErrResourceStateChanged) {
 				if retries > 0 {
-					invalidateDAVRequestState(r.Context())
+					if err := h.invalidateRequestResolution(r); err != nil {
+						writeServerFailure(w, err, "failed to resolve resource")
+						return
+					}
 					h.deleteWithRetry(w, r, retries-1)
 					return
 				}
@@ -370,6 +374,9 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	}
 	lockPaths = append(lockPaths, lockedBelow...)
 	if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
+		return
+	}
+	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken("cal", source.ID, source.UpdatedAt))) {
 		return
 	}
 	lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)

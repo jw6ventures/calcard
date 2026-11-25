@@ -135,7 +135,7 @@ func TestMkcalendarRequiresParentCollectionLockToken(t *testing.T) {
 	}
 
 	req = httptest.NewRequest("MKCALENDAR", "/dav/calendars/NewCal", nil)
-	req.Header.Set("If", "(<opaquelocktoken:root>)")
+	req.Header.Set("If", "</dav/calendars/> (<opaquelocktoken:root>)")
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr = httptest.NewRecorder()
 
@@ -156,16 +156,16 @@ func TestMkcolValidatesPathAndName(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 	h.Mkcol(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unsupported mkcol path, got %d", rr.Code)
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for an mkcol outside the address book home, got %d", rr.Code)
 	}
 
 	req = httptest.NewRequest("MKCOL", "/dav/addressbooks/", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr = httptest.NewRecorder()
 	h.Mkcol(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for missing collection name, got %d", rr.Code)
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for MKCOL on the address book home itself, got %d", rr.Code)
 	}
 }
 

@@ -870,8 +870,18 @@ func RecurrenceIDValue(lines []string) string {
 	return ""
 }
 
-// SameRecurrenceID compares occurrence identities, including equivalent timezone spellings.
+// SameRecurrenceID compares occurrence identities, including equivalent
+// timezone spellings, reading a TZID through the host's zones.
 func SameRecurrenceID(left, right []string) bool {
+	return SameRecurrenceIDIn(left, right, ical.ParsePropertyDateTimeLocal)
+}
+
+// SameRecurrenceIDIn is SameRecurrenceID reading each RECURRENCE-ID through
+// resolve, such as the ical.ObjectTimes of the object both come from, which
+// places a TZID by the VTIMEZONE the object defines for it. RFC 5545
+// §3.8.4.4 lets an override name its instance in UTC whatever zone its series
+// is written in.
+func SameRecurrenceIDIn(left, right []string, resolve func(keyPart, value string) (time.Time, bool)) bool {
 	read := func(lines []string) (string, string) {
 		for _, line := range lines {
 			if key, value, ok := propertyLine(line, "RECURRENCE-ID"); ok {
@@ -889,8 +899,8 @@ func SameRecurrenceID(left, right []string) bool {
 	if (len(lv) == 8) != (len(rv) == 8) || floating(lk, lv) != floating(rk, rv) {
 		return false
 	}
-	lt, lok := ical.ParsePropertyDateTimeLocal(lk, lv)
-	rt, rok := ical.ParsePropertyDateTimeLocal(rk, rv)
+	lt, lok := resolve(lk, lv)
+	rt, rok := resolve(rk, rv)
 	if lok && rok {
 		return lt.Equal(rt)
 	}

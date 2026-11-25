@@ -1165,14 +1165,38 @@ func structuredContactBody(input *StructuredInput, expectedUID, stored string) (
 	return body, uid, nil
 }
 
-// injectVCardUID inserts a UID line immediately after the BEGIN:VCARD line.
-// body must be CRLF-normalized and begin with BEGIN:VCARD.
+// injectVCardUID inserts a UID line into the card, after the VERSION line when
+// that follows BEGIN:VCARD, which RFC 6350 Section 6.7.9 requires it to. body
+// must be CRLF-normalized and begin with BEGIN:VCARD.
 func injectVCardUID(body, uid string) string {
 	idx := strings.Index(body, "\r\n")
 	if idx < 0 {
 		return body
 	}
-	return body[:idx+2] + "UID:" + uid + "\r\n" + body[idx+2:]
+	at := idx + 2
+	if end, ok := versionLineEnd(body, at); ok {
+		at = end
+	}
+	return body[:at] + "UID:" + uid + "\r\n" + body[at:]
+}
+
+// versionLineEnd returns the offset just past the content line that starts at
+// start, when that line is the VERSION property.
+func versionLineEnd(body string, start int) (int, bool) {
+	end := start
+	for end < len(body) {
+		next := strings.Index(body[end:], "\r\n")
+		if next < 0 {
+			return 0, false
+		}
+		end += next + 2
+		if end >= len(body) || (body[end] != ' ' && body[end] != '\t') {
+			break
+		}
+	}
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(body[start:end])
+	line, ok := vcard.ParseLine(strings.TrimSpace(unfolded))
+	return end, ok && line.Is("VERSION")
 }
 
 func ensureCRLF(body string) string {

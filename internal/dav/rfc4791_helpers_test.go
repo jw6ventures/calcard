@@ -47,7 +47,10 @@ func buildComponent(name string, lines ...string) string {
 	b.WriteString("BEGIN:" + name + "\r\n")
 	for _, line := range lines {
 		b.WriteString(line)
-		b.WriteString("\r\n")
+		// A nested component already ends its last line.
+		if !strings.HasSuffix(line, "\r\n") {
+			b.WriteString("\r\n")
+		}
 	}
 	b.WriteString("END:" + name + "\r\n")
 	return b.String()

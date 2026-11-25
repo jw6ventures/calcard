@@ -153,6 +153,9 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
 		return
 	}
+	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken("cal", source.ID, source.UpdatedAt))) {
+		return
+	}
 
 	lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)
 	if !ok {

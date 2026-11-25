@@ -149,6 +149,7 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 		}))
 	}
 	r.Use(middleware.Recoverer)
+	r.Use(rejectUnrecognisedMethods)
 	r.Use(requestDeadline(cfg.HTTP.WriteTimeout))
 	r.Use(metrics.Middleware())
 
@@ -174,26 +175,21 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 		})
 	}
 
-	// Handle both GET and PROPFIND for CalDAV/CardDAV discovery
-	wellKnownHandler := func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/dav/", http.StatusMovedPermanently)
+	// Discovery probes use GET, HEAD, OPTIONS and PROPFIND (RFC 6764 §5); every
+	// other method on these paths is a 405 with the Allow chi derives from the
+	// routes below.
+	wellKnownHandler := discoveryRedirect("/dav/")
+	for _, wellKnownPath := range []string{"/.well-known/caldav", "/.well-known/carddav"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND"} {
+			r.MethodFunc(method, wellKnownPath, wellKnownHandler)
+		}
 	}
-	r.Get("/.well-known/caldav", wellKnownHandler)
-	r.MethodFunc("OPTIONS", "/.well-known/caldav", wellKnownHandler)
-	r.MethodFunc("PROPFIND", "/.well-known/caldav", wellKnownHandler)
-
-	r.Get("/.well-known/carddav", wellKnownHandler)
-	r.MethodFunc("OPTIONS", "/.well-known/carddav", wellKnownHandler)
-	r.MethodFunc("PROPFIND", "/.well-known/carddav", wellKnownHandler)
 
 	// Redirect root PROPFIND to /dav/ for discovery
 	r.MethodFunc("PROPFIND", "/", wellKnownHandler)
 
 	// Redirect /principals/ to /dav/principals/ for Apple Calendar compatibility
-	principalsRedirectHandler := func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/dav/principals/", http.StatusMovedPermanently)
-	}
-	r.MethodFunc("PROPFIND", "/principals/*", principalsRedirectHandler)
+	r.MethodFunc("PROPFIND", "/principals/*", discoveryRedirect("/dav/principals/"))
 
 	// Redirect Apple-specific legacy path to /dav/
 	r.MethodFunc("PROPFIND", "/calendar/*", wellKnownHandler)
@@ -337,6 +333,12 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 			r.Method("LOCK", "/*", davHandler)
 			r.Method("UNLOCK", "/*", davHandler)
 			r.Method("ACL", "/*", davHandler)
+			// Methods chi recognises but DAV never serves reach the DAV handler
+			// so that its 405 carries the resource's own Allow, not chi's list
+			// of everything routed under /dav.
+			for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodTrace, http.MethodConnect} {
+				r.Method(method, "/*", davHandler)
+			}
 		})
 
 		// Extension-registered methods carry their own per-route auth policy.
@@ -353,6 +355,42 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 	})
 
 	return r
+}
+
+// discoveryRedirect answers a discovery request with a permanent redirect to
+// target. The redirect carries Cache-Control: no-cache so a client revalidates
+// it rather than pinning the context path on a 301 that is otherwise cacheable
+// indefinitely (RFC 6764 §5).
+func discoveryRedirect(target string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+	}
+}
+
+// rejectUnrecognisedMethods answers 501 to a method no route of the server
+// serves (RFC 9110 §9.1). The router would answer such a method 405 without the
+// Allow header RFC 9110 §15.5.6 requires, and a 405 is for a method the server
+// knows but the resource does not support.
+func rejectUnrecognisedMethods(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isRecognisedMethod(r.Method) {
+			http.Error(w, "method not implemented", http.StatusNotImplemented)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isRecognisedMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodTrace, http.MethodConnect:
+		return true
+	}
+	registeredDAVMethods.Lock()
+	defer registeredDAVMethods.Unlock()
+	_, ok := registeredDAVMethods.methods[method]
+	return ok
 }
 
 func registerDAVMethods(methods []string) {

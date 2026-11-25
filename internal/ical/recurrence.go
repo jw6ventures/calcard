@@ -1122,11 +1122,18 @@ func RecurrenceSetExceedsLimitOf(times *ObjectTimes, limit int) (bool, bool) {
 		return len(instances) > limit, true
 	}
 	if !hasDTStart {
-		return false, false
+		// RFC 5545 §3.8.5.3 generates a recurrence set from DTSTART, so a rule
+		// with none, as a task anchored on its DUE carries, generates nothing
+		// the readers place; its COUNT still has to fit the limit.
+		rule, ok := parseRecurrenceRule(rrule, time.UTC, nil, nil)
+		return ok && len(instances)+rule.Count > limit, ok
 	}
 	rule, ok := parseRecurrenceRule(rrule, dtstart.Location(), nil, dtstartWallClock(dtstartProperty.KeyPart, dtstartProperty.Value, readTime))
 	if !ok {
 		return false, false
+	}
+	if dateOnlyValue(dtstartProperty) {
+		rule.ignoreTimeOfDayParts()
 	}
 	// pastUntil reports whether the candidate on wall, read as resolved, is
 	// past UNTIL, and whether that ends the walk.
@@ -2609,8 +2616,10 @@ func rruleBusyPeriods(component *Component, dtstart time.Time, length seriesLeng
 	resolve := propertyTimeResolver(expansion.resolve)
 	recurrenceStart, resolveCandidate, candidateExists, gaps, civil := recurrenceGenerationStart(component, dtstart, expansion.resolve)
 	var startWall wallClockResolver
+	dateSeries := false
 	if property, ok := ComponentProperty(component, "DTSTART"); ok {
 		startWall = dtstartWallClock(property.KeyPart, property.Value, resolve)
+		dateSeries = dateOnlyValue(property)
 	}
 	// walk records what is passed: nothing yet, and every candidate when the
 	// rule is ended or cannot be read, generating nothing past the DTSTART.
@@ -2623,6 +2632,9 @@ func rruleBusyPeriods(component *Component, dtstart time.Time, length seriesLeng
 	if !ok {
 		walk.toLast = true
 		return false, nil
+	}
+	if dateSeries {
+		rule.ignoreTimeOfDayParts()
 	}
 	rule.localTimeExists = candidateExists
 	if candidateExists != nil && gaps != nil {
@@ -3787,6 +3799,112 @@ func ParsePropertyDateTimeLocal(keyPart, value string) (time.Time, bool) {
 	return parsed, err == nil
 }
 
+// ValidDuration reports whether value is an RFC 5545 §3.3.6 DURATION: P
+// followed by days with an optional time, by a time alone, or by weeks alone,
+// where a time is T followed by hours, minutes and seconds in that order, each
+// at most once. Hours followed directly by seconds, which the grammar reaches
+// only through minutes, is accepted too: generators write it and it says one
+// thing. A value whose length time.Duration cannot hold is not. It is the
+// check a submitted object is held to; ParseDuration reads stored values as
+// they were always read.
+func ValidDuration(value string) bool {
+	_, ok := parseStrictDuration(value)
+	return ok
+}
+
+// FormatDuration spells length as an RFC 5545 §3.3.6 DURATION that
+// ValidDuration accepts and ParseDuration reads back as length: whole weeks as
+// weeks, anything else as days followed by a time of hours, minutes and
+// seconds, written from the first non-zero unit to the last. A fraction of a
+// second, which no DURATION can state, is dropped.
+func FormatDuration(length time.Duration) string {
+	var b strings.Builder
+	if length < 0 {
+		b.WriteByte('-')
+		length = -length
+	}
+	length = length.Truncate(time.Second)
+	b.WriteByte('P')
+	const day, week = 24 * time.Hour, 7 * 24 * time.Hour
+	if length >= week && length%week == 0 {
+		fmt.Fprintf(&b, "%dW", length/week)
+		return b.String()
+	}
+	if days := length / day; days > 0 {
+		fmt.Fprintf(&b, "%dD", days)
+		length -= days * day
+		if length == 0 {
+			return b.String()
+		}
+	}
+	b.WriteByte('T')
+	if length == 0 {
+		b.WriteString("0S")
+		return b.String()
+	}
+	parts := []struct {
+		count int64
+		unit  byte
+	}{{int64(length / time.Hour), 'H'}, {int64(length % time.Hour / time.Minute), 'M'}, {int64(length % time.Minute / time.Second), 'S'}}
+	first, last := 0, len(parts)-1
+	for parts[first].count == 0 {
+		first++
+	}
+	for parts[last].count == 0 {
+		last--
+	}
+	for _, part := range parts[first : last+1] {
+		fmt.Fprintf(&b, "%d%c", part.count, part.unit)
+	}
+	return b.String()
+}
+
+func parseStrictDuration(value string) (time.Duration, bool) {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	sign := time.Duration(1)
+	switch {
+	case strings.HasPrefix(value, "-"):
+		sign, value = -1, value[1:]
+	case strings.HasPrefix(value, "+"):
+		value = value[1:]
+	}
+	rest, ok := strings.CutPrefix(value, "P")
+	if !ok || rest == "" {
+		return 0, false
+	}
+	datePart, timePart, hasTime := strings.Cut(rest, "T")
+	var total time.Duration
+	if datePart != "" {
+		n, unit, remainder, ok := durationComponent(datePart)
+		switch {
+		case !ok || remainder != "":
+			return 0, false
+		case unit == 'W' && !hasTime:
+			total, ok = addDurationUnits(0, n, 7*24*time.Hour)
+		case unit == 'D':
+			total, ok = addDurationUnits(0, n, 24*time.Hour)
+		default:
+			return 0, false
+		}
+		if !ok {
+			return 0, false
+		}
+	}
+	if hasTime {
+		var ok bool
+		if total, ok = addDurationTime(total, timePart); !ok {
+			return 0, false
+		}
+	}
+	return sign * total, true
+}
+
+// ParseDuration reads a DURATION value as every reader of stored data reads
+// it. It is more lenient than RFC 5545 §3.3.6 -- units are read in any order
+// and on either side of the T -- because objects were stored under that
+// reading, and the reports, free-busy and the indexed columns must go on
+// placing them where they always have. A submitted value is held to
+// ValidDuration as well.
 func ParseDuration(value string) (time.Duration, bool) {
 	value = strings.TrimSpace(strings.ToUpper(value))
 	if value == "" {
@@ -3862,6 +3980,67 @@ func ParseDuration(value string) (time.Duration, bool) {
 	return sign * total, true
 }
 
+// durationTimeUnits are the units of an RFC 5545 §3.3.6 dur-time, in the
+// order they are written.
+var durationTimeUnits = []struct {
+	unit   byte
+	length time.Duration
+}{{'H', time.Hour}, {'M', time.Minute}, {'S', time.Second}}
+
+// addDurationTime adds to total the dur-time timePart, the text after a
+// duration's T, which holds at least one of hours, minutes and seconds, in
+// that order.
+func addDurationTime(total time.Duration, timePart string) (time.Duration, bool) {
+	if timePart == "" {
+		return 0, false
+	}
+	next := 0
+	for timePart != "" {
+		n, unit, remainder, ok := durationComponent(timePart)
+		if !ok {
+			return 0, false
+		}
+		for next < len(durationTimeUnits) && durationTimeUnits[next].unit != unit {
+			next++
+		}
+		if next == len(durationTimeUnits) {
+			return 0, false
+		}
+		if total, ok = addDurationUnits(total, n, durationTimeUnits[next].length); !ok {
+			return 0, false
+		}
+		next++
+		timePart = remainder
+	}
+	return total, true
+}
+
+// durationComponent splits the digits and the unit letter that start value
+// from what follows them.
+func durationComponent(value string) (n int64, unit byte, remainder string, ok bool) {
+	digits := 0
+	for digits < len(value) && value[digits] >= '0' && value[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 || digits == len(value) {
+		return 0, 0, "", false
+	}
+	n, err := strconv.ParseInt(value[:digits], 10, 64)
+	if err != nil {
+		return 0, 0, "", false
+	}
+	return n, value[digits], value[digits+1:], true
+}
+
+// addDurationUnits adds n units of length to total, or reports false when the
+// sum does not fit a time.Duration.
+func addDurationUnits(total time.Duration, n int64, length time.Duration) (time.Duration, bool) {
+	if n > (math.MaxInt64-int64(total))/int64(length) {
+		return 0, false
+	}
+	return total + time.Duration(n)*length, true
+}
+
 const (
 	recurrenceScanLimit = 100000
 	maxICalendarInteger = 1<<31 - 1
@@ -3923,12 +4102,24 @@ type weekdaySpecifier struct {
 	Day     time.Weekday
 }
 
+// RecurrenceRuleParts splits an RRULE value into its rule parts. A trailing
+// semicolon is read as ending the rule rather than as an empty part: RFC 5545
+// §3.3.10 has no empty part, but generators such as Lotus Domino write one
+// there, and the rule it ends says only one thing.
+func RecurrenceRuleParts(rrule string) []string {
+	parts := strings.Split(rrule, ";")
+	if len(parts) > 1 && strings.TrimSpace(parts[len(parts)-1]) == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return parts
+}
+
 // parseRecurrenceRule parses rrule. loc and resolve read a floating UNTIL, per
 // parseRecurrenceUntil, and startWall reads the wall clock of a DATE-TIME
 // DTSTART; it is nil for a DATE DTSTART.
 func parseRecurrenceRule(rrule string, loc *time.Location, resolve PropertyTimeResolver, startWall wallClockResolver) (recurrenceRule, bool) {
 	params := make(map[string]string)
-	for _, part := range strings.Split(rrule, ";") {
+	for _, part := range RecurrenceRuleParts(rrule) {
 		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
 		if len(kv) != 2 {
 			return recurrenceRule{}, false
@@ -4040,6 +4231,13 @@ func parseRecurrenceRule(rrule string, loc *time.Location, resolve PropertyTimeR
 		return recurrenceRule{}, false
 	}
 	return rule, true
+}
+
+// ignoreTimeOfDayParts drops the BYSECOND, BYMINUTE and BYHOUR parts of a
+// rule whose DTSTART is a DATE, which RFC 5545 §3.3.10 says "MUST be ignored"
+// there: a series of whole days has no time of day for them to select.
+func (r *recurrenceRule) ignoreTimeOfDayParts() {
+	r.BySecond, r.ByMinute, r.ByHour = nil, nil, nil
 }
 
 func recurrenceRuleHasOtherByPart(rule recurrenceRule) bool {

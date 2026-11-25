@@ -270,7 +270,7 @@ func TestProppatchProtectedPropertyReportsCannotModifyProtectedProperty(t *testi
 
 	h.Proppatch(rr, req)
 
-	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1")
+	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	resp.assertPropstatNames(t, http.StatusForbidden, calQN("max-resource-size"))
 	// The condition follows the status inside the same propstat, which is the
 	// §14.22 (prop, status, error?) order and the §16 placement.
@@ -305,7 +305,7 @@ func TestProppatchConflictDoesNotBorrowProtectedPropertyPrecondition(t *testing.
 	if strings.Contains(rendered, "409 Conflict</d:status><d:error") {
 		t.Fatalf("a 409 borrowed the protected-property precondition: %s", rendered)
 	}
-	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1")
+	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	resp.assertPropstatNames(t, http.StatusForbidden, calQN("max-resource-size"))
 	resp.assertPropstatNames(t, http.StatusConflict, calQN("calendar-timezone"))
 }

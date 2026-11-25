@@ -441,13 +441,16 @@ var propfindPropertyTable = []propfindPropertySpec{
 }
 
 // propfindKindOf classifies a built response by its resourcetype, falling back
-// to the href extension for object resources.
+// to the member its href names, or failing that its extension, for object
+// resources.
 func propfindKindOf(resp response) propfindResourceKind {
 	src := resp.Propstat[0].Prop
 	rtype := src.ResourceType
 	if rtype == nil {
 		rtype = &resourceType{}
 	}
+	target := parseDAVTarget(normalizeDAVHref(resp.Href))
+	member := target.Valid && target.Resource
 	switch {
 	case rtype.Principal != nil:
 		return kindPrincipal
@@ -455,6 +458,10 @@ func propfindKindOf(resp response) propfindResourceKind {
 		return kindCalendarCollection
 	case rtype.AddressBook != nil:
 		return kindAddressBookCollection
+	case member && target.Domain == davPathCalendar:
+		return kindCalendarObject
+	case member && target.Domain == davPathAddressBook:
+		return kindAddressObject
 	case strings.HasSuffix(normalizeDAVHref(resp.Href), ".ics"):
 		return kindCalendarObject
 	case strings.HasSuffix(normalizeDAVHref(resp.Href), ".vcf"):

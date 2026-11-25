@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -85,7 +86,11 @@ func TestPostgresIndependentCalendarWrites(t *testing.T) {
 					if method == "create" || method == "update" {
 						verb = http.MethodPut
 					}
-					req := httptest.NewRequest(verb, fmt.Sprintf("/dav/calendars/%d/c%d.ics", book.ID, i), strings.NewReader(strings.ReplaceAll(bodies[i], "SUMMARY:Event", "SUMMARY:Updated")))
+					var body io.Reader
+					if verb == http.MethodPut {
+						body = strings.NewReader(strings.ReplaceAll(bodies[i], "SUMMARY:Event", "SUMMARY:Updated"))
+					}
+					req := httptest.NewRequest(verb, fmt.Sprintf("/dav/calendars/%d/c%d.ics", book.ID, i), body)
 					req.Header.Set("Content-Type", "text/calendar")
 					if etags[i] != "" {
 						req.Header.Set("If-Match", etags[i])
@@ -98,7 +103,7 @@ func TestPostgresIndependentCalendarWrites(t *testing.T) {
 					results <- rr
 				}(i)
 			}
-			barrier.ready.Wait()
+			waitForBarrier(t, &barrier.ready)
 			close(barrier.release)
 			want := http.StatusCreated
 			if method == "update" || method == "DELETE" {
@@ -552,5 +557,22 @@ func TestPostgresCalendarCollectionTransferOfADeletedSourceIsNotFound(t *testing
 				t.Fatalf("owner holds %d calendars after transferring a deleted one", len(calendars))
 			}
 		})
+	}
+}
+
+// waitForBarrier waits until every writer has reached the barrier, failing
+// the test rather than hanging it when a writer is answered before it gets
+// there.
+func waitForBarrier(t *testing.T, ready *sync.WaitGroup) {
+	t.Helper()
+	reached := make(chan struct{})
+	go func() {
+		ready.Wait()
+		close(reached)
+	}()
+	select {
+	case <-reached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("not every writer reached the barrier; one was answered before reading its collection")
 	}
 }

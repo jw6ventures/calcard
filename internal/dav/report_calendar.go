@@ -42,6 +42,7 @@ func (h *DavServer) calendarReportResponses(ctx context.Context, user *store.Use
 		principalHref:  principalHref,
 		collectionPath: responsePath,
 		targetResource: targetResource,
+		targetHref:     reportTargetHref(request, targetResource),
 		projection:     projection,
 		selector:       report.selector,
 		request:        request,
@@ -79,8 +80,12 @@ type calendarReportRequest struct {
 	// object resource rather than the collection, which RFC 4791 §7 allows for
 	// calendar-query and calendar-multiget. It is empty for a collection target.
 	targetResource string
-	projection     calendarDataProjection
-	selector       propertySelector
+	// targetHref is the href the Request-URI names targetResource by, which a
+	// report run against that resource answers under. It is empty for a
+	// collection target.
+	targetHref string
+	projection calendarDataProjection
+	selector   propertySelector
 	// request is the HTTP request the report arrived on, which multiget needs to
 	// resolve a DAV:href naming an absolute URI against.
 	request *http.Request
@@ -481,7 +486,6 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 	// RFC 4791 §9.10 requires at least one DAV:href, so the grammar pass has
 	// already refused a body carrying none: there is no hrefless multiget to
 	// answer with a dump of the collection.
-	responseBase := strings.TrimSuffix(req.collectionPath, "/") + "/"
 
 	// §7.9 owes one DAV:response per href, so an href list past what the server
 	// will answer is refused rather than trimmed: a trimmed list would present
@@ -500,8 +504,15 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 	for i, href := range hrefs {
 		target, ok := h.resolveCalendarHrefForRequest(href, req.request)
 		resolved[i] = target
-		inScope[i] = ok && calendarSegmentMatches(req.cal, target.Segment) &&
-			multigetHrefInScope(req.targetResource, target.ResourceName)
+		if ok && h.calendarSegmentNames(ctx, req.user, target.Segment, req.cal.ID) {
+			name, err := h.resolveMemberName(ctx, davPathCalendar, req.cal.ID, target.MemberSegment)
+			if err != nil {
+				return nil, err
+			}
+			target.ResourceName = name
+			resolved[i] = target
+			inScope[i] = multigetHrefInScope(req.targetResource, name)
+		}
 		if !inScope[i] {
 			continue
 		}
@@ -545,7 +556,9 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 			responses = append(responses, response{Href: multiGetFallbackHref(href, resolved[i].Path, req.collectionPath), Status: httpStatusNotFound})
 			continue
 		}
-		responseHref := calendarObjectHref(responseBase, uid)
+		// RFC 4791 §7.9: each response names its resource by the href the
+		// client sent, so the client can match it to its request.
+		responseHref := resolved[i].Path
 		ev := eventsByName[uid]
 		if ev == nil {
 			responses = append(responses, response{Href: responseHref, Status: httpStatusNotFound})
@@ -605,25 +618,27 @@ func (h *DavServer) calendarObjectQuery(ctx context.Context, req calendarReportR
 			return nil, err
 		}
 	}
-	responses, err := rawCalendarResourceReportResponsesLimit(ctx, req.collectionPath, matching, req.projection, h.multistatusBuildLimit())
-	if err != nil {
-		return nil, err
+	responses := make([]response, 0, len(matching))
+	for _, event := range matching {
+		responses = append(responses, rawCalendarResourceReportResponse(req.targetHref, event, req.projection))
 	}
 	return h.finishCalendarReportResponses(ctx, req.user, responses, req.selector, req.projection.requested())
 }
 
-func calendarSegmentMatches(cal *store.CalendarAccess, segment string) bool {
-	if segment == "" {
-		return false
+// reportTargetHref is the href a report whose Request-URI names the object
+// resource targetResource answers it under: the Request-URI itself.
+func reportTargetHref(request *http.Request, targetResource string) string {
+	if targetResource == "" || request == nil || request.URL == nil {
+		return ""
 	}
-	if segment == strconv.FormatInt(cal.ID, 10) {
-		return true
-	}
-	normalizedSegment := strings.ToLower(segment)
-	if cal.Slug != nil && *cal.Slug == normalizedSegment {
-		return true
-	}
-	return cal.Name == segment
+	return requestObjectHref(request.Context(), request.URL.Path)
+}
+
+// calendarSegmentNames reports whether a collection segment of an href names
+// calendar calendarID, as the same segment in a Request-URI would.
+func (h *DavServer) calendarSegmentNames(ctx context.Context, user *store.User, segment string, calendarID int64) bool {
+	id, ok, err := h.resolveCalendarID(ctx, user, segment)
+	return err == nil && ok && id == calendarID
 }
 
 func (h *DavServer) calendarSyncCollection(ctx context.Context, req calendarReportRequest, report reportRequest) (reportAnswer, error) {
@@ -683,7 +698,8 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 	// client that holds it drops it. A first page reports no removals: the
 	// client holds nothing yet.
 	removed := make(map[string]struct{}, len(page.Removals))
-	report404 := func(href string) {
+	report404 := func(name string) {
+		href := calendarObjectHref(collectionHref, name)
 		if _, ok := removed[href]; ok {
 			return
 		}
@@ -697,12 +713,12 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 		}
 		for _, event := range page.Members {
 			if _, ok := visible[event.ID]; !ok {
-				report404(calendarObjectHref(collectionHref, eventResourceName(event)))
+				report404(eventResourceName(event))
 			}
 		}
 	}
 	for _, tombstone := range page.Removals {
-		report404(calendarObjectHref(collectionHref, deletedResourceName(tombstone)))
+		report404(deletedResourceName(tombstone))
 	}
 
 	responses, err = h.finishCalendarReportResponses(ctx, req.user, responses, propertySelector{Prop: report.Prop}, req.projection.requested())

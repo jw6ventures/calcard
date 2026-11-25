@@ -42,10 +42,10 @@ func collectionResourcePath(prefix string, id int64) string {
 
 // objectRequestPath is the decoded path of the href naming the object
 // resourceName in collection id. Privilege checks canonicalize the path they
-// are given, which strips one extension from its last segment, so they must be
-// given this path rather than the object's canonical path: from that one they
-// would strip the object's own extension, as from "uid@example.com", and
-// decide for another object.
+// are given, which strips the collection's extension from its last segment, so
+// they must be given this path rather than the object's canonical path: from
+// that one they would strip an extension the name itself ends in, as from the
+// member "x.ics" served at "x.ics.ics", and decide for another object.
 func objectRequestPath(prefix string, id int64, resourceName, ext string) string {
 	return collectionResourcePath(prefix, id) + "/" + resourceName + ext
 }

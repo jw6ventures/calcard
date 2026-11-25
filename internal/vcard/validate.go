@@ -77,8 +77,13 @@ type Structure struct {
 	// LongestUID is the length in octets of the longest UID value.
 	LongestUID int
 	EmptyUID   bool
-	HasFN      bool
-	HasN       bool
+	// HasFN and HasN report that the property is present, whatever its value:
+	// RFC 6350 Section 6.2.1 requires FN and an empty text value is grammatical.
+	HasFN bool
+	HasN  bool
+	// NonContentLines counts the lines that are not RFC 6350 Section 3.3
+	// content lines.
+	NonContentLines int
 }
 
 // ReadStructure reads the Structure of a card whose envelope is valid.
@@ -89,7 +94,11 @@ func ReadStructure(data string) Structure {
 func readStructure(lines []string) Structure {
 	var s Structure
 	for _, raw := range lines {
-		line, ok := ParseLine(strings.TrimSpace(raw))
+		raw = strings.TrimSpace(raw)
+		line, ok := ParseLine(raw)
+		if !ok || !isContentLineName(raw) {
+			s.NonContentLines++
+		}
 		if !ok {
 			continue
 		}
@@ -98,9 +107,9 @@ func readStructure(lines []string) Structure {
 		case "VERSION":
 			s.Versions = append(s.Versions, value)
 		case "FN":
-			s.HasFN = s.HasFN || value != ""
+			s.HasFN = true
 		case "N":
-			s.HasN = s.HasN || value != ""
+			s.HasN = true
 		case "UID":
 			if s.UIDCount == 0 {
 				s.UID = value
@@ -111,6 +120,54 @@ func readStructure(lines []string) Structure {
 		}
 	}
 	return s
+}
+
+// isContentLineName reports whether the group and name in front of a line's
+// parameters are made of letters, digits, hyphens and underscores, with the
+// group, when there is one, separated by a period. RFC 6350 Section 3.3 has no
+// underscore; it is accepted because clients write it, and refusing it would
+// stop a contact that carries such a line from syncing.
+func isContentLineName(raw string) bool {
+	colon := indexOutsideQuotes(raw, ':')
+	if colon <= 0 {
+		return false
+	}
+	name, _, _ := strings.Cut(raw[:colon], ";")
+	if strings.ContainsAny(name, `"`) {
+		return false
+	}
+	if group, property, grouped := strings.Cut(name, "."); grouped {
+		return isToken(group) && isToken(property)
+	}
+	return isToken(name)
+}
+
+func isToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateSubmitted applies Validate and also refuses a card holding a line
+// that is not a content line. Validate tolerates such lines because a card
+// already stored may hold them, and it must still be readable, editable and
+// exportable; a card a client submits now is held to the grammar.
+func ValidateSubmitted(data string, requireUID bool) error {
+	s, err := Inspect(data, requireUID)
+	if err != nil {
+		return err
+	}
+	if s.NonContentLines > 0 {
+		return malformed("VCARD contains a line that is not a content line")
+	}
+	return nil
 }
 
 // Validate applies the rules every stored card is held to: one whole VCARD

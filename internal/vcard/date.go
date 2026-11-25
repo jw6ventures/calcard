@@ -84,10 +84,18 @@ func (d Date) Format(version string) string {
 }
 
 // ParseDateProperty reads the date a BDAY or ANNIVERSARY line names. A
-// date-time names the date it falls on; a VALUE=text value names none. Apple
+// date-time names the date it falls on; a VALUE=text value, or a calendar other
+// than the Gregorian, names none. Apple
 // clients cannot write a year-less date, so they write a stand-in year and
 // name it in X-APPLE-OMIT-YEAR; that year, and year 0000, read as omitted.
 func ParseDateProperty(line Line) (Date, bool) {
+	// RFC 6350 Section 5.8: a property in a calendar the reader does not
+	// understand is ignored, and only the Gregorian calendar is understood.
+	for _, value := range line.ParamValues("CALSCALE") {
+		if !strings.EqualFold(value, "gregorian") {
+			return Date{}, false
+		}
+	}
 	for _, value := range line.ParamValues("VALUE") {
 		if strings.EqualFold(value, "text") {
 			return Date{}, false

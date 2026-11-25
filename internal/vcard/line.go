@@ -81,6 +81,24 @@ func (l Line) ParamValues(name string) []string {
 	return values
 }
 
+// PreferenceRank reads how strongly the line is preferred, 1 being the most
+// preferred: the PREF parameter of RFC 6350 Section 5.3 when it holds a rank
+// from 1 to 100, else the TYPE=PREF marker of RFC 2426, which is rank 1. A line
+// that is not marked reports false.
+func (l Line) PreferenceRank() (int, bool) {
+	for _, value := range l.ParamValues("PREF") {
+		if rank, ok := digits(strings.TrimSpace(value)); ok && rank >= 1 && rank <= 100 {
+			return rank, true
+		}
+	}
+	for _, value := range l.ParamValues("TYPE") {
+		if strings.EqualFold(strings.TrimSpace(value), "PREF") {
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
 // WithoutParam returns the line with every instance of the named parameter
 // removed.
 func (l Line) WithoutParam(name string) Line {

@@ -99,7 +99,7 @@ func (h *Handler) withoutOccurrence(raw string, object []string, components [][]
 	target, targetRead := readOccurrence(keyPart, value, times)
 	identity := []string{strings.Replace(exdateLine, "EXDATE", "RECURRENCE-ID", 1)}
 	for _, component := range components {
-		if utils.SameRecurrenceID(component, identity) {
+		if utils.SameRecurrenceIDIn(component, identity, times.ResolvePropertyTime) {
 			if moved := h.anchoredAtNextInstance(raw, object, component, times); moved != nil {
 				remaining = append(remaining, moved)
 			}
@@ -206,12 +206,14 @@ type overrideSource struct {
 	// instance is the schedule the instance had, when previous is the override
 	// governing it; nil when the expansion does not tell.
 	instance *schedule
+	// times reads the dates of the object the components come from.
+	times *ical.ObjectTimes
 }
 
 // replacesPrevious reports whether edited is the override previous is: an
 // override of the same instance.
 func (s overrideSource) replacesPrevious(edited []string) bool {
-	return firstPropertyLine(s.previous, "RECURRENCE-ID") != "" && utils.SameRecurrenceID(s.previous, edited)
+	return firstPropertyLine(s.previous, "RECURRENCE-ID") != "" && utils.SameRecurrenceIDIn(s.previous, edited, s.times.ResolvePropertyTime)
 }
 
 // overrideSourceOf is what the override edited, built by an occurrence edit,
@@ -220,8 +222,8 @@ func (s overrideSource) replacesPrevious(edited []string) bool {
 // one, else the latest override of this and every later instance anchored at or
 // before it, else the master. previous is nil when there is none.
 func (h *Handler) overrideSourceOf(raw string, object []string, components [][]string, edited []string) overrideSource {
-	var source overrideSource
 	times := ical.NewObjectTimes(object, nil, nil)
+	source := overrideSource{times: times}
 	target, targetRead := overrideInstance(edited, times)
 	var governing []string
 	var anchor time.Time
@@ -231,7 +233,7 @@ func (h *Handler) overrideSourceOf(raw string, object []string, components [][]s
 			if source.master == nil {
 				source.master = component
 			}
-		case utils.SameRecurrenceID(component, edited):
+		case utils.SameRecurrenceIDIn(component, edited, times.ResolvePropertyTime):
 			source.previous = component
 		default:
 			properties, _ := splitComponentBody(component)

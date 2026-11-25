@@ -347,8 +347,9 @@ func TestProppatchCalendarColorPersistsChange(t *testing.T) {
 	if updated == nil || updated.Color == nil || *updated.Color != "#22CC88FF" {
 		t.Fatalf("expected PROPPATCH to persist color, got %#v", updated)
 	}
-	// PROPPATCH echoes the Request-URI, which carried no trailing slash.
-	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5")
+	// RFC 4918 §5.2 and §8.3: PROPPATCH names the collection the slashless
+	// Request-URI reached by its trailing-slash href.
+	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5/")
 	resp.assertPropValue(t, qn(nsAppleICal, "calendar-color"), http.StatusOK, "")
 	resp.assertPropstatNames(t, http.StatusOK, qn(nsAppleICal, "calendar-color"))
 }
@@ -388,8 +389,9 @@ func TestProppatchCalendarColorRemoveClearsChange(t *testing.T) {
 	if updated == nil || updated.Color != nil {
 		t.Fatalf("expected PROPPATCH remove to clear color, got %#v", updated)
 	}
-	// PROPPATCH echoes the Request-URI, which carried no trailing slash.
-	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5")
+	// RFC 4918 §5.2 and §8.3: PROPPATCH names the collection the slashless
+	// Request-URI reached by its trailing-slash href.
+	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5/")
 	resp.assertPropValue(t, qn(nsAppleICal, "calendar-color"), http.StatusOK, "")
 	resp.assertPropstatNames(t, http.StatusOK, qn(nsAppleICal, "calendar-color"))
 }
