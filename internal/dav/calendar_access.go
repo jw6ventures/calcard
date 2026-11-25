@@ -80,10 +80,18 @@ func (h *DavServer) calendarPrivilegeContextFor(ctx context.Context, user *store
 	if cal == nil {
 		return nil, nil
 	}
-	if canonicalPath, err := h.canonicalDAVPath(ctx, user, cleanPath); err == nil && canonicalPath != "" {
-		cleanPath = canonicalPath
-	} else if err != nil {
+	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
+	if err != nil {
 		return nil, err
+	}
+	return h.calendarPrivilegeContextAt(ctx, user, cal, decisionPath)
+}
+
+// calendarPrivilegeContextAt is the privilege context of cal's resource at
+// the canonical decisionPath: the calendar's own path or one of its members'.
+func (h *DavServer) calendarPrivilegeContextAt(ctx context.Context, user *store.User, cal *store.Calendar, decisionPath string) (*calendarPrivilegeContext, error) {
+	if cal == nil {
+		return nil, nil
 	}
 	// A calendar is never a principal resource, so DAV:self cannot resolve here;
 	// its owner is the row's user, which costs nothing to name.
@@ -97,7 +105,7 @@ func (h *DavServer) calendarPrivilegeContextFor(ctx context.Context, user *store
 
 	hasACLStore := h != nil && h.store != nil && h.store.ACLEntries != nil
 	if hasACLStore {
-		entries, err := h.aclEntriesForResource(ctx, cleanPath)
+		entries, err := h.aclEntriesForResource(ctx, decisionPath)
 		if err != nil {
 			return nil, err
 		}
@@ -105,8 +113,8 @@ func (h *DavServer) calendarPrivilegeContextFor(ctx context.Context, user *store
 		pc.hasApplicable = acl.HasApplicablePrincipal(entries, pc.principals)
 	}
 
-	collectionPath := calendarCollectionPath(cleanPath)
-	pc.sameCollection = collectionPath == cleanPath
+	collectionPath := calendarCollectionPath(decisionPath)
+	pc.sameCollection = collectionPath == decisionPath
 	if !pc.sameCollection && hasACLStore {
 		entries, err := h.aclEntriesForResource(ctx, collectionPath)
 		if err != nil {
@@ -206,6 +214,17 @@ func (h *DavServer) requireCalendarPrivilege(ctx context.Context, user *store.Us
 	return requirePrivilegeDecision(h.calendarPrivilegeDecision(ctx, user, cal, cleanPath, privilege))
 }
 
+// requireCalendarPrivilegeAt is requireCalendarPrivilege at the canonical
+// decisionPath.
+func (h *DavServer) requireCalendarPrivilegeAt(ctx context.Context, user *store.User, cal *store.Calendar, decisionPath, privilege string) error {
+	pc, err := h.calendarPrivilegeContextAt(ctx, user, cal, decisionPath)
+	if err != nil || pc == nil {
+		return requirePrivilegeDecision(false, false, err)
+	}
+	allowed, denied := pc.decide(privilege)
+	return requirePrivilegeDecision(allowed, denied, nil)
+}
+
 func setCalendarPrivilege(privileges *store.CalendarPrivileges, name string) {
 	switch name {
 	case "read":
@@ -230,6 +249,12 @@ func (h *DavServer) calendarAccessForPath(ctx context.Context, user *store.User,
 	if err != nil {
 		return nil, err
 	}
+	return calendarAccessFromContext(user, cal, pc), nil
+}
+
+// calendarAccessFromContext is user's access to cal as pc, the privilege
+// context of one of its resources, decides it.
+func calendarAccessFromContext(user *store.User, cal *store.Calendar, pc *calendarPrivilegeContext) *store.CalendarAccess {
 	privileges := store.CalendarPrivileges{}
 	if pc != nil {
 		for _, name := range calendarPrivilegeNames {
@@ -246,7 +271,7 @@ func (h *DavServer) calendarAccessForPath(ctx context.Context, user *store.User,
 		Editor:             privileges.AllowsEventEditing(),
 		Privileges:         privileges,
 		PrivilegesResolved: true,
-	}, nil
+	}
 }
 
 // storedCalendarAccess returns the store's resolution of user's access to
@@ -270,26 +295,52 @@ func (h *DavServer) storedCalendarAccess(ctx context.Context, user *store.User, 
 }
 
 func (h *DavServer) loadCalendarWithPrivilege(ctx context.Context, user *store.User, id int64, cleanPath, privilege string) (*store.CalendarAccess, error) {
-	legacy, err := h.storedCalendarAccess(ctx, user, id)
+	legacy, cal, err := h.calendarForPrivilegeDecision(ctx, user, id)
 	if err != nil {
 		return nil, err
+	}
+	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	return h.calendarAccessAt(ctx, user, legacy, cal, decisionPath, privilege)
+}
+
+// calendarForPrivilegeDecision reads calendar id and user's stored access to
+// it, the calendar a stored share names when its row cannot be read alone.
+func (h *DavServer) calendarForPrivilegeDecision(ctx context.Context, user *store.User, id int64) (*store.CalendarAccess, *store.Calendar, error) {
+	legacy, err := h.storedCalendarAccess(ctx, user, id)
+	if err != nil {
+		return nil, nil, err
 	}
 	cal, err := h.getCalendar(ctx, id)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) || legacy == nil {
-			return nil, err
+			return nil, nil, err
 		}
 		cal = &legacy.Calendar
 	}
-	if err := h.requireCalendarPrivilege(ctx, user, cal, cleanPath, privilege); err != nil {
+	return legacy, cal, nil
+}
+
+// calendarAccessAt is user's access to cal, refused unless privilege is held
+// at the canonical decisionPath or, where the ACL decides nothing, by the
+// stored share legacy.
+func (h *DavServer) calendarAccessAt(ctx context.Context, user *store.User, legacy *store.CalendarAccess, cal *store.Calendar, decisionPath, privilege string) (*store.CalendarAccess, error) {
+	pc, err := h.calendarPrivilegeContextAt(ctx, user, cal, decisionPath)
+	if err != nil {
+		return nil, err
+	}
+	allowed, denied := false, false
+	if pc != nil {
+		allowed, denied = pc.decide(privilege)
+	}
+	if err := requirePrivilegeDecision(allowed, denied, nil); err != nil {
 		if !errors.Is(err, store.ErrNotFound) || legacy == nil || !legacy.EffectivePrivileges().Allows(privilege) {
 			return nil, err
 		}
 	}
-	access, err := h.calendarAccessForPath(ctx, user, cal, cleanPath)
-	if err != nil {
-		return nil, err
-	}
+	access := calendarAccessFromContext(user, cal, pc)
 	mergeCalendarAccessWithLegacy(access, legacy)
 	return access, nil
 }
@@ -298,8 +349,11 @@ func (h *DavServer) canAccessCalendarObject(ctx context.Context, user *store.Use
 	if cal == nil {
 		return false, nil
 	}
-	resourcePath := objectRequestPath(calendarPrefix, cal.ID, resourceName, ".ics")
-	if err := h.requireCalendarPrivilege(ctx, user, &cal.Calendar, resourcePath, privilege); err != nil {
+	decisionPath, err := memberDecisionPath(calendarPrefix, cal.ID, resourceName)
+	if err != nil {
+		return false, nil
+	}
+	if err := h.requireCalendarPrivilegeAt(ctx, user, &cal.Calendar, decisionPath, privilege); err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
 			return false, nil
 		}
@@ -309,15 +363,24 @@ func (h *DavServer) canAccessCalendarObject(ctx context.Context, user *store.Use
 }
 
 // loadCalendarForObjectRead loads calendar calendarID for a read of its object
-// resourceName at cleanPath, refusing it unless user may read both the
-// calendar there and the object, whose own ACL can deny what the calendar
-// grants.
-func (h *DavServer) loadCalendarForObjectRead(ctx context.Context, user *store.User, calendarID int64, resourceName, cleanPath string) (*store.CalendarAccess, error) {
-	cal, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, cleanPath, "read")
+// resourceName, refusing it unless user may read both the calendar and the
+// object, whose own ACL can deny what the calendar grants. Both are decided at
+// the object's canonical path, built from calendarID and resourceName
+// (memberDecisionPath) rather than from the Request-URI.
+func (h *DavServer) loadCalendarForObjectRead(ctx context.Context, user *store.User, calendarID int64, resourceName string) (*store.CalendarAccess, error) {
+	decisionPath, err := memberDecisionPath(calendarPrefix, calendarID, resourceName)
 	if err != nil {
 		return nil, err
 	}
-	if err := h.requireCalendarPrivilege(ctx, user, &cal.Calendar, objectRequestPath(calendarPrefix, cal.ID, resourceName, ".ics"), "read"); err != nil {
+	legacy, calendar, err := h.calendarForPrivilegeDecision(ctx, user, calendarID)
+	if err != nil {
+		return nil, err
+	}
+	cal, err := h.calendarAccessAt(ctx, user, legacy, calendar, decisionPath, "read")
+	if err != nil {
+		return nil, err
+	}
+	if err := h.requireCalendarPrivilegeAt(ctx, user, &cal.Calendar, decisionPath, "read"); err != nil {
 		return nil, err
 	}
 	return cal, nil
@@ -514,6 +577,12 @@ func newBatchedObjectACLDecider(user *store.User, ownerID int64, collectionPath 
 func (d *batchedObjectACLDecider) decide(resourceName, privilege string) (granted, denied, decided bool) {
 	if d == nil {
 		return false, false, false
+	}
+	// A member with no path of its own would be decided by the entries of the
+	// resource its path cleans to; it is refused to everyone, its owner too,
+	// so no listing advertises an href that cannot be fetched.
+	if !addressableMemberName(resourceName) {
+		return false, true, true
 	}
 	if d.owner {
 		return true, false, true

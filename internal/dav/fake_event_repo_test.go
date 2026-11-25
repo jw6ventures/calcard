@@ -30,10 +30,24 @@ type fakeEventRepo struct {
 	upsertCalls              int
 	batchResourceLookupCount int
 	listForCalendarCalls     int
-	pageLookupCount          int
-	// listPageErr fails every ListForCalendarPageAfter call when set.
+	// pageLookupCount counts the keyset page reads, with bodies or without.
+	pageLookupCount int
+	// listPageErr fails every ListForCalendarPageAfter and
+	// ListMetadataForCalendarPageAfter call when set.
 	listPageErr error
-	// listByResourceNamesErr fails every ListByResourceNames call when set.
+	// bodyPageLookupCount counts the ListForCalendarPageAfter calls, whose
+	// page carries every event's body; pageLookupCount counts them beside
+	// the ListMetadataForCalendarPageAfter calls.
+	bodyPageLookupCount int
+	// metadataLookupCount counts the reads that return events without their
+	// bodies: ListMetadataForCalendarPageAfter, ListMetadataByResourceNames
+	// and ListChangesAfter.
+	metadataLookupCount int
+	// bodyBatchBytes records, per ListByResourceNames call, the octets of the
+	// bodies it returned.
+	bodyBatchBytes []int
+	// listByResourceNamesErr fails every ListByResourceNames and
+	// ListMetadataByResourceNames call when set.
 	listByResourceNamesErr   error
 	overwriteMoveDeletedRepo *fakeDeletedResourceRepo
 	// tombstones holds the removals ListChangesAfter merges into the change
@@ -99,7 +113,33 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	if f.listByResourceNamesErr != nil {
 		return nil, f.listByResourceNamesErr
 	}
-	return fakeEventFields.byNames(f.events, calendarID, resourceNames), nil
+	events := fakeEventFields.byNames(f.events, calendarID, resourceNames)
+	size := 0
+	for _, event := range events {
+		size += len(event.RawICAL)
+	}
+	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
+	return events, nil
+}
+
+func (f *fakeEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
+	f.metadataLookupCount++
+	if f.listByResourceNamesErr != nil {
+		return nil, f.listByResourceNamesErr
+	}
+	return fakeEventMetadata(fakeEventFields.byNames(f.events, calendarID, resourceNames)), nil
+}
+
+// fakeEventMetadata reads events as the store's metadata reads return them:
+// no body or derived columns, and the body's size in BodySize.
+func fakeEventMetadata(events []store.Event) []store.Event {
+	for i := range events {
+		events[i].BodySize = len(events[i].RawICAL)
+		events[i].RawICAL = ""
+		events[i].Summary, events[i].Description, events[i].Location = nil, nil, nil
+		events[i].DTStart, events[i].DTEnd = nil, nil
+	}
+	return events
 }
 
 func (f *fakeEventRepo) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
@@ -108,6 +148,17 @@ func (f *fakeEventRepo) ListForCalendar(ctx context.Context, calendarID int64) (
 }
 
 func (f *fakeEventRepo) ListForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	f.bodyPageLookupCount++
+	return f.pageAfter(calendarID, afterID, limit, filter)
+}
+
+func (f *fakeEventRepo) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	f.metadataLookupCount++
+	events, err := f.pageAfter(calendarID, afterID, limit, filter)
+	return fakeEventMetadata(events), err
+}
+
+func (f *fakeEventRepo) pageAfter(calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
 	f.pageLookupCount++
 	if f.listPageErr != nil {
 		return nil, f.listPageErr
@@ -233,10 +284,11 @@ func (f *fakeEventRepo) ListByUIDs(ctx context.Context, calendarID int64, uids [
 }
 
 func (f *fakeEventRepo) ListChangesAfter(ctx context.Context, calendarID int64, after store.SyncCursor, removals bool, limit int) (store.SyncChanges[store.Event], error) {
+	f.metadataLookupCount++
 	if f.listChangesErr != nil {
 		return store.SyncChanges[store.Event]{}, f.listChangesErr
 	}
-	members := fakeEventFields.inCollection(f.events, calendarID)
+	members := fakeEventMetadata(fakeEventFields.inCollection(f.events, calendarID))
 	var tombstones []store.DeletedResource
 	if removals {
 		tombstones = f.tombstones.collectionTombstones("event", calendarID)
@@ -428,10 +480,18 @@ func (e *errorEventRepo) ListByResourceNames(ctx context.Context, calendarID int
 	return nil, errors.New("fail")
 }
 
+func (e *errorEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
+	return nil, errors.New("fail")
+}
+
 func (e *errorEventRepo) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
 	return nil, errors.New("fail")
 }
 func (e *errorEventRepo) ListForCalendarPageAfter(context.Context, int64, int64, int, store.EventFilter) ([]store.Event, error) {
+	return nil, errors.New("fail")
+}
+
+func (e *errorEventRepo) ListMetadataForCalendarPageAfter(context.Context, int64, int64, int, store.EventFilter) ([]store.Event, error) {
 	return nil, errors.New("fail")
 }
 

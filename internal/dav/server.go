@@ -128,14 +128,17 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 		writeStatusText(w, status)
 		return
 	}
-	if err := h.resolvePrimaryMemberName(r); err != nil {
-		writeServerFailure(w, err, "failed to resolve resource")
-		return
-	}
+	// The checks a path alone decides run before the member is resolved: a
+	// method the target does not serve is answered 405 with its Allow
+	// (RFC 9110 §15.5.6) whatever a collection lookup would have done.
 	if _, authenticated := auth.UserFromContext(r.Context()); authenticated {
 		if rejectBirthdayCalendarMutation(w, r) || h.refuseUnsupportedMethod(w, r) {
 			return
 		}
+	}
+	if err := h.resolvePrimaryMemberName(r); err != nil {
+		writeServerFailure(w, err, "failed to resolve resource")
+		return
 	}
 	if h.handleRegisteredMethod(w, r) {
 		return

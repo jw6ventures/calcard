@@ -138,8 +138,9 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 		ext, upper := domain.ext, strings.ToUpper(domain.ext)
 		members := []string{
 			"plain", "dav" + ext, "dav" + upper, "uid@example.com", "dotted.name", "trailing ", " leading", "a.b.c" + ext,
-			// No request can name a member whose stored name holds path
-			// segments, but its listing must not decide by another resource.
+			// No request can name a member whose stored name holds dot
+			// segments, and its listing refuses it whatever any ACL says, so it
+			// never decides by another resource's entries.
 			"x/../../5",
 		}
 		for _, name := range members {
@@ -158,6 +159,9 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 					if applies {
 						want["read"] = [2]bool{isGrant, !isGrant}
 						want["write-content"] = [2]bool{isGrant, !isGrant}
+					}
+					if !addressableMemberName(name) {
+						want = map[string][2]bool{"read": {false, true}, "write-content": {false, true}}
 					}
 					h := &DavServer{store: &store.Store{ACLEntries: &fakeACLRepo{entries: entries}}}
 					prefetched, err := h.prefetchACLEntries(context.Background(), user, []string{domain.collectionPath, objectStatePath(domain.collectionPath, name)})

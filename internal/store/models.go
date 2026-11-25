@@ -209,6 +209,12 @@ type Event struct {
 	AllDay        bool
 	LastModified  time.Time
 	WriteMetadata *EventWriteMetadata
+
+	// BodySize is the octet length of the stored RawICAL. Only the metadata
+	// reads -- ListMetadataForCalendarPageAfter, ListMetadataByResourceNames
+	// and ListChangesAfter -- set it, and they leave RawICAL empty, so a caller
+	// can size the reads of the bodies it then needs.
+	BodySize int
 }
 
 // EventWriteMetadata contains fields derived from RawICAL during validation.
@@ -299,6 +305,10 @@ type Contact struct {
 	PrimaryEmail  *string
 	Birthday      *time.Time
 	LastModified  time.Time
+
+	// BodySize is the octet length of the stored RawVCard, set only by the
+	// metadata reads, which leave RawVCard empty (see Event.BodySize).
+	BodySize int
 }
 
 // ContactFilter narrows ListForBookFiltered. Zero-value fields are ignored, so

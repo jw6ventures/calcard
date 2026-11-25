@@ -41,14 +41,23 @@ type EventRepository interface {
 	GetByUID(ctx context.Context, calendarID int64, uid string) (*Event, error)
 	GetByResourceName(ctx context.Context, calendarID int64, resourceName string) (*Event, error)
 	ListByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error)
+	// ListMetadataByResourceNames is ListByResourceNames without the bodies:
+	// each event carries its identity, ETag, LastModified and BodySize, and no
+	// RawICAL or derived columns.
+	ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error)
 	ListForCalendar(ctx context.Context, calendarID int64) ([]Event, error)
 	ListForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, f EventFilter) ([]Event, error)
+	// ListMetadataForCalendarPageAfter reads the page ListForCalendarPageAfter
+	// reads, as ListMetadataByResourceNames reads an event: without its body.
+	ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, f EventFilter) ([]Event, error)
 	ListForCalendarFiltered(ctx context.Context, calendarID int64, f EventFilter) ([]Event, error)
 	ListForCalendarPaginated(ctx context.Context, calendarID int64, limit, offset int) (*PaginatedResult[Event], error)
 	ListByUIDs(ctx context.Context, calendarID int64, uids []string) ([]Event, error)
 	// ListChangesAfter reads up to limit changes of the calendar's change
 	// stream following after, from one snapshot; tombstones are read only when
-	// removals is set.
+	// removals is set. Members are read as ListMetadataByResourceNames reads
+	// them, without their bodies, so a page of thousands of changes holds no
+	// stored object.
 	ListChangesAfter(ctx context.Context, calendarID int64, after SyncCursor, removals bool, limit int) (SyncChanges[Event], error)
 	ListRecentByUser(ctx context.Context, userID int64, limit int) ([]Event, error)
 	MaxLastModified(ctx context.Context, calendarID int64) (time.Time, error)
@@ -74,12 +83,17 @@ type ContactRepository interface {
 	GetByUID(ctx context.Context, addressBookID int64, uid string) (*Contact, error)
 	ListForBook(ctx context.Context, addressBookID int64) ([]Contact, error)
 	ListForBookPageAfter(ctx context.Context, addressBookID, afterID int64, limit int) ([]Contact, error)
+	// ListMetadataForBookPageAfter reads the page ListForBookPageAfter reads,
+	// each contact carrying its identity, ETag, LastModified and BodySize, and
+	// no RawVCard or derived columns.
+	ListMetadataForBookPageAfter(ctx context.Context, addressBookID, afterID int64, limit int) ([]Contact, error)
 	ListForBookFiltered(ctx context.Context, addressBookID int64, f ContactFilter) ([]Contact, error)
 	ListForBookPaginated(ctx context.Context, addressBookID int64, limit, offset int) (*PaginatedResult[Contact], error)
 	ListByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]Contact, error)
 	// ListChangesAfter reads up to limit changes of the address book's change
 	// stream following after, from one snapshot; tombstones are read only when
-	// removals is set.
+	// removals is set. Members are read as ListMetadataForBookPageAfter reads
+	// them, without their bodies.
 	ListChangesAfter(ctx context.Context, addressBookID int64, after SyncCursor, removals bool, limit int) (SyncChanges[Contact], error)
 	ListRecentByUser(ctx context.Context, userID int64, limit int) ([]Contact, error)
 	MaxLastModified(ctx context.Context, addressBookID int64) (time.Time, error)
@@ -87,6 +101,9 @@ type ContactRepository interface {
 	MoveToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName string) error
 	GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*Contact, error)
 	ListByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error)
+	// ListMetadataByResourceNames is ListByResourceNames without the bodies,
+	// as ListMetadataForBookPageAfter reads them.
+	ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error)
 	CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*Contact, error)
 }
 

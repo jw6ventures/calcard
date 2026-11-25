@@ -21,6 +21,10 @@ import (
 type resourceValidators struct {
 	httpcond.Validators
 	syncToken string
+	// unreadable reports that the requester may not read the resource, so its
+	// state, lock tokens included, is concealed from them as if it were not
+	// there.
+	unreadable bool
 }
 
 func eventValidators(event *store.Event) resourceValidators {
@@ -222,7 +226,7 @@ func (e *ifHeaderEvaluator) stateOf(tag string) (ifResourceState, error) {
 	if validators.syncToken != "" {
 		state.stateTokens[validators.syncToken] = struct{}{}
 	}
-	if err := e.addLockTokens(state.stateTokens, canonicalPath); err != nil {
+	if err := e.addLockTokens(state.stateTokens, canonicalPath, validators.unreadable); err != nil {
 		return ifResourceState{}, err
 	}
 	e.states[canonicalPath] = state
@@ -281,7 +285,9 @@ func (e *ifHeaderEvaluator) canonicalPath(resourcePath string) (string, bool, er
 
 // validatorsAt is the Request-URI's state as the handler read it when
 // canonicalPath is the Request-URI's, and otherwise resourcePath's as the
-// requester may read it.
+// requester may read it. The Request-URI's is never marked unreadable: the
+// handler has already authorized the request against it, so all of its lock
+// tokens match.
 func (e *ifHeaderEvaluator) validatorsAt(resourcePath, canonicalPath string) (resourceValidators, error) {
 	if e.requestPath == nil {
 		requestPath, ok, err := e.canonicalPath(path.Clean(e.r.URL.Path))
@@ -294,7 +300,9 @@ func (e *ifHeaderEvaluator) validatorsAt(resourcePath, canonicalPath string) (re
 		e.requestPath = &requestPath
 	}
 	if canonicalPath == *e.requestPath {
-		return e.requestURI, nil
+		validators := e.requestURI
+		validators.unreadable = false
+		return validators, nil
 	}
 	user, _ := auth.UserFromContext(e.r.Context())
 	return e.h.readableValidators(e.r.Context(), user, resourcePath)
@@ -303,10 +311,20 @@ func (e *ifHeaderEvaluator) validatorsAt(resourcePath, canonicalPath string) (re
 // addLockTokens adds the token of every active lock whose scope includes the
 // resource at canonicalPath. Whose lock it is does not matter here: §10.4.4
 // matches the token to the resource, and the lock checks decide whether the
-// requester may use it.
-func (e *ifHeaderEvaluator) addLockTokens(tokens map[string]struct{}, canonicalPath string) error {
+// requester may use it. On a resource the requester may not read, only their
+// own locks' tokens are added: matching a foreign token there would tell them
+// whether that lock is still active, state RFC 3744 §3.1 keeps from them.
+func (e *ifHeaderEvaluator) addLockTokens(tokens map[string]struct{}, canonicalPath string, unreadable bool) error {
 	if e.h.store == nil || e.h.store.Locks == nil {
 		return nil
+	}
+	var userID int64
+	if unreadable {
+		user, _ := auth.UserFromContext(e.r.Context())
+		if user == nil {
+			return nil
+		}
+		userID = user.ID
 	}
 	locks, err := e.h.locksForLookupPaths(e.r.Context(), lockLookupPaths(canonicalPath))
 	if err != nil {
@@ -314,6 +332,9 @@ func (e *ifHeaderEvaluator) addLockTokens(tokens map[string]struct{}, canonicalP
 	}
 	now := time.Now()
 	for i := range locks {
+		if unreadable && locks[i].UserID != userID {
+			continue
+		}
 		if !locks[i].ExpiresAt.Before(now) && lockScopeIncludes(&locks[i], canonicalPath) {
 			tokens[locks[i].Token] = struct{}{}
 		}
@@ -334,7 +355,7 @@ func (h *DavServer) readableValidators(ctx context.Context, user *store.User, cl
 	case target.Domain == davPathUnknown || (target.Valid && target.CollectionSegment == ""):
 		return resourceValidators{Validators: httpcond.Validators{Exists: strings.HasPrefix(target.CleanPath, "/dav")}}, nil
 	case !target.Valid:
-		return resourceValidators{}, nil
+		return resourceValidators{unreadable: true}, nil
 	case target.Domain == davPathCalendar && target.Resource:
 		return h.readableEventValidators(ctx, user, cleanPath)
 	case target.Domain == davPathCalendar:
@@ -349,14 +370,14 @@ func (h *DavServer) readableValidators(ctx context.Context, user *store.User, cl
 func (h *DavServer) readableEventValidators(ctx context.Context, user *store.User, cleanPath string) (resourceValidators, error) {
 	calendarID, resourceName, _, err := h.parseCalendarResourcePath(ctx, user, cleanPath)
 	if err != nil || h.store.Events == nil {
-		return resourceValidators{}, absentOnLookupFailure(err)
+		return refusedValidators(err)
 	}
 	if calendarID == birthdayCalendarID {
 		event, err := h.birthdayEvent(ctx, user, resourceName)
 		return eventValidators(event), err
 	}
-	if _, err := h.loadCalendarForObjectRead(ctx, user, calendarID, resourceName, cleanPath); err != nil {
-		return resourceValidators{}, absentOnLookupFailure(err)
+	if _, err := h.loadCalendarForObjectRead(ctx, user, calendarID, resourceName); err != nil {
+		return refusedValidators(err)
 	}
 	event, err := h.store.Events.GetByResourceName(ctx, calendarID, resourceName)
 	return eventValidators(event), err
@@ -365,10 +386,10 @@ func (h *DavServer) readableEventValidators(ctx context.Context, user *store.Use
 func (h *DavServer) readableContactValidators(ctx context.Context, user *store.User, cleanPath string) (resourceValidators, error) {
 	addressBookID, resourceName, _, err := h.parseAddressBookResourcePath(ctx, user, cleanPath)
 	if err != nil || h.store.Contacts == nil {
-		return resourceValidators{}, absentOnLookupFailure(err)
+		return refusedValidators(err)
 	}
-	if _, err := h.loadAddressBookWithPrivilege(ctx, user, addressBookID, cleanPath, "read"); err != nil {
-		return resourceValidators{}, absentOnLookupFailure(err)
+	if _, err := h.loadAddressBookForObjectRead(ctx, user, addressBookID, resourceName); err != nil {
+		return refusedValidators(err)
 	}
 	contact, err := h.store.Contacts.GetByResourceName(ctx, addressBookID, resourceName)
 	return contactValidators(contact), err
@@ -377,18 +398,18 @@ func (h *DavServer) readableContactValidators(ctx context.Context, user *store.U
 func (h *DavServer) readableCalendarValidators(ctx context.Context, user *store.User, segment, cleanPath string) (resourceValidators, error) {
 	calendarID, ok, err := h.resolveCalendarID(ctx, user, segment)
 	if err != nil || !ok {
-		return resourceValidators{}, absentOnLookupFailure(err)
+		return refusedValidators(err)
 	}
 	if calendarID == birthdayCalendarID {
 		if user == nil {
-			return resourceValidators{}, nil
+			return resourceValidators{unreadable: true}, nil
 		}
 		state, err := h.birthdayCollectionState(ctx, user.ID)
 		return collectionValidators(state.syncToken()), err
 	}
 	cal, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, cleanPath, "read")
 	if err != nil {
-		return resourceValidators{}, absentOnLookupFailure(err)
+		return refusedValidators(err)
 	}
 	return collectionValidators(buildSyncToken("cal", cal.ID, cal.UpdatedAt)), nil
 }
@@ -396,13 +417,20 @@ func (h *DavServer) readableCalendarValidators(ctx context.Context, user *store.
 func (h *DavServer) readableAddressBookValidators(ctx context.Context, user *store.User, segment, cleanPath string) (resourceValidators, error) {
 	addressBookID, ok, err := h.resolveAddressBookID(ctx, user, segment)
 	if err != nil || !ok {
-		return resourceValidators{}, absentOnLookupFailure(err)
+		return refusedValidators(err)
 	}
 	book, err := h.loadAddressBookWithPrivilege(ctx, user, addressBookID, cleanPath, "read")
 	if err != nil {
-		return resourceValidators{}, absentOnLookupFailure(err)
+		return refusedValidators(err)
 	}
 	return collectionValidators(buildSyncToken("card", book.ID, book.UpdatedAt)), nil
+}
+
+// refusedValidators is the state of a resource whose lookup or read check
+// failed with err: no state, marked unreadable, and err kept only when it is a
+// failure to read the store.
+func refusedValidators(err error) (resourceValidators, error) {
+	return resourceValidators{unreadable: true}, absentOnLookupFailure(err)
 }
 
 // absentOnLookupFailure keeps err when it is a failure to read the store, and

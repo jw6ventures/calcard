@@ -146,6 +146,29 @@ func memberNameFromSegment(segment string, domain davPathDomain) string {
 	return segment
 }
 
+// addressableMemberName reports whether a stored member name has a path of
+// its own: that the decoded href naming it, and the state path its ACL
+// entries, locks and dead properties are kept at (MemberStatePath), survive
+// path cleaning unaltered. A name holding no slash is one segment and does;
+// ValidMemberName and refusedMemberName rule on "." and "..". A name holding a
+// slash, which only a release before store.ValidMemberName could store, does
+// only when every part between its slashes is a segment other than "", "."
+// and "..": team/alice does, while team/../event is event once cleaned and
+// team//alice is team/alice. Such a member would be authorized at the path
+// of the other resource its own cleans to, so it is served at no URL and
+// listed nowhere; the row must be renamed to be reached again.
+func addressableMemberName(name string) bool {
+	if !strings.Contains(name, "/") {
+		return true
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func parsedDAVTarget(ctx context.Context, rawPath string) davTarget {
 	cleanPath := cleanDAVPath(rawPath)
 	if state := davRequestStateFromContext(ctx); state != nil {
@@ -225,6 +248,11 @@ func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, 
 		return false, nil
 	}
 	for _, candidate := range []string{name, legacy} {
+		// A legacy reading of the segment that has no path of its own is no
+		// member the URL can name: a/..b never answers for the member a/.
+		if !addressableMemberName(candidate) {
+			continue
+		}
 		found, err := exists(candidate)
 		if err != nil {
 			return "", err
@@ -808,7 +836,7 @@ func parseEscapedResourcePath(cleanPath, prefix string) (string, string, bool) {
 	if err != nil || segment == "" || strings.Contains(segment, "/") {
 		return "", "", false
 	}
-	if memberNameFromSegment(memberSegment, domainForPrefix(prefix)) == "" {
+	if name := memberNameFromSegment(memberSegment, domainForPrefix(prefix)); name == "" || !addressableMemberName(name) {
 		return "", "", false
 	}
 	return segment, memberSegment, true
@@ -827,6 +855,10 @@ func parseEscapedResourcePath(cleanPath, prefix string) (string, string, bool) {
 //     slash, which listings report so. It is served for reading only: the
 //     handlers that change a member find its collection from the decoded path,
 //     and new names holding a slash are refused anyway (store.ValidMemberName).
+//     A name with an empty, "." or ".." part between its slashes has no path
+//     of its own (addressableMemberName): its decoded path cleans to another
+//     resource's, whose ACL every privilege check would read, so it names
+//     nothing to any method.
 //
 // A trailing slash after an object resource's name is likewise another URI
 // than the object's (RFC 3986 §6), and one no collection here can be created
@@ -841,6 +873,8 @@ func unservableTargetStatus(r *http.Request) int {
 		return 0
 	}
 	switch {
+	case request.Resource && strings.Contains(request.MemberSegment, "/") && !addressableMemberName(request.ResourceName):
+		return http.StatusNotFound
 	case request.Resource && strings.Contains(request.MemberSegment, "/"):
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, "PROPFIND", "REPORT", http.MethodOptions:

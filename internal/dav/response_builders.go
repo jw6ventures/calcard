@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -181,10 +182,109 @@ func rawCalendarResourceReportResponsesLimit(ctx context.Context, base string, e
 
 func rawCalendarResourceReportResponse(href string, event store.Event, projection calendarDataProjection) response {
 	rawData, err := filterICalendarData(event.RawICAL, projection)
-	if err != nil {
+	return calendarDataResponse(href, event.ETag, rawData, err == nil)
+}
+
+// calendarDataResponse is the response carrying a calendar object's projected
+// data, or the 500 a projection that failed answers for that resource alone.
+func calendarDataResponse(href, etag, data string, projected bool) response {
+	if !projected {
 		return response{Href: href, Status: "HTTP/1.1 500 Internal Server Error"}
 	}
-	return resourceResponse(href, etagProp(event.ETag, rawData, true))
+	return resourceResponse(href, etagProp(etag, data, true))
+}
+
+// calendarReportResourceResponse builds the response a calendar REPORT gives
+// event. The calendar data is projected only when dataSent
+// (calendarDataSent): data the selection drops is never sent, so it is neither
+// projected nor kept, and event may then be read without its body.
+func calendarReportResourceResponse(href string, event store.Event, projection calendarDataProjection, dataSent bool) response {
+	if !dataSent {
+		return resourceResponse(href, etagProp(event.ETag, "", true))
+	}
+	return rawCalendarResourceReportResponse(href, event, projection)
+}
+
+// addressDataBuilt reports whether buildAddressObjectReportResponse builds a
+// response carrying the card's data: without any DAV:prop, or with
+// CARDDAV:address-data selected. Otherwise the card may be read without its
+// body.
+func addressDataBuilt(req *reportProp, topLevelAddressData *addressDataQuery) bool {
+	return req == nil || effectiveAddressDataRequest(req, topLevelAddressData) != nil
+}
+
+// reportBatches splits the members a REPORT answers for into the runs it
+// builds and finishes together, in order. With bodies set each run is also
+// one read of the members' stored bodies, sized by the BodySize the metadata
+// read gave: at most multistatusPageSize members whose bodies together stay
+// within maxBytes, or a single member larger than that.
+func reportBatches[T any](members []T, bodySize func(T) int, bodies bool, maxBytes int) [][]T {
+	var batches [][]T
+	start, size := 0, 0
+	for i, member := range members {
+		next := 0
+		if bodies {
+			next = bodySize(member)
+		}
+		if i > start && (i-start >= multistatusPageSize || size+next > maxBytes) {
+			batches = append(batches, members[start:i])
+			start, size = i, 0
+		}
+		size += next
+	}
+	if start < len(members) {
+		batches = append(batches, members[start:])
+	}
+	return batches
+}
+
+func eventBodySize(event store.Event) int { return event.BodySize }
+
+func contactBodySize(contact store.Contact) int { return contact.BodySize }
+
+// readEventBodies reads the stored objects of events, a run reportBatches
+// formed from a metadata read, in one repository call, and returns them in
+// the order of events. An event the read no longer finds -- deleted since its
+// metadata was read -- is left out; one written since is returned as it now
+// is, its entity tag and data read together.
+func (h *DavServer) readEventBodies(ctx context.Context, calendarID int64, events []store.Event) ([]store.Event, error) {
+	names := make([]string, len(events))
+	for i := range events {
+		names[i] = eventResourceName(events[i])
+	}
+	bodies, err := h.store.Events.ListByResourceNames(ctx, calendarID, names)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch events: %w", err)
+	}
+	return inNameOrder(bodies, names, eventResourceName), nil
+}
+
+// readContactBodies is readEventBodies for contacts.
+func (h *DavServer) readContactBodies(ctx context.Context, addressBookID int64, contacts []store.Contact) ([]store.Contact, error) {
+	names := make([]string, len(contacts))
+	for i := range contacts {
+		names[i] = contactResourceName(contacts[i])
+	}
+	bodies, err := h.store.Contacts.ListByResourceNames(ctx, addressBookID, names)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch contacts: %w", err)
+	}
+	return inNameOrder(bodies, names, contactResourceName), nil
+}
+
+// inNameOrder orders rows as names lists them, leaving out a name no row has.
+func inNameOrder[T any](rows []T, names []string, name func(T) string) []T {
+	byName := make(map[string]int, len(rows))
+	for i := range rows {
+		byName[name(rows[i])] = i
+	}
+	ordered := make([]T, 0, len(names))
+	for _, n := range names {
+		if i, ok := byName[n]; ok {
+			ordered = append(ordered, rows[i])
+		}
+	}
+	return ordered
 }
 
 // propfindRequestForReport turns a report's property selector into the
@@ -213,26 +313,72 @@ func propfindRequestForReport(selector propertySelector, calendarData bool, addr
 	return &propfindRequest{Prop: query}
 }
 
-func (h *DavServer) finishReportResponses(ctx context.Context, user *store.User, responses []response, selector propertySelector, calendarData bool, addressData *addressDataQuery) ([]response, error) {
-	responses, limitExceeded := h.capMultistatusResponses(responses)
-	if limitExceeded {
-		return responses, nil
-	}
+// reportResponseFinisher puts a REPORT's responses into the form the answer
+// carries them in: decorated with the computed and dead properties the
+// selection names, then filtered to it. A report finishes its responses a
+// batch at a time as it builds them, so the octets it charges to the
+// multistatus byte budget, and the memory it holds, are those of the answer
+// rather than of the resources as stored.
+type reportResponseFinisher struct {
+	h    *DavServer
+	user *store.User
+	// request is the selection as a PROPFIND body, nil when the report names
+	// no DAV:allprop, DAV:propname or DAV:prop.
+	request *propfindRequest
+	// dropPropstats is set for a calendar report selecting no properties,
+	// whose resource responses carry their status alone.
+	dropPropstats bool
+	// decorate says whether the selection names a property
+	// decoratePropfindResponses supplies (reportNeedsDecoration); mask says
+	// which, and whether dead properties are read for it.
+	decorate bool
+	mask     propDecorationMask
+}
+
+// newReportResponseFinisher builds the finisher for a report's selection.
+// calendarData and addressData are a top-level CALDAV:calendar-data or
+// CARDDAV:address-data the selection answers as if DAV:prop named it; calendar
+// marks a calendar report, whose responses selecting no properties drop them.
+func (h *DavServer) newReportResponseFinisher(user *store.User, selector propertySelector, calendarData bool, addressData *addressDataQuery, calendar bool) *reportResponseFinisher {
 	request := propfindRequestForReport(selector, calendarData, addressData)
-	if request == nil {
-		return responses, nil
+	return &reportResponseFinisher{
+		h:             h,
+		user:          user,
+		request:       request,
+		dropPropstats: calendar && !selector.AllProp && !selector.PropName && selector.Prop == nil,
+		decorate:      reportNeedsDecoration(request),
+		mask:          reportDecorationMask(request),
 	}
-	if err := h.decoratePropfindResponses(ctx, nil, user, responses, decorationMaskFor(request)); err != nil {
-		return nil, err
+}
+
+// finish puts responses into their final form in place.
+func (f *reportResponseFinisher) finish(ctx context.Context, responses []response) error {
+	if f.dropPropstats {
+		for i := range responses {
+			if len(responses[i].Propstat) == 0 {
+				continue
+			}
+			responses[i].Propstat = nil
+			responses[i].Status = httpStatusOK
+		}
+		return nil
+	}
+	if f.request == nil || len(responses) == 0 {
+		return nil
+	}
+	if f.decorate {
+		if err := f.h.decoratePropfindResponses(ctx, nil, f.user, responses, f.mask); err != nil {
+			return err
+		}
 	}
 	switch {
-	case request.AllProp != nil:
+	case f.request.AllProp != nil:
 		// RFC 4918 §9.1 allprop, with the CalDAV and CardDAV exclusions the two
 		// specifications state for it; CALDAV:calendar-data is a report
 		// selector rather than a property, so it goes too.
 		stripCalendarAllprop(responses)
 		stripAddressBookAllprop(responses)
-	case request.PropName != nil:
+	case f.request.PropName != nil:
 		for i := range responses {
 			if len(responses[i].Propstat) != 0 {
 				responses[i] = propnamePropfindResponse(responses[i])
@@ -241,28 +387,76 @@ func (h *DavServer) finishReportResponses(ctx context.Context, user *store.User,
 	default:
 		for i := range responses {
 			if len(responses[i].Propstat) != 0 {
-				filtered, err := filterPropfindResponse(ctx, responses[i], request)
+				filtered, err := filterPropfindResponse(ctx, responses[i], f.request)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				responses[i] = filtered
 			}
 		}
 	}
-	return responses, nil
+	return nil
+}
+
+// reportResponseBuilder collects the responses a REPORT answers with, each
+// finished, and charged to the multistatus byte budget, as it is added.
+type reportResponseBuilder struct {
+	finisher  *reportResponseFinisher
+	budget    *multistatusByteBudget
+	responses []response
+}
+
+func (h *DavServer) newReportResponseBuilder(finisher *reportResponseFinisher) *reportResponseBuilder {
+	return &reportResponseBuilder{finisher: finisher, budget: h.newMultistatusByteBudget()}
+}
+
+// add finishes batch and keeps its responses in order, charging each to the
+// budget. It stops at the first response past the budget with
+// errMultistatusTooLarge, keeping that response, so a sync page knows how
+// many it built before the ceiling; the rest of the batch is dropped.
+func (b *reportResponseBuilder) add(ctx context.Context, batch []response) error {
+	if err := b.finisher.finish(ctx, batch); err != nil {
+		return err
+	}
+	for _, resp := range batch {
+		b.responses = append(b.responses, resp)
+		if err := b.budget.spend(resp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keep finishes batch and keeps it uncharged: responses the answer may still
+// trim away, which the encoder's ceiling bounds if they stay.
+func (b *reportResponseBuilder) keep(ctx context.Context, batch []response) error {
+	if err := b.finisher.finish(ctx, batch); err != nil {
+		return err
+	}
+	b.responses = append(b.responses, batch...)
+	return nil
+}
+
+// finishReportResponses finishes a report's responses built whole, as
+// reportResponseFinisher finishes them a batch at a time. A set past the
+// response limit is returned as it is, for the caller to refuse.
+func (h *DavServer) finishReportResponses(ctx context.Context, user *store.User, responses []response, selector propertySelector, calendarData bool, addressData *addressDataQuery) ([]response, error) {
+	return h.finishBuiltReportResponses(ctx, responses, h.newReportResponseFinisher(user, selector, calendarData, addressData, false))
 }
 
 func (h *DavServer) finishCalendarReportResponses(ctx context.Context, user *store.User, responses []response, selector propertySelector, calendarData bool) ([]response, error) {
-	if !selector.AllProp && !selector.PropName && selector.Prop == nil {
-		for i := range responses {
-			if len(responses[i].Propstat) == 0 {
-				continue
-			}
-			responses[i].Propstat = nil
-			responses[i].Status = httpStatusOK
-		}
+	return h.finishBuiltReportResponses(ctx, responses, h.newReportResponseFinisher(user, selector, calendarData, nil, true))
+}
+
+func (h *DavServer) finishBuiltReportResponses(ctx context.Context, responses []response, finisher *reportResponseFinisher) ([]response, error) {
+	responses, limitExceeded := h.capMultistatusResponses(responses)
+	if limitExceeded {
+		return responses, nil
 	}
-	return h.finishReportResponses(ctx, user, responses, selector, calendarData, nil)
+	if err := finisher.finish(ctx, responses); err != nil {
+		return nil, err
+	}
+	return responses, nil
 }
 
 func addressBookResourceResponsesLimit(base string, contacts []store.Contact, limit int) []response {

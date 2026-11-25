@@ -1452,6 +1452,29 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	}
 	return out, nil
 }
+
+// ListMetadataByResourceNames reads ListByResourceNames' events without their
+// bodies, as the store does.
+func (f *fakeEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
+	events, err := f.ListByResourceNames(ctx, calendarID, resourceNames)
+	return eventsWithoutBodies(events), err
+}
+
+// ListMetadataForCalendarPageAfter reads ListForCalendarPageAfter's page
+// without the events' bodies, as the store does.
+func (f *fakeEventRepo) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	events, err := f.ListForCalendarPageAfter(ctx, calendarID, afterID, limit, filter)
+	return eventsWithoutBodies(events), err
+}
+
+func eventsWithoutBodies(events []store.Event) []store.Event {
+	result := make([]store.Event, len(events))
+	for i, event := range events {
+		event.BodySize, event.RawICAL = len(event.RawICAL), ""
+		result[i] = event
+	}
+	return result
+}
 func (f *fakeEventRepo) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
 	var out []store.Event
 	for _, ev := range f.events {

@@ -49,6 +49,14 @@ func Present(header http.Header) bool {
 // If-Modified-Since is read for no other method. The caller decides, by
 // §13.2.1, whether the request would succeed without its preconditions before
 // asking.
+//
+// A malformed If-None-Match (see parseList) is not read as a list that may or
+// may not match, since a "*" past its garbage would go unread and a
+// create-only write would overwrite. For a method other than GET and HEAD it
+// fails; GET and HEAD, which change nothing, ignore it as an invalid field
+// (§5.5) and are decided as if it were absent, so garbage never earns a 304.
+// A malformed If-Match already fails unless a well-formed tag ahead of the
+// garbage matches.
 func Evaluate(header http.Header, method string, resource Validators) Result {
 	safe := method == http.MethodGet || method == http.MethodHead
 	if ifMatch := ListField(header, "If-Match"); ifMatch != "" {
@@ -58,11 +66,20 @@ func Evaluate(header http.Header, method string, resource Validators) Result {
 	} else if since, ok := conditionDate(header.Get("If-Unmodified-Since"), resource); ok && modifiedAfter(resource, since) {
 		return PreconditionFailed
 	}
-	if ifNoneMatch := ListField(header, "If-None-Match"); ifNoneMatch != "" {
-		if resource.Exists && ListMatches(ifNoneMatch, resource.ETag, true) {
+	var ifNoneMatch []member
+	present, wellFormed := false, true
+	if value := ListField(header, "If-None-Match"); value != "" {
+		present = true
+		ifNoneMatch, wellFormed = parseList(value)
+	}
+	switch {
+	case present && !wellFormed && !safe:
+		return PreconditionFailed
+	case present && wellFormed:
+		if resource.Exists && membersMatch(ifNoneMatch, resource.ETag, true) {
 			return failedFor(safe)
 		}
-	} else if safe {
+	case safe:
 		if since, ok := conditionDate(header.Get("If-Modified-Since"), resource); ok && !modifiedAfter(resource, since) {
 			return NotModified
 		}

@@ -84,6 +84,31 @@ func (h *DavServer) loadAddressBookWithPrivilege(ctx context.Context, user *stor
 	return book, nil
 }
 
+// loadAddressBookForObjectRead loads address book addressBookID for a read of
+// its object resourceName, refusing it unless user may read the object, whose
+// own ACL can deny what the address book grants. The read is decided at the
+// object's canonical path, built from addressBookID and resourceName
+// (memberDecisionPath) rather than from the Request-URI.
+func (h *DavServer) loadAddressBookForObjectRead(ctx context.Context, user *store.User, addressBookID int64, resourceName string) (*store.AddressBook, error) {
+	decisionPath, err := memberDecisionPath(addressBookPrefix, addressBookID, resourceName)
+	if err != nil {
+		return nil, err
+	}
+	book, err := h.getAddressBook(ctx, addressBookID)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := h.addressBookPrivilegeContextAt(ctx, user, book, decisionPath)
+	if err != nil {
+		return nil, err
+	}
+	allowed, denied := pc.decide("read")
+	if err := requirePrivilegeDecision(allowed, denied, nil); err != nil {
+		return nil, err
+	}
+	return book, nil
+}
+
 // addressBookPrivilegeNames is every privilege an address-book access decision
 // can resolve, in DAV:acl document order.
 var addressBookPrivilegeNames = []string{"read", "write", "write-content", "write-properties", "bind", "unbind"}
@@ -109,10 +134,19 @@ func (h *DavServer) addressBookPrivilegeContextFor(ctx context.Context, user *st
 	if book == nil {
 		return nil, nil
 	}
-	if canonicalPath, err := h.canonicalDAVPath(ctx, user, cleanPath); err == nil && canonicalPath != "" {
-		cleanPath = canonicalPath
-	} else if err != nil {
+	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
+	if err != nil {
 		return nil, err
+	}
+	return h.addressBookPrivilegeContextAt(ctx, user, book, decisionPath)
+}
+
+// addressBookPrivilegeContextAt is the privilege context of book's resource
+// at the canonical decisionPath: the address book's own path or one of its
+// members'.
+func (h *DavServer) addressBookPrivilegeContextAt(ctx context.Context, user *store.User, book *store.AddressBook, decisionPath string) (*addressBookPrivilegeContext, error) {
+	if book == nil {
+		return nil, nil
 	}
 	// An address book is never a principal resource, so DAV:self cannot resolve
 	// here; its owner is the row's user, which costs nothing to name.
@@ -126,15 +160,15 @@ func (h *DavServer) addressBookPrivilegeContextFor(ctx context.Context, user *st
 
 	hasACLStore := h != nil && h.store != nil && h.store.ACLEntries != nil
 	if hasACLStore {
-		entries, err := h.aclEntriesForResource(ctx, cleanPath)
+		entries, err := h.aclEntriesForResource(ctx, decisionPath)
 		if err != nil {
 			return nil, err
 		}
 		pc.resourceEntries = entries
 	}
 
-	collectionPath := addressBookCollectionPath(cleanPath)
-	pc.sameCollection = collectionPath == cleanPath
+	collectionPath := addressBookCollectionPath(decisionPath)
+	pc.sameCollection = collectionPath == decisionPath
 	if !pc.sameCollection && hasACLStore {
 		entries, err := h.aclEntriesForResource(ctx, collectionPath)
 		if err != nil {

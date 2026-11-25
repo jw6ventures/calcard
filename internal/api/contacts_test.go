@@ -111,6 +111,29 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, bookID int64,
 	}
 	return out, nil
 }
+
+// ListMetadataByResourceNames reads ListByResourceNames' contacts without
+// their bodies, as the store does.
+func (f *fakeContactRepo) ListMetadataByResourceNames(ctx context.Context, bookID int64, resourceNames []string) ([]store.Contact, error) {
+	contacts, err := f.ListByResourceNames(ctx, bookID, resourceNames)
+	return contactsWithoutBodies(contacts), err
+}
+
+// ListMetadataForBookPageAfter reads ListForBookPageAfter's page without the
+// contacts' bodies, as the store does.
+func (f *fakeContactRepo) ListMetadataForBookPageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
+	contacts, err := f.ListForBookPageAfter(ctx, bookID, afterID, limit)
+	return contactsWithoutBodies(contacts), err
+}
+
+func contactsWithoutBodies(contacts []store.Contact) []store.Contact {
+	result := make([]store.Contact, len(contacts))
+	for i, contact := range contacts {
+		contact.BodySize, contact.RawVCard = len(contact.RawVCard), ""
+		result[i] = contact
+	}
+	return result
+}
 func (f *fakeContactRepo) ListForBook(ctx context.Context, bookID int64) ([]store.Contact, error) {
 	var out []store.Contact
 	for _, c := range f.contacts {

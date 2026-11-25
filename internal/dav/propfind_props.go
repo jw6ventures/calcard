@@ -24,6 +24,10 @@ type propDecorationMask struct {
 	acl                     bool
 	currentUserPrivilegeSet bool
 	owner                   bool
+	// deadProperties loads the stored dead properties (RFC 4918 §4.2) of every
+	// response. Only a request that can answer one needs them: DAV:allprop,
+	// DAV:propname, or a DAV:prop naming a property the server does not define.
+	deadProperties bool
 }
 
 // decorationMaskFor derives the set of expensive properties worth computing for
@@ -31,26 +35,79 @@ type propDecorationMask struct {
 // names; allprop and compatibility (nil) requests compute every value.
 func decorationMaskFor(req *propfindRequest) propDecorationMask {
 	if req != nil && req.PropName != nil {
-		return propDecorationMask{}
+		return propDecorationMask{deadProperties: true}
 	}
 	if req == nil || req.Prop == nil {
-		return propDecorationMask{lockDiscovery: true, acl: true, currentUserPrivilegeSet: true, owner: true}
+		return propDecorationMask{lockDiscovery: true, acl: true, currentUserPrivilegeSet: true, owner: true, deadProperties: true}
 	}
 	return propDecorationMask{
 		lockDiscovery:           req.Prop.LockDiscovery != nil,
 		acl:                     req.Prop.ACLProp != nil,
 		currentUserPrivilegeSet: req.Prop.CurrentUserPrivilegeSet != nil,
 		owner:                   req.Prop.Owner != nil || req.Prop.ACLProp != nil,
+		deadProperties:          true,
 	}
+}
+
+// reportDecorationMask is decorationMaskFor for a REPORT's resource responses,
+// which load dead properties only when the selection can answer one: a
+// DAV:prop naming only properties the server defines is answered from those,
+// whatever the resources store beside them.
+func reportDecorationMask(req *propfindRequest) propDecorationMask {
+	mask := decorationMaskFor(req)
+	if req != nil && req.Prop != nil {
+		mask.deadProperties = len(req.selected().custom) > 0
+	}
+	return mask
+}
+
+// reportUndecoratedProperties are the properties a REPORT's resource response
+// carries as built, which decoratePropfindResponses neither adds nor changes.
+var reportUndecoratedProperties = map[string]bool{
+	"d:getetag":                   true,
+	"d:getcontenttype":            true,
+	"d:resourcetype":              true,
+	"d:supported-report-set":      true,
+	"cal:calendar-data":           true,
+	"cal:supported-collation-set": true,
+	"card:address-data":           true,
+}
+
+// reportNeedsDecoration reports whether a REPORT's selection names a property
+// decoratePropfindResponses supplies. One that names only properties its
+// responses carry as built -- the common DAV:getetag with calendar or address
+// data -- is answered without the per-response path resolution, privilege
+// and lock reads the decoration costs.
+func reportNeedsDecoration(req *propfindRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.Prop == nil {
+		return true
+	}
+	selection := req.selected()
+	if len(selection.custom) > 0 {
+		return true
+	}
+	for _, spec := range selection.specs {
+		if !reportUndecoratedProperties[spec.emptyName.Local] {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *DavServer) decoratePropfindResponses(ctx context.Context, r *http.Request, user *store.User, responses []response, mask propDecorationMask) error {
 	if _, exceeded := h.capMultistatusResponses(responses); exceeded {
 		return nil
 	}
-	deadByPath, err := h.deadPropertiesForResponses(ctx, user, responses)
-	if err != nil {
-		return err
+	var deadByPath map[string][]store.DeadProperty
+	if mask.deadProperties {
+		var err error
+		deadByPath, err = h.deadPropertiesForResponses(ctx, user, responses)
+		if err != nil {
+			return err
+		}
 	}
 	if (mask.acl || mask.currentUserPrivilegeSet) && len(responses) > 1 {
 		if err := h.prefetchPropfindACLEntries(ctx, user, responses); err != nil {

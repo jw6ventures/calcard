@@ -99,7 +99,9 @@ func TestReportDecorationBatchesLockACLAndDeadPropertyQueries(t *testing.T) {
 		{CalendarID: 1, UID: "one", ResourceName: "one", ETag: "one"},
 		{CalendarID: 1, UID: "two", ResourceName: "two", ETag: "two"},
 	}
-	requested := &reportProp{propertySelection: propertySelection{LockDiscovery: &struct{}{}, ACLProp: &struct{}{}}}
+	// The custom name is a dead property only the stored ones can answer, so
+	// the report reads them, in one batch with the locks and ACLs.
+	requested := &reportProp{propertySelection: propertySelection{LockDiscovery: &struct{}{}, ACLProp: &struct{}{}, CustomXML: []xml.Name{{Space: "urn:test", Local: "note"}}}}
 	ctx := withDAVRequestState(auth.WithUser(context.Background(), user))
 
 	responses, err := h.calendarResourceReportResponses(ctx, user, "/dav/calendars/1/", events, propertySelector{Prop: requested}, calendarDataProjection{})

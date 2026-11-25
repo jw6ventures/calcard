@@ -17,6 +17,11 @@ const (
 	defaultMaxReportCandidateRows  = 50000
 	defaultMaxMultigetHrefs        = 5000
 	multistatusPageSize            = 256
+	// maxReportBodyBatchBytes bounds the stored bodies one repository read of
+	// a REPORT returns (reportBodyBatchBytes), whatever the row count: a
+	// page of rows each near the resource size limit would otherwise be read
+	// whole before any of it is charged to the multistatus byte budget.
+	maxReportBodyBatchBytes = 4 << 20
 )
 
 var errMultistatusTooLarge = errors.New("multistatus response exceeds configured limit")
@@ -61,16 +66,14 @@ func (b *boundedXMLBuffer) Write(p []byte) (int, error) {
 // iCalendar data would by then hold every converted card or event in memory --
 // up to the response limit of near-maximum resources -- only to answer 507.
 //
-// The budget is charged with a floor under each response's encoding: the
-// octets of its href and of the address or calendar data it carries. Encoding
-// never shortens either (an href is escaped, the data goes out as CDATA, and
-// sanitizeXMLCharData only widens), so once the floor passes the ceiling the
-// finished multistatus cannot fit and the encoder would refuse it anyway.
-// Stopping there, before the next resource is read or converted, changes no
-// answer: a report the encoder accepts never exhausts the budget. A caller
-// charges only data the response will still carry once
-// finishReportResponses has filtered it, since data the filter removes costs
-// nothing on the wire.
+// A report charges each response in the form the answer carries it -- built
+// with only the data the selection keeps and finished by
+// reportResponseFinisher -- with the octets that response encodes to inside
+// the multistatus. The charges sum to the encoding less the multistatus
+// element around the responses, so once they pass the ceiling the finished
+// multistatus cannot fit and the encoder would refuse it anyway. Stopping
+// there, before the next resource is read or converted, changes no answer: a
+// report the encoder accepts never exhausts the budget.
 type multistatusByteBudget struct {
 	remaining int
 }
@@ -85,37 +88,56 @@ func (h *DavServer) newMultistatusByteBudget() *multistatusByteBudget {
 	return &multistatusByteBudget{remaining: maxBytes}
 }
 
-// spend charges resp's floor and reports errMultistatusTooLarge, the error
-// the encoder's ceiling produces, once the charges pass the ceiling.
+// spend charges the octets resp encodes to and reports errMultistatusTooLarge,
+// the error the encoder's ceiling produces, once the charges pass the ceiling.
+// The encoding is counted rather than kept, and stops at the ceiling, so a
+// response far past it costs no more than the budget left. An error encoding
+// resp is returned as it is: the multistatus carrying resp would fail with it.
 func (b *multistatusByteBudget) spend(resp response) error {
-	cost := len(resp.Href)
-	for i := range resp.Propstat {
-		cost += len(resp.Propstat[i].Prop.AddressData) + len(resp.Propstat[i].Prop.CalendarData)
+	counter := &budgetCounter{limit: b.remaining}
+	encoder := xml.NewEncoder(counter)
+	err := encoder.EncodeElement(resp, xml.StartElement{Name: xml.Name{Local: "d:response"}})
+	if err == nil {
+		err = encoder.Flush()
 	}
-	return b.charge(cost)
-}
-
-// spendCalendar is spend for a calendar object response built with
-// CALDAV:calendar-data that the answer may not carry: a calendar REPORT
-// builds every resource response with its projected data, and
-// finishCalendarReportResponses removes it unless the client asked for it.
-// dataSent says whether it survives (calendarDataSent); when it does not,
-// only the href is charged. The data charged is what was projected -- an
-// expanded or limited recurrence set as emitted, not the stored object.
-func (b *multistatusByteBudget) spendCalendar(resp response, dataSent bool) error {
-	if dataSent {
-		return b.spend(resp)
-	}
-	return b.charge(len(resp.Href))
-}
-
-func (b *multistatusByteBudget) charge(cost int) error {
-	if cost > b.remaining {
+	if errors.Is(err, errMultistatusTooLarge) {
 		b.remaining = -1
 		return errMultistatusTooLarge
 	}
-	b.remaining -= cost
+	if err != nil {
+		return err
+	}
+	b.remaining -= counter.n
 	return nil
+}
+
+// budgetCounter counts what is written to it and refuses the write that
+// takes the count past limit.
+type budgetCounter struct {
+	n     int
+	limit int
+}
+
+func (c *budgetCounter) Write(p []byte) (int, error) {
+	if len(p) > c.limit-c.n {
+		return 0, errMultistatusTooLarge
+	}
+	c.n += len(p)
+	return len(p), nil
+}
+
+// reportBodyBatchBytes is how many octets of stored bodies one repository read
+// of a REPORT may return: maxReportBodyBatchBytes, or the multistatus byte
+// ceiling when that is lower. A read returns at least one body, whatever its
+// size. Batches are sized by the BodySize the metadata reads give, so a
+// report holds at most one batch of stored objects besides the answer it has
+// built.
+func (h *DavServer) reportBodyBatchBytes() int {
+	_, maxBytes := h.multistatusLimits()
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxMultistatusBytes
+	}
+	return min(maxBytes, maxReportBodyBatchBytes)
 }
 
 func (h *DavServer) multistatusLimits() (int, int) {

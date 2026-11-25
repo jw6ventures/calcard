@@ -13,7 +13,9 @@ import (
 	"github.com/lib/pq"
 )
 
-var eventChangeColumns = []string{"id", "calendar_id", "uid", "resource_name", "raw_ical", "etag", "summary", "description", "location", "dtstart", "dtend", "all_day", "last_modified"}
+var eventChangeColumns = []string{"id", "calendar_id", "uid", "resource_name", "octet_length", "etag", "last_modified"}
+
+var contactChangeColumns = []string{"id", "address_book_id", "uid", "resource_name", "octet_length", "etag", "last_modified"}
 
 var tombstoneChangeColumns = []string{"id", "resource_type", "collection_id", "uid", "resource_name", "deleted_at"}
 
@@ -36,9 +38,9 @@ func TestChangeStreamMergesMembersAndTombstonesInStreamOrder(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(eventChangeStream.members)).
 		WithArgs(int64(7), t0, int64(4), 5).
 		WillReturnRows(sqlmock.NewRows(eventChangeColumns).
-			AddRow(int64(5), int64(7), "e5", "e5", "BEGIN:VCALENDAR", "etag", nil, nil, nil, nil, nil, false, t0).
-			AddRow(int64(9), int64(7), "e9", "rebound", "BEGIN:VCALENDAR", "etag", nil, nil, nil, nil, nil, false, t1).
-			AddRow(int64(2), int64(7), "e2", "e2", "BEGIN:VCALENDAR", "etag", nil, nil, nil, nil, nil, false, t1.Add(time.Second)))
+			AddRow(int64(5), int64(7), "e5", "e5", 15, "etag", t0).
+			AddRow(int64(9), int64(7), "e9", "rebound", 15, "etag", t1).
+			AddRow(int64(2), int64(7), "e2", "e2", 15, "etag", t1.Add(time.Second)))
 	mock.ExpectQuery(regexp.QuoteMeta(tombstonesAfterQuery)).
 		WithArgs("event", int64(7), t0, int64(0), 5).
 		WillReturnRows(sqlmock.NewRows(tombstoneChangeColumns).
@@ -86,7 +88,7 @@ func TestChangeStreamResumesPastATombstoneCursor(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(contactChangeStream.members)).
 		WithArgs(int64(5), t0, int64(math.MaxInt64), 3).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "address_book_id", "uid", "resource_name", "raw_vcard", "etag", "display_name", "primary_email", "birthday", "last_modified"}))
+		WillReturnRows(sqlmock.NewRows(contactChangeColumns))
 	mock.ExpectQuery(regexp.QuoteMeta(tombstonesAfterQuery)).
 		WithArgs("contact", int64(5), t0, int64(12), 3).
 		WillReturnRows(sqlmock.NewRows(tombstoneChangeColumns))
@@ -103,7 +105,7 @@ func TestChangeStreamResumesPastATombstoneCursor(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(contactChangeStream.members)).
 		WithArgs(int64(5), time.Time{}, int64(0), 3).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "address_book_id", "uid", "resource_name", "raw_vcard", "etag", "display_name", "primary_email", "birthday", "last_modified"}))
+		WillReturnRows(sqlmock.NewRows(contactChangeColumns))
 	mock.ExpectCommit()
 	if _, err := repo.ListChangesAfter(context.Background(), 5, SyncCursor{}, false, 2); err != nil {
 		t.Fatalf("ListChangesAfter(first page) error = %v", err)

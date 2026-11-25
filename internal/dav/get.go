@@ -53,7 +53,7 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if _, err := h.loadCalendarForObjectRead(r.Context(), user, calendarID, uid, cleanPath); err != nil {
+		if _, err := h.loadCalendarForObjectRead(r.Context(), user, calendarID, uid); err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
 				http.Error(w, "not found", http.StatusNotFound)
 				return
@@ -83,7 +83,7 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 		writeServerFailure(w, err, "failed to load address book")
 		return
 	} else if matched {
-		if _, err := h.loadAddressBookWithPrivilege(r.Context(), user, addressBookID, cleanPath, "read"); err != nil {
+		if _, err := h.loadAddressBookForObjectRead(r.Context(), user, addressBookID, resourceName); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				http.Error(w, "not found", http.StatusNotFound)
 				return

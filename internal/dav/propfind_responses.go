@@ -636,26 +636,32 @@ func (h *DavServer) addressBookResponses(ctx context.Context, cleanPath, depth s
 	if !ok {
 		return nil, http.ErrNotSupported
 	}
-	book, err := h.loadAddressBookWithPrivilege(ctx, user, bookID, cleanPath, "read")
+	var book *store.AddressBook
+	resourceName := ""
 	memberReadable := true
-	if err != nil && len(segments) == 2 && isPrivilegeRefusal(err) {
-		// A member the principal may not read is answered as an absent one
-		// is, by the address book's own read decision.
-		memberReadable = false
-		book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, addressBookCollectionPath(cleanPath), "read")
-	}
-	if err != nil {
-		return nil, err
-	}
-	collectionHref := requestCollectionHref(cleanPath)
 	if len(segments) == 2 {
-		resourceName, err := h.resolveMemberName(ctx, davPathAddressBook, book.ID, segments[1])
+		resourceName, err = h.resolveMemberName(ctx, davPathAddressBook, bookID, segments[1])
 		if err != nil {
 			return nil, err
 		}
 		if resourceName == "" {
 			return nil, http.ErrNotSupported
 		}
+		book, err = h.loadAddressBookForObjectRead(ctx, user, bookID, resourceName)
+		if err != nil && isPrivilegeRefusal(err) {
+			// A member the principal may not read is answered as an absent
+			// one is, by the address book's own read decision.
+			memberReadable = false
+			book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, addressBookCollectionResourcePath(bookID), "read")
+		}
+	} else {
+		book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, cleanPath, "read")
+	}
+	if err != nil {
+		return nil, err
+	}
+	collectionHref := requestCollectionHref(cleanPath)
+	if len(segments) == 2 {
 		href := requestObjectHref(ctx, cleanPath)
 		if !memberReadable {
 			return []response{{Href: href, Status: httpStatusNotFound}}, nil

@@ -4126,6 +4126,29 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	return out, nil
 }
 
+// ListMetadataByResourceNames reads ListByResourceNames' events without their
+// bodies, as the store does.
+func (f *fakeEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
+	events, err := f.ListByResourceNames(ctx, calendarID, resourceNames)
+	return eventsWithoutBodies(events), err
+}
+
+// ListMetadataForCalendarPageAfter reads ListForCalendarPageAfter's page
+// without the events' bodies, as the store does.
+func (f *fakeEventRepo) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	events, err := f.ListForCalendarPageAfter(ctx, calendarID, afterID, limit, filter)
+	return eventsWithoutBodies(events), err
+}
+
+func eventsWithoutBodies(events []store.Event) []store.Event {
+	result := make([]store.Event, len(events))
+	for i, event := range events {
+		event.BodySize, event.RawICAL = len(event.RawICAL), ""
+		result[i] = event
+	}
+	return result
+}
+
 func (f *fakeEventRepo) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
 	var result []store.Event
 	for _, ev := range f.events {
@@ -4408,6 +4431,29 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID
 		}
 	}
 	return out, nil
+}
+
+// ListMetadataByResourceNames reads ListByResourceNames' contacts without
+// their bodies, as the store does.
+func (f *fakeContactRepo) ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]store.Contact, error) {
+	contacts, err := f.ListByResourceNames(ctx, addressBookID, resourceNames)
+	return contactsWithoutBodies(contacts), err
+}
+
+// ListMetadataForBookPageAfter reads ListForBookPageAfter's page without the
+// contacts' bodies, as the store does.
+func (f *fakeContactRepo) ListMetadataForBookPageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
+	contacts, err := f.ListForBookPageAfter(ctx, bookID, afterID, limit)
+	return contactsWithoutBodies(contacts), err
+}
+
+func contactsWithoutBodies(contacts []store.Contact) []store.Contact {
+	result := make([]store.Contact, len(contacts))
+	for i, contact := range contacts {
+		contact.BodySize, contact.RawVCard = len(contact.RawVCard), ""
+		result[i] = contact
+	}
+	return result
 }
 func (f *fakeContactRepo) CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*store.Contact, error) {
 	return nil, nil

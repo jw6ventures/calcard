@@ -506,7 +506,7 @@ func TestAddressBookMultiGetBatchesContactLookups(t *testing.T) {
 	if contactRepo.resourceLookupCount != 0 {
 		t.Fatalf("addressbook-multiget issued %d per-href contact lookups, want 0 (batched)", contactRepo.resourceLookupCount)
 	}
-	if contactRepo.batchResourceLookupCount != 1 {
-		t.Fatalf("addressbook-multiget issued %d batch contact lookups, want 1", contactRepo.batchResourceLookupCount)
+	if contactRepo.metadataLookupCount != 1 || contactRepo.batchResourceLookupCount != 0 {
+		t.Fatalf("addressbook-multiget issued %d batch metadata and %d batch body lookups, want 1 and 0 for entity tags alone", contactRepo.metadataLookupCount, contactRepo.batchResourceLookupCount)
 	}
 }

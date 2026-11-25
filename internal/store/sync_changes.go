@@ -52,7 +52,9 @@ type changeStream[T any] struct {
 	operation    string
 	resourceType string
 	// members reads rows after ($2, $3) of collection $1 in stream order,
-	// at most $4 of them.
+	// at most $4 of them, without their bodies: a page can hold thousands of
+	// changes, and a sync REPORT reads the bodies it sends in batches sized
+	// by BodySize.
 	members string
 	// liveNames returns which of the names in $2 collection $1 holds.
 	liveNames string
@@ -70,9 +72,9 @@ var eventChangeStream = changeStream[Event]{
 	// cursor is one bound on idx_events_change_stream; the equality beside it
 	// keeps the read inside the calendar, since the row comparison alone also
 	// admits every row of a calendar with a higher id.
-	members:   `SELECT ` + eventColumns + ` FROM events WHERE calendar_id=$1 AND (calendar_id, last_modified, id) > ($1, $2, $3) ORDER BY calendar_id ASC, last_modified ASC, id ASC LIMIT $4`,
+	members:   `SELECT ` + eventMetadataColumns + ` FROM events WHERE calendar_id=$1 AND (calendar_id, last_modified, id) > ($1, $2, $3) ORDER BY calendar_id ASC, last_modified ASC, id ASC LIMIT $4`,
 	liveNames: `SELECT CASE WHEN resource_name <> '' THEN resource_name ELSE uid END FROM events WHERE calendar_id=$1 AND (resource_name = ANY($2) OR (resource_name = '' AND uid = ANY($2)))`,
-	scan:      scanEvent,
+	scan:      scanEventMetadata,
 	stamp:     func(ev Event) time.Time { return ev.LastModified },
 	id:        func(ev Event) int64 { return ev.ID },
 }
@@ -80,21 +82,23 @@ var eventChangeStream = changeStream[Event]{
 var contactChangeStream = changeStream[Contact]{
 	operation:    "contacts.list_changes_after",
 	resourceType: "contact",
-	members:      `SELECT ` + contactColumns + ` FROM contacts WHERE address_book_id=$1 AND (address_book_id, last_modified, id) > ($1, $2, $3) ORDER BY address_book_id ASC, last_modified ASC, id ASC LIMIT $4`,
+	members:      `SELECT ` + contactMetadataColumns + ` FROM contacts WHERE address_book_id=$1 AND (address_book_id, last_modified, id) > ($1, $2, $3) ORDER BY address_book_id ASC, last_modified ASC, id ASC LIMIT $4`,
 	liveNames:    `SELECT CASE WHEN resource_name <> '' THEN resource_name ELSE uid END FROM contacts WHERE address_book_id=$1 AND (resource_name = ANY($2) OR (resource_name = '' AND uid = ANY($2)))`,
-	scan:         scanContact,
+	scan:         scanContactMetadata,
 	stamp:        func(c Contact) time.Time { return c.LastModified },
 	id:           func(c Contact) int64 { return c.ID },
 }
 
 // ListChangesAfter reads up to limit changes of the calendar's change stream
-// following after; tombstones are read only when removals is set.
+// following after, members without their bodies; tombstones are read only
+// when removals is set.
 func (r *eventRepo) ListChangesAfter(ctx context.Context, calendarID int64, after SyncCursor, removals bool, limit int) (SyncChanges[Event], error) {
 	return eventChangeStream.list(ctx, r.pool, calendarID, after, removals, limit)
 }
 
 // ListChangesAfter reads up to limit changes of the address book's change
-// stream following after; tombstones are read only when removals is set.
+// stream following after, members without their bodies; tombstones are read
+// only when removals is set.
 func (r *contactRepo) ListChangesAfter(ctx context.Context, addressBookID int64, after SyncCursor, removals bool, limit int) (SyncChanges[Contact], error) {
 	return contactChangeStream.list(ctx, r.pool, addressBookID, after, removals, limit)
 }

@@ -40,16 +40,6 @@ func collectionResourcePath(prefix string, id int64) string {
 	return path.Join(prefix, fmt.Sprint(id))
 }
 
-// objectRequestPath is the decoded path of the href naming the object
-// resourceName in collection id. Privilege checks canonicalize the path they
-// are given, which strips the collection's extension from its last segment, so
-// they must be given this path rather than the object's canonical path: from
-// that one they would strip an extension the name itself ends in, as from the
-// member "x.ics" served at "x.ics.ics", and decide for another object.
-func objectRequestPath(prefix string, id int64, resourceName, ext string) string {
-	return collectionResourcePath(prefix, id) + "/" + resourceName + ext
-}
-
 // requestPathForCanonical is the decoded path a request names the resource at
 // canonicalPath by, so that canonicalizing it gives canonicalPath back: an
 // object's path with its extension, and any other path unchanged. An object is
@@ -150,13 +140,13 @@ func (h *DavServer) requireObjectRead(ctx context.Context, user *store.User, cle
 	if calendarID, resourceName, matched, err := h.parseCalendarResourcePath(ctx, user, cleanPath); err != nil {
 		return err
 	} else if matched {
-		_, err := h.loadCalendarForObjectRead(ctx, user, calendarID, resourceName, cleanPath)
+		_, err := h.loadCalendarForObjectRead(ctx, user, calendarID, resourceName)
 		return err
 	}
-	if addressBookID, _, matched, err := h.parseAddressBookResourcePath(ctx, user, cleanPath); err != nil {
+	if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(ctx, user, cleanPath); err != nil {
 		return err
 	} else if matched {
-		_, err := h.loadAddressBookWithPrivilege(ctx, user, addressBookID, cleanPath, "read")
+		_, err := h.loadAddressBookForObjectRead(ctx, user, addressBookID, resourceName)
 		return err
 	}
 	return store.ErrNotFound

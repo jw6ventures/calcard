@@ -760,6 +760,25 @@ func (r *eventRepo) ListForCalendarPageAfter(ctx context.Context, calendarID, af
 	if limit <= 0 {
 		return []Event{}, nil
 	}
+	q, args := calendarPageAfterQuery(eventColumns, calendarID, afterID, limit, f)
+	defer observeDB(ctx, "events.list_for_calendar_page_after")()
+	return queryMembers(ctx, r.pool, q, scanEvent, args...)
+}
+
+// ListMetadataForCalendarPageAfter reads the page ListForCalendarPageAfter
+// reads, each event without its body.
+func (r *eventRepo) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, f EventFilter) ([]Event, error) {
+	if limit <= 0 {
+		return []Event{}, nil
+	}
+	q, args := calendarPageAfterQuery(eventMetadataColumns, calendarID, afterID, limit, f)
+	defer observeDB(ctx, "events.list_metadata_for_calendar_page_after")()
+	return queryMembers(ctx, r.pool, q, scanEventMetadata, args...)
+}
+
+// calendarPageAfterQuery selects columns from the keyset page of a calendar's
+// events after afterID that f narrows to, at most limit of them.
+func calendarPageAfterQuery(columns string, calendarID, afterID int64, limit int, f EventFilter) (string, []any) {
 	// The cursor is a row comparison rather than `id>$2`, which is what keeps
 	// this page on idx_events_calendar_keyset. Spelled the plain way,
 	// events_pkey answers the ORDER BY as well, and the planner costs a pkey
@@ -776,7 +795,7 @@ func (r *eventRepo) ListForCalendarPageAfter(ctx context.Context, calendarID, af
 	//
 	// The two together are one index bound, so the equality costs nothing.
 	var sb strings.Builder
-	sb.WriteString(`SELECT ` + eventColumns + ` FROM events WHERE calendar_id=$1 AND (calendar_id, id) > ($1, $2)`)
+	sb.WriteString(`SELECT ` + columns + ` FROM events WHERE calendar_id=$1 AND (calendar_id, id) > ($1, $2)`)
 	args := []any{calendarID, afterID}
 	placeholder := func(v any) string {
 		args = append(args, v)
@@ -817,22 +836,7 @@ func (r *eventRepo) ListForCalendarPageAfter(ctx context.Context, calendarID, af
 	// rows in the same order.
 	sb.WriteString(` ORDER BY calendar_id ASC, id ASC LIMIT `)
 	sb.WriteString(placeholder(limit))
-
-	defer observeDB(ctx, "events.list_for_calendar_page_after")()
-	rows, err := r.pool.QueryContext(ctx, sb.String(), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Event
-	for rows.Next() {
-		event, err := scanEvent(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, event)
-	}
-	return result, rows.Err()
+	return sb.String(), args
 }
 
 func (r *eventRepo) ListForCalendarPaginated(ctx context.Context, calendarID int64, limit, offset int) (*PaginatedResult[Event], error) {

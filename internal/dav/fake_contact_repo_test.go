@@ -16,10 +16,23 @@ type fakeContactRepo struct {
 	tombstones *fakeDeletedResourceRepo
 	// listChangesErr fails every ListChangesAfter call when set.
 	listChangesErr error
-	// listPageErr fails every ListForBookPageAfter call when set.
+	// listPageErr fails every ListForBookPageAfter and
+	// ListMetadataForBookPageAfter call when set.
 	listPageErr error
-	// listByResourceNamesErr fails every ListByResourceNames call when set.
-	listByResourceNamesErr   error
+	// listByResourceNamesErr fails every ListByResourceNames and
+	// ListMetadataByResourceNames call when set.
+	listByResourceNamesErr error
+	// metadataLookupCount counts the reads that return contacts without their
+	// bodies: ListMetadataForBookPageAfter, ListMetadataByResourceNames and
+	// ListChangesAfter.
+	metadataLookupCount int
+	// bodyPageLookupCount counts the ListForBookPageAfter calls, whose page
+	// carries every contact's body; pageLookupCount counts them beside the
+	// ListMetadataForBookPageAfter calls.
+	bodyPageLookupCount int
+	// bodyBatchBytes records, per ListByResourceNames call, the octets of the
+	// bodies it returned.
+	bodyBatchBytes           []int
 	deleted                  []string
 	copyErr                  error
 	moveErr                  error
@@ -109,10 +122,11 @@ func (f *fakeContactRepo) ListByUIDs(ctx context.Context, addressBookID int64, u
 }
 
 func (f *fakeContactRepo) ListChangesAfter(ctx context.Context, addressBookID int64, after store.SyncCursor, removals bool, limit int) (store.SyncChanges[store.Contact], error) {
+	f.metadataLookupCount++
 	if f.listChangesErr != nil {
 		return store.SyncChanges[store.Contact]{}, f.listChangesErr
 	}
-	members := fakeContactFields.inCollection(f.contacts, addressBookID)
+	members := fakeContactMetadata(fakeContactFields.inCollection(f.contacts, addressBookID))
 	var tombstones []store.DeletedResource
 	if removals {
 		tombstones = f.tombstones.collectionTombstones("contact", addressBookID)
@@ -181,7 +195,32 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID
 	if f.listByResourceNamesErr != nil {
 		return nil, f.listByResourceNamesErr
 	}
-	return fakeContactFields.byNames(f.contacts, addressBookID, resourceNames), nil
+	contacts := fakeContactFields.byNames(f.contacts, addressBookID, resourceNames)
+	size := 0
+	for _, contact := range contacts {
+		size += len(contact.RawVCard)
+	}
+	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
+	return contacts, nil
+}
+
+func (f *fakeContactRepo) ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]store.Contact, error) {
+	f.metadataLookupCount++
+	if f.listByResourceNamesErr != nil {
+		return nil, f.listByResourceNamesErr
+	}
+	return fakeContactMetadata(fakeContactFields.byNames(f.contacts, addressBookID, resourceNames)), nil
+}
+
+// fakeContactMetadata reads contacts as the store's metadata reads return
+// them: no body or derived columns, and the body's size in BodySize.
+func fakeContactMetadata(contacts []store.Contact) []store.Contact {
+	for i := range contacts {
+		contacts[i].BodySize = len(contacts[i].RawVCard)
+		contacts[i].RawVCard = ""
+		contacts[i].DisplayName, contacts[i].PrimaryEmail, contacts[i].Birthday = nil, nil, nil
+	}
+	return contacts
 }
 
 func (f *fakeContactRepo) CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*store.Contact, error) {
@@ -237,6 +276,17 @@ func (f *fakeContactRepo) evictForMove(addressBookID int64, movedUID, name strin
 }
 
 func (f *fakeContactRepo) ListForBookPageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
+	f.bodyPageLookupCount++
+	return f.pageAfter(ctx, bookID, afterID, limit)
+}
+
+func (f *fakeContactRepo) ListMetadataForBookPageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
+	f.metadataLookupCount++
+	contacts, err := f.pageAfter(ctx, bookID, afterID, limit)
+	return fakeContactMetadata(contacts), err
+}
+
+func (f *fakeContactRepo) pageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {
 	f.pageLookupCount++
 	if f.listPageErr != nil {
 		return nil, f.listPageErr
