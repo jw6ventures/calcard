@@ -2,7 +2,7 @@ package dav
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -140,46 +140,6 @@ func calendarResourceResponsesFilteredLimit(base string, events []store.Event, p
 	return responses
 }
 
-func (h *DavServer) calendarResourceReportResponses(ctx context.Context, user *store.User, base string, events []store.Event, selector propertySelector, projection calendarDataProjection) ([]response, error) {
-	responses, err := rawCalendarResourceReportResponsesLimit(ctx, base, events, projection, h.multistatusBuildLimit())
-	if err != nil {
-		return nil, err
-	}
-	// One response past the limit is built so the overflow can be told from a
-	// match set that ends exactly on it, and the report answers the §7.8
-	// postcondition rather than a set trimmed to fit.
-	if len(responses) > h.maxReportResponses() {
-		return nil, errNumberOfMatchesExceeded
-	}
-	return h.finishCalendarReportResponses(ctx, user, responses, selector, projection.requested())
-}
-
-// rawCalendarResourceReportResponsesLimit builds up to limit responses, each
-// carrying calendar-data projected for the report. An expanded or limited
-// recurrence set can take milliseconds per resource, so the request is checked
-// before each one for the reason applyCalendarFilter does.
-func rawCalendarResourceReportResponsesLimit(ctx context.Context, base string, events []store.Event, projection calendarDataProjection, limit int) ([]response, error) {
-	baseHref := strings.TrimSuffix(base, "/") + "/"
-	if limit <= 0 {
-		return nil, nil
-	}
-	if limit > len(events) {
-		limit = len(events)
-	}
-	responses := make([]response, 0, limit)
-	for _, ev := range events {
-		if len(responses) >= limit {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		href := calendarObjectHref(baseHref, eventResourceName(ev))
-		responses = append(responses, rawCalendarResourceReportResponse(href, ev, projection))
-	}
-	return responses, nil
-}
-
 func rawCalendarResourceReportResponse(href string, event store.Event, projection calendarDataProjection) response {
 	rawData, err := filterICalendarData(event.RawICAL, projection)
 	return calendarDataResponse(href, event.ETag, rawData, err == nil)
@@ -195,14 +155,24 @@ func calendarDataResponse(href, etag, data string, projected bool) response {
 }
 
 // calendarReportResourceResponse builds the response a calendar REPORT gives
-// event. The calendar data is projected only when dataSent
-// (calendarDataSent): data the selection drops is never sent, so it is neither
-// projected nor kept, and event may then be read without its body.
-func calendarReportResourceResponse(href string, event store.Event, projection calendarDataProjection, dataSent bool) response {
+// event, in the form it is built before out finishes it. The calendar data is
+// projected only when dataSent (calendarDataSent): data the selection drops
+// is never sent, so it is neither projected nor kept, and event may then be
+// read without its body.
+//
+// A projection is bounded by what out's byte budget has left: an expansion
+// whose output alone would pass it cannot fit the answer, so it is stopped
+// there rather than built whole, and the budget is marked spent
+// (errMultistatusTooLarge).
+func calendarReportResourceResponse(out *reportResponseBuilder, href string, event store.Event, projection calendarDataProjection, dataSent bool) (response, error) {
 	if !dataSent {
-		return resourceResponse(href, etagProp(event.ETag, "", true))
+		return resourceResponse(href, etagProp(event.ETag, "", true)), nil
 	}
-	return rawCalendarResourceReportResponse(href, event, projection)
+	data, err := filterICalendarData(event.RawICAL, projection.withOutputLimit(max(out.remaining(), 1)))
+	if errors.Is(err, errMultistatusTooLarge) {
+		return response{}, out.overflow()
+	}
+	return calendarDataResponse(href, event.ETag, data, err == nil), nil
 }
 
 // addressDataBuilt reports whether buildAddressObjectReportResponse builds a
@@ -211,80 +181,6 @@ func calendarReportResourceResponse(href string, event store.Event, projection c
 // body.
 func addressDataBuilt(req *reportProp, topLevelAddressData *addressDataQuery) bool {
 	return req == nil || effectiveAddressDataRequest(req, topLevelAddressData) != nil
-}
-
-// reportBatches splits the members a REPORT answers for into the runs it
-// builds and finishes together, in order. With bodies set each run is also
-// one read of the members' stored bodies, sized by the BodySize the metadata
-// read gave: at most multistatusPageSize members whose bodies together stay
-// within maxBytes, or a single member larger than that.
-func reportBatches[T any](members []T, bodySize func(T) int, bodies bool, maxBytes int) [][]T {
-	var batches [][]T
-	start, size := 0, 0
-	for i, member := range members {
-		next := 0
-		if bodies {
-			next = bodySize(member)
-		}
-		if i > start && (i-start >= multistatusPageSize || size+next > maxBytes) {
-			batches = append(batches, members[start:i])
-			start, size = i, 0
-		}
-		size += next
-	}
-	if start < len(members) {
-		batches = append(batches, members[start:])
-	}
-	return batches
-}
-
-func eventBodySize(event store.Event) int { return event.BodySize }
-
-func contactBodySize(contact store.Contact) int { return contact.BodySize }
-
-// readEventBodies reads the stored objects of events, a run reportBatches
-// formed from a metadata read, in one repository call, and returns them in
-// the order of events. An event the read no longer finds -- deleted since its
-// metadata was read -- is left out; one written since is returned as it now
-// is, its entity tag and data read together.
-func (h *DavServer) readEventBodies(ctx context.Context, calendarID int64, events []store.Event) ([]store.Event, error) {
-	names := make([]string, len(events))
-	for i := range events {
-		names[i] = eventResourceName(events[i])
-	}
-	bodies, err := h.store.Events.ListByResourceNames(ctx, calendarID, names)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch events: %w", err)
-	}
-	return inNameOrder(bodies, names, eventResourceName), nil
-}
-
-// readContactBodies is readEventBodies for contacts.
-func (h *DavServer) readContactBodies(ctx context.Context, addressBookID int64, contacts []store.Contact) ([]store.Contact, error) {
-	names := make([]string, len(contacts))
-	for i := range contacts {
-		names[i] = contactResourceName(contacts[i])
-	}
-	bodies, err := h.store.Contacts.ListByResourceNames(ctx, addressBookID, names)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch contacts: %w", err)
-	}
-	return inNameOrder(bodies, names, contactResourceName), nil
-}
-
-// inNameOrder orders rows as names lists them, leaving out a name no row has.
-func inNameOrder[T any](rows []T, names []string, name func(T) string) []T {
-	byName := make(map[string]int, len(rows))
-	for i := range rows {
-		byName[name(rows[i])] = i
-	}
-	ordered := make([]T, 0, len(names))
-	for _, n := range names {
-		if i, ok := byName[n]; ok {
-			ordered = append(ordered, rows[i])
-		}
-	}
-	return ordered
 }
 
 // propfindRequestForReport turns a report's property selector into the
@@ -315,10 +211,10 @@ func propfindRequestForReport(selector propertySelector, calendarData bool, addr
 
 // reportResponseFinisher puts a REPORT's responses into the form the answer
 // carries them in: decorated with the computed and dead properties the
-// selection names, then filtered to it. A report finishes its responses a
-// batch at a time as it builds them, so the octets it charges to the
-// multistatus byte budget, and the memory it holds, are those of the answer
-// rather than of the resources as stored.
+// selection names, then filtered to it. A report finishes each response as it
+// builds it, so the octets it charges to the multistatus byte budget, and the
+// memory it holds, are those of the answer rather than of the resources as
+// stored.
 type reportResponseFinisher struct {
 	h    *DavServer
 	user *store.User
@@ -351,24 +247,32 @@ func (h *DavServer) newReportResponseFinisher(user *store.User, selector propert
 	}
 }
 
-// finish puts responses into their final form in place.
-func (f *reportResponseFinisher) finish(ctx context.Context, responses []response) error {
+// finishOne puts resp into its final form. decoration, when set, is what
+// prepareDecoration read for a batch of responses holding resp's href;
+// without it the decoration resp needs is read for resp alone.
+func (f *reportResponseFinisher) finishOne(ctx context.Context, decoration *propDecoration, resp response) (response, error) {
+	if len(resp.Propstat) == 0 {
+		return resp, nil
+	}
 	if f.dropPropstats {
-		for i := range responses {
-			if len(responses[i].Propstat) == 0 {
-				continue
-			}
-			responses[i].Propstat = nil
-			responses[i].Status = httpStatusOK
-		}
-		return nil
+		resp.Propstat = nil
+		resp.Status = httpStatusOK
+		return resp, nil
 	}
-	if f.request == nil || len(responses) == 0 {
-		return nil
+	if f.request == nil {
+		return resp, nil
 	}
+	one := []response{resp}
 	if f.decorate {
-		if err := f.h.decoratePropfindResponses(ctx, nil, f.user, responses, f.mask); err != nil {
-			return err
+		if decoration == nil {
+			prepared, err := f.h.prepareDecoration(ctx, f.user, one, f.mask)
+			if err != nil {
+				return response{}, err
+			}
+			decoration = &prepared
+		}
+		if err := f.h.applyDecoration(*decoration, nil, f.user, one, f.mask); err != nil {
+			return response{}, err
 		}
 	}
 	switch {
@@ -376,87 +280,138 @@ func (f *reportResponseFinisher) finish(ctx context.Context, responses []respons
 		// RFC 4918 §9.1 allprop, with the CalDAV and CardDAV exclusions the two
 		// specifications state for it; CALDAV:calendar-data is a report
 		// selector rather than a property, so it goes too.
-		stripCalendarAllprop(responses)
-		stripAddressBookAllprop(responses)
+		stripCalendarAllprop(one)
+		stripAddressBookAllprop(one)
+		return one[0], nil
 	case f.request.PropName != nil:
-		for i := range responses {
-			if len(responses[i].Propstat) != 0 {
-				responses[i] = propnamePropfindResponse(responses[i])
-			}
-		}
+		return propnamePropfindResponse(resp), nil
 	default:
-		for i := range responses {
-			if len(responses[i].Propstat) != 0 {
-				filtered, err := filterPropfindResponse(ctx, responses[i], f.request)
-				if err != nil {
-					return err
-				}
-				responses[i] = filtered
-			}
-		}
+		return filterPropfindResponse(ctx, resp, f.request)
 	}
-	return nil
 }
 
-// reportResponseBuilder collects the responses a REPORT answers with, each
-// finished, and charged to the multistatus byte budget, as it is added.
+// prepare reads, in one pass, what finishing the responses at hrefs will
+// decorate them with, or nothing when the selection needs no decoration.
+func (f *reportResponseFinisher) prepare(ctx context.Context, hrefs []string) (*propDecoration, error) {
+	if f.request == nil || f.dropPropstats || !f.decorate || len(hrefs) == 0 {
+		return nil, nil
+	}
+	skeletons := make([]response, len(hrefs))
+	for i, href := range hrefs {
+		skeletons[i] = response{Href: href, Propstat: []propstat{{Status: httpStatusOK}}}
+	}
+	decoration, err := f.h.prepareDecoration(ctx, f.user, skeletons, f.mask)
+	if err != nil {
+		return nil, err
+	}
+	return &decoration, nil
+}
+
+// reportResponseBuilder collects the responses a REPORT answers with. Each is
+// built, finished and charged to the multistatus byte budget one at a time,
+// and kept only once it is known to fit: a report that passes the budget
+// stops before it keeps, or builds, anything more.
 type reportResponseBuilder struct {
 	finisher  *reportResponseFinisher
 	budget    *multistatusByteBudget
 	responses []response
+	// decoration is what prepare read for the batch being built.
+	decoration *propDecoration
+	// overflowed is set once a response would have passed the budget. The
+	// answer then cannot be encoded whatever follows; a calendar-query still
+	// counts its matches, and a sync page is read again smaller.
+	overflowed bool
 }
 
 func (h *DavServer) newReportResponseBuilder(finisher *reportResponseFinisher) *reportResponseBuilder {
 	return &reportResponseBuilder{finisher: finisher, budget: h.newMultistatusByteBudget()}
 }
 
-// add finishes batch and keeps its responses in order, charging each to the
-// budget. It stops at the first response past the budget with
-// errMultistatusTooLarge, keeping that response, so a sync page knows how
-// many it built before the ceiling; the rest of the batch is dropped.
+// prepare readies the builder for a batch of responses at hrefs, reading the
+// decoration they need in one pass.
+func (b *reportResponseBuilder) prepare(ctx context.Context, hrefs []string) error {
+	decoration, err := b.finisher.prepare(ctx, hrefs)
+	if err != nil {
+		return err
+	}
+	b.decoration = decoration
+	return nil
+}
+
+// remaining is how many octets the budget has left.
+func (b *reportResponseBuilder) remaining() int {
+	return b.budget.remaining
+}
+
+// overflow records that a response could not fit before it was built, and
+// returns errMultistatusTooLarge.
+func (b *reportResponseBuilder) overflow() error {
+	b.overflowed = true
+	b.budget.remaining = -1
+	return errMultistatusTooLarge
+}
+
+// finish puts resp into its final form without charging or keeping it.
+func (b *reportResponseBuilder) finish(ctx context.Context, resp response) (response, error) {
+	return b.finisher.finishOne(ctx, b.decoration, resp)
+}
+
+// put finishes resp and keeps it, charged to the budget. A response past the
+// budget is not kept: put marks the builder overflowed and returns
+// errMultistatusTooLarge.
+func (b *reportResponseBuilder) put(ctx context.Context, resp response) error {
+	if b.overflowed {
+		return errMultistatusTooLarge
+	}
+	finished, err := b.finish(ctx, resp)
+	if err != nil {
+		return err
+	}
+	return b.putFinished(finished)
+}
+
+// putFinished is put for a response already in its final form.
+func (b *reportResponseBuilder) putFinished(resp response) error {
+	if b.overflowed {
+		return errMultistatusTooLarge
+	}
+	if err := b.budget.spend(resp); err != nil {
+		if errors.Is(err, errMultistatusTooLarge) {
+			return b.overflow()
+		}
+		return err
+	}
+	b.responses = append(b.responses, resp)
+	return nil
+}
+
+// add puts each response of batch in order, reading their decoration in one
+// pass first, and stops at the first that does not fit.
 func (b *reportResponseBuilder) add(ctx context.Context, batch []response) error {
-	if err := b.finisher.finish(ctx, batch); err != nil {
+	hrefs := make([]string, len(batch))
+	for i := range batch {
+		hrefs[i] = batch[i].Href
+	}
+	if err := b.prepare(ctx, hrefs); err != nil {
 		return err
 	}
 	for _, resp := range batch {
-		b.responses = append(b.responses, resp)
-		if err := b.budget.spend(resp); err != nil {
+		if err := b.put(ctx, resp); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// keep finishes batch and keeps it uncharged: responses the answer may still
-// trim away, which the encoder's ceiling bounds if they stay.
-func (b *reportResponseBuilder) keep(ctx context.Context, batch []response) error {
-	if err := b.finisher.finish(ctx, batch); err != nil {
+// keep finishes resp and keeps it uncharged: a response the answer may still
+// trim away, which the encoder's ceiling bounds if it stays.
+func (b *reportResponseBuilder) keep(ctx context.Context, resp response) error {
+	finished, err := b.finish(ctx, resp)
+	if err != nil {
 		return err
 	}
-	b.responses = append(b.responses, batch...)
+	b.responses = append(b.responses, finished)
 	return nil
-}
-
-// finishReportResponses finishes a report's responses built whole, as
-// reportResponseFinisher finishes them a batch at a time. A set past the
-// response limit is returned as it is, for the caller to refuse.
-func (h *DavServer) finishReportResponses(ctx context.Context, user *store.User, responses []response, selector propertySelector, calendarData bool, addressData *addressDataQuery) ([]response, error) {
-	return h.finishBuiltReportResponses(ctx, responses, h.newReportResponseFinisher(user, selector, calendarData, addressData, false))
-}
-
-func (h *DavServer) finishCalendarReportResponses(ctx context.Context, user *store.User, responses []response, selector propertySelector, calendarData bool) ([]response, error) {
-	return h.finishBuiltReportResponses(ctx, responses, h.newReportResponseFinisher(user, selector, calendarData, nil, true))
-}
-
-func (h *DavServer) finishBuiltReportResponses(ctx context.Context, responses []response, finisher *reportResponseFinisher) ([]response, error) {
-	responses, limitExceeded := h.capMultistatusResponses(responses)
-	if limitExceeded {
-		return responses, nil
-	}
-	if err := finisher.finish(ctx, responses); err != nil {
-		return nil, err
-	}
-	return responses, nil
 }
 
 func addressBookResourceResponsesLimit(base string, contacts []store.Contact, limit int) []response {

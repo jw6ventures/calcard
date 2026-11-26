@@ -57,9 +57,10 @@ func TestPostgres_MetadataReadsLeaveTheBodyOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEvents("ListChangesAfter", changes.Members, "small", "large")
-	full, err := s.Events.ListByResourceNames(ctx, calendarID, []string{"large"})
-	if err != nil || len(full) != 1 || full[0].RawICAL != bodies["large"] {
-		t.Fatalf("ListByResourceNames = %d events, %v; want the stored body", len(full), err)
+	large := named[0]
+	full, err := s.Events.ReadBoundBodies(ctx, calendarID, "/dav/calendars/metadata", []MemberBodyRef{{ResourceName: "large", ID: large.ID, ETag: large.ETag}}, 1)
+	if err != nil || full.Read != 1 || len(full.Members) != 1 || !full.Members[0].Bound || full.Members[0].Row.RawICAL != bodies["large"] {
+		t.Fatalf("ReadBoundBodies = %+v, %v; want the stored body", full, err)
 	}
 }
 
@@ -109,8 +110,9 @@ func TestPostgres_ContactMetadataReadsLeaveTheBodyOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkContacts("ListChangesAfter", changes.Members, "small", "large")
-	full, err := f.s.Contacts.ListByResourceNames(ctx, f.bookID, []string{"large"})
-	if err != nil || len(full) != 1 || full[0].RawVCard != bodies["large"] {
-		t.Fatalf("ListByResourceNames = %d contacts, %v; want the stored body", len(full), err)
+	largeRow := named[0]
+	full, err := f.s.Contacts.ReadBoundBodies(ctx, f.bookID, "/dav/addressbooks/metadata", []MemberBodyRef{{ResourceName: "large", ID: largeRow.ID, ETag: largeRow.ETag}}, 1)
+	if err != nil || full.Read != 1 || len(full.Members) != 1 || !full.Members[0].Bound || full.Members[0].Row.RawVCard != bodies["large"] {
+		t.Fatalf("ReadBoundBodies = %+v, %v; want the stored body", full, err)
 	}
 }

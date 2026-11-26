@@ -43,7 +43,7 @@ type birthdayCollectionState struct {
 // change to that moves every resource's body or href without touching an
 // address book, so it is part of the collection's version and a client holding
 // a token from before resynchronizes once.
-const birthdayGeneratorVersion = 3
+const birthdayGeneratorVersion = 4
 
 // tag is the state rendered as one opaque token. updatedAt is carried alongside
 // the counts because a book removed and another added can land on the same pair
@@ -151,79 +151,86 @@ func (h *DavServer) generateBirthdayEvents(ctx context.Context, userID int64) ([
 	if err != nil {
 		return nil, err
 	}
-
 	currentYear := birthdayGenerationYear()
 	var events []store.Event
-
 	for _, c := range contacts {
-		if c.Birthday == nil {
-			continue
+		if event, ok := birthdayEventFor(c, currentYear); ok {
+			events = append(events, event)
 		}
+	}
+	return events, nil
+}
 
-		displayName := "Unknown"
-		if c.DisplayName != nil {
-			displayName = *c.DisplayName
-		}
-
-		// The href is built from the event UID, so X-CALCARD-CONTACT-UID
-		// carries the same escaped spelling rather than the stored UID.
-		contactUID := icalSafeUID(c.UID)
-		uid := birthdayEventUID(c.AddressBookID, c.UID)
-
-		// No age in the summary: the event recurs yearly, so a baked-in
-		// "(turning N)" would be wrong every year after the first.
-		summary := fmt.Sprintf("🎂 %s's Birthday", displayName)
-
-		dtstart, rrule := birthdayRecurrence(*c.Birthday, currentYear)
-		dtstartStr := dtstart.Format("20060102")
-
-		var sb strings.Builder
-		writeFoldedContentLine(&sb, "BEGIN:VCALENDAR")
-		writeFoldedContentLine(&sb, "VERSION:2.0")
-		writeFoldedContentLine(&sb, "PRODID:-//CalCard//Birthdays//EN")
-		writeFoldedContentLine(&sb, "BEGIN:VEVENT")
-		writeFoldedContentLine(&sb, "UID:"+uid)
-		// DTSTAMP derives from the contact so the generated iCal (and its
-		// ETag) stays stable across requests; time.Now() here would force
-		// clients to re-download every birthday on every sync.
-		dtstamp := c.LastModified.UTC()
-		if c.LastModified.IsZero() {
-			dtstamp = time.Unix(0, 0).UTC()
-		}
-		writeFoldedContentLine(&sb, "DTSTAMP:"+dtstamp.Format("20060102T150405Z"))
-		writeFoldedContentLine(&sb, "DTSTART;VALUE=DATE:"+dtstartStr)
-		writeFoldedContentLine(&sb, "SUMMARY:"+escapeICalText(summary))
-		writeFoldedContentLine(&sb, "RRULE:"+rrule)
-		writeFoldedContentLine(&sb, "TRANSP:TRANSPARENT") // Free/busy: free time
-		writeFoldedContentLine(&sb, "CLASS:PUBLIC")
-
-		// RFC 5545 §3.8.8.2: a non-standard property the server defines for its
-		// own use carries a vendor id, so it cannot collide with another
-		// implementation's property of the same purpose.
-		writeFoldedContentLine(&sb, "X-CALCARD-TYPE:BIRTHDAY")
-		writeFoldedContentLine(&sb, "X-CALCARD-CONTACT-UID:"+contactUID)
-
-		writeFoldedContentLine(&sb, "END:VEVENT")
-		writeFoldedContentLine(&sb, "END:VCALENDAR")
-
-		rawICAL := sb.String()
-		etag := fmt.Sprintf("%x", sha256.Sum256([]byte(rawICAL)))
-
-		events = append(events, store.Event{
-			ID:           0, // Virtual event, no DB ID
-			CalendarID:   birthdayCalendarID,
-			UID:          uid,
-			RawICAL:      rawICAL,
-			ETag:         etag,
-			Summary:      &summary,
-			DTStart:      &dtstart,
-			DTEnd:        nil,
-			AllDay:       true,
-			LastModified: c.LastModified,
-		})
+// birthdayEventFor generates the birthday event of contact c in currentYear,
+// or reports false for a contact holding no birthday. It reads the contact's
+// identity, display name, birthday and stamp, never its stored card.
+func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
+	if c.Birthday == nil {
+		return store.Event{}, false
 	}
 
-	return events, nil
+	displayName := "Unknown"
+	if c.DisplayName != nil {
+		displayName = *c.DisplayName
+	}
+
+	// X-CALCARD-CONTACT-UID carries the stored UID in the spelling a TEXT
+	// value can hold; the event UID, which is also the resource name, spells
+	// it so its href is one path segment (birthdayEventUID).
+	contactUID := icalSafeUID(c.UID)
+	uid := birthdayEventUID(c.AddressBookID, c.UID)
+
+	// No age in the summary: the event recurs yearly, so a baked-in
+	// "(turning N)" would be wrong every year after the first.
+	summary := fmt.Sprintf("🎂 %s's Birthday", displayName)
+
+	dtstart, rrule := birthdayRecurrence(*c.Birthday, currentYear)
+	dtstartStr := dtstart.Format("20060102")
+
+	var sb strings.Builder
+	writeFoldedContentLine(&sb, "BEGIN:VCALENDAR")
+	writeFoldedContentLine(&sb, "VERSION:2.0")
+	writeFoldedContentLine(&sb, "PRODID:-//CalCard//Birthdays//EN")
+	writeFoldedContentLine(&sb, "BEGIN:VEVENT")
+	writeFoldedContentLine(&sb, "UID:"+uid)
+	// DTSTAMP derives from the contact so the generated iCal (and its
+	// ETag) stays stable across requests; time.Now() here would force
+	// clients to re-download every birthday on every sync.
+	dtstamp := c.LastModified.UTC()
+	if c.LastModified.IsZero() {
+		dtstamp = time.Unix(0, 0).UTC()
+	}
+	writeFoldedContentLine(&sb, "DTSTAMP:"+dtstamp.Format("20060102T150405Z"))
+	writeFoldedContentLine(&sb, "DTSTART;VALUE=DATE:"+dtstartStr)
+	writeFoldedContentLine(&sb, "SUMMARY:"+escapeICalText(summary))
+	writeFoldedContentLine(&sb, "RRULE:"+rrule)
+	writeFoldedContentLine(&sb, "TRANSP:TRANSPARENT") // Free/busy: free time
+	writeFoldedContentLine(&sb, "CLASS:PUBLIC")
+
+	// RFC 5545 §3.8.8.2: a non-standard property the server defines for its
+	// own use carries a vendor id, so it cannot collide with another
+	// implementation's property of the same purpose.
+	writeFoldedContentLine(&sb, "X-CALCARD-TYPE:BIRTHDAY")
+	writeFoldedContentLine(&sb, "X-CALCARD-CONTACT-UID:"+contactUID)
+
+	writeFoldedContentLine(&sb, "END:VEVENT")
+	writeFoldedContentLine(&sb, "END:VCALENDAR")
+
+	rawICAL := sb.String()
+	etag := fmt.Sprintf("%x", sha256.Sum256([]byte(rawICAL)))
+
+	return store.Event{
+		ID:           0, // Virtual event, no DB ID
+		CalendarID:   birthdayCalendarID,
+		UID:          uid,
+		RawICAL:      rawICAL,
+		ETag:         etag,
+		Summary:      &summary,
+		DTStart:      &dtstart,
+		DTEnd:        nil,
+		AllDay:       true,
+		LastModified: c.LastModified,
+	}, true
 }
 
 // escapeICalText escapes a string for use as an RFC 5545 §3.3.11 TEXT value. A
@@ -258,8 +265,16 @@ func escapeICalText(s string) string {
 
 // birthdayEventUID names a contact's birthday resource. A contact is identified
 // by its UID within one address book, so the book is part of the name.
+//
+// The name is also the resource's one path segment, so a '/' the stored UID
+// carries is percent-encoded beside the octets icalSafeUID encodes: a name
+// holding a slash -- or a dot segment between two, as in team/../alice --
+// has no href that reaches it, and the resource would be listed but never
+// fetched. icalSafeUID has already encoded every '%', so each stored UID
+// keeps exactly one spelling, and the href percent-encodes the name once
+// more (calendarObjectHref), which a request path decodes back to it.
 func birthdayEventUID(addressBookID int64, contactUID string) string {
-	return fmt.Sprintf("birthday-%d-%s@calcard", addressBookID, icalSafeUID(contactUID))
+	return fmt.Sprintf("birthday-%d-%s@calcard", addressBookID, strings.ReplaceAll(icalSafeUID(contactUID), "/", "%2F"))
 }
 
 // birthdayNoYearStartYear anchors the DTSTART of a year-less birthday. It is a
@@ -347,6 +362,12 @@ func isICalControlOctet(c byte) bool {
 // birthdayCalendarReportResponses runs one REPORT against the virtual birthday
 // collection. targetResource names a single generated resource when the
 // Request-URI is an object resource rather than the collection.
+//
+// The collection is generated from the user's contacts read as metadata, not
+// their stored cards, and each event is generated, judged, projected and
+// charged to the multistatus byte budget one at a time, as a stored
+// collection's members are answered: no report holds the whole generated
+// collection, and one whose answer passes the ceiling stops there.
 func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *store.User, principalHref, cleanPath, targetResource string, report reportRequest, request *http.Request) ([]response, string, error) {
 	switch report.XMLName.Local {
 	case "calendar-multiget", "calendar-query", "sync-collection":
@@ -364,7 +385,7 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 	if report.XMLName.Local == "sync-collection" && report.SyncToken != "" {
 		return h.birthdayCalendarSyncFromToken(ctx, user, principalHref, cleanPath, state, report)
 	}
-	events, err := h.generateBirthdayEvents(ctx, user.ID)
+	contacts, err := h.listBoundedBirthdayContacts(ctx, user.ID)
 	if err != nil {
 		if errors.Is(err, errTooManyCandidateRows) {
 			// The row budget refuses the read this collection is generated
@@ -379,57 +400,156 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 		}
 		return nil, "", fmt.Errorf("failed to generate birthday events: %w", err)
 	}
+	source := birthdaySource{contacts: contacts, year: birthdayGenerationYear()}
 	// Response hrefs are built from the collection, so an object-resource
 	// Request-URI narrows the candidate set instead of moving the base href.
 	collectionPath := cleanPath
 	if targetResource != "" {
-		events = eventsWithResourceName(events, targetResource)
-		if len(events) == 0 {
+		i, ok := source.index()[targetResource]
+		if !ok {
 			// RFC 4791 §7: the Request-URI names no resource here, so there is
 			// nothing for the report to run against.
 			return nil, "", store.ErrNotFound
 		}
+		source.contacts = source.contacts[i : i+1]
 		collectionPath = birthdayCalendarHref()
 	}
 
 	switch report.XMLName.Local {
 	case "calendar-multiget":
-		res, err := h.birthdayCalendarMultiGet(ctx, user, events, report.Hrefs, collectionPath, targetResource, report.selector, birthdayCalendarDataProjection(ctx, report), request)
+		res, err := h.birthdayCalendarMultiGet(ctx, user, source, report.Hrefs, collectionPath, targetResource, report.selector, birthdayCalendarDataProjection(ctx, report), request)
 		return res, "", err
 	case "calendar-query":
-		projection := birthdayCalendarDataProjection(ctx, report)
-		if report.Filter != nil {
-			// The entries are DTSTART;VALUE=DATE, so the zone decides which
-			// instants the implied day covers; the filter and the projection
-			// resolve through the same one.
-			events, err = applyCalendarFilter(ctx, events, report.Filter, projection.zone, projection.pool)
-			if err != nil {
-				return nil, "", err
-			}
-		}
-		res, err := h.calendarResourceReportResponses(ctx, user, collectionPath, events, report.selector, projection)
+		res, err := h.birthdayCalendarQuery(ctx, user, source, collectionPath, report)
 		return res, "", err
 	case "sync-collection":
-		collectionHref := strings.TrimSuffix(cleanPath, "/") + "/"
-		syncToken := state.syncToken()
-		projection := birthdayCalendarDataProjection(ctx, report)
-		responses := []response{
-			birthdayCalendarCollection(collectionHref, principalHref, state),
-		}
-		resourceResponses, err := rawCalendarResourceReportResponsesLimit(ctx, collectionHref, events, projection, h.multistatusBuildLimit()-len(responses))
-		if err != nil {
-			return nil, "", err
-		}
-		responses = h.appendMultistatusResponses(responses, resourceResponses)
-		responses, err = h.finishCalendarReportResponses(ctx, user, responses, propertySelector{Prop: report.Prop}, projection.requested())
-		if err != nil {
-			return nil, "", err
-		}
-		return responses, syncToken, nil
+		return h.birthdayCalendarSync(ctx, user, source, principalHref, cleanPath, state, report)
 	default:
 		// Unreachable: the guard above refuses every other report type.
 		return nil, "", errUnsupportedReport
 	}
+}
+
+// birthdaySource is the user's contacts the generated collection is built
+// from, generating each event only when it is reached.
+type birthdaySource struct {
+	contacts []store.Contact
+	year     int
+}
+
+// each generates the collection's events in order and hands each to yield,
+// stopping at the first error.
+func (s birthdaySource) each(ctx context.Context, yield func(store.Event) error) error {
+	for i := range s.contacts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		event, ok := birthdayEventFor(s.contacts[i], s.year)
+		if !ok {
+			continue
+		}
+		if err := yield(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// index maps the resource name of each event the collection generates to
+// the contact it is generated from, without generating any.
+func (s birthdaySource) index() map[string]int {
+	index := make(map[string]int, len(s.contacts))
+	for i, contact := range s.contacts {
+		if contact.Birthday != nil {
+			index[birthdayEventUID(contact.AddressBookID, contact.UID)] = i
+		}
+	}
+	return index
+}
+
+// birthdayCalendarQuery answers a calendar-query over the generated
+// collection as calendarQuery answers one over a stored collection: each
+// event judged, a set past the response limit refused, and each match's
+// response built and charged in turn, a bounded batch at a time.
+func (h *DavServer) birthdayCalendarQuery(ctx context.Context, user *store.User, source birthdaySource, collectionPath string, report reportRequest) ([]response, error) {
+	// The entries are DTSTART;VALUE=DATE, so the zone decides which instants
+	// the implied day covers; the filter and the projection resolve through
+	// the same one.
+	projection := birthdayCalendarDataProjection(ctx, report)
+	filterWork := davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget)
+	baseHref := strings.TrimSuffix(collectionPath, "/") + "/"
+	matches := h.newCalendarMatches(user, report.selector, projection, func(event store.Event) string {
+		return calendarObjectHref(baseHref, eventResourceName(event))
+	})
+	var batch []store.Event
+	err := source.each(ctx, func(event store.Event) error {
+		keep, err := calendarFilterKeeps(event, report.Filter, projection.zone, filterWork)
+		if err != nil || !keep {
+			return err
+		}
+		if err := matches.count(1); err != nil {
+			return err
+		}
+		if matches.out.overflowed {
+			return nil
+		}
+		if batch = append(batch, event); len(batch) < multistatusPageSize {
+			return nil
+		}
+		err = matches.answer(ctx, batch)
+		batch = batch[:0]
+		return err
+	})
+	if err == nil {
+		err = matches.answer(ctx, batch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return matches.result()
+}
+
+// birthdayCalendarSync answers a DAV:sync-collection carrying no token: the
+// collection and every event it generates, each charged to the byte budget
+// as it is built. The collection keeps no change history to page through, so
+// an answer past the response or byte limit is refused whole.
+func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, source birthdaySource, principalHref, cleanPath string, state birthdayCollectionState, report reportRequest) ([]response, string, error) {
+	collectionHref := strings.TrimSuffix(cleanPath, "/") + "/"
+	projection := birthdayCalendarDataProjection(ctx, report)
+	selector := propertySelector{Prop: report.Prop}
+	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, selector, projection.requested(), nil, true))
+	if err := out.add(ctx, []response{birthdayCalendarCollection(collectionHref, principalHref, state)}); err != nil {
+		return nil, "", err
+	}
+	dataSent := calendarDataSent(selector, projection)
+	href := func(event store.Event) string { return calendarObjectHref(collectionHref, eventResourceName(event)) }
+	maxResponses := h.maxReportResponses()
+	count := len(out.responses)
+	var batch []store.Event
+	flush := func() error {
+		err := putCalendarResources(ctx, out, batch, href, projection, dataSent)
+		batch = batch[:0]
+		if err == nil && out.overflowed {
+			err = errMultistatusTooLarge
+		}
+		return err
+	}
+	err := source.each(ctx, func(event store.Event) error {
+		if count++; count > maxResponses {
+			return errMultistatusTooLarge
+		}
+		if batch = append(batch, event); len(batch) < multistatusPageSize {
+			return nil
+		}
+		return flush()
+	})
+	if err == nil {
+		err = flush()
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return out.responses, state.syncToken(), nil
 }
 
 // birthdayCalendarSyncFromToken answers a DAV:sync-collection that carries a
@@ -448,35 +568,38 @@ func (h *DavServer) birthdayCalendarSyncFromToken(ctx context.Context, user *sto
 		return nil, "", errInvalidSyncToken
 	}
 	collectionHref := strings.TrimSuffix(cleanPath, "/") + "/"
-	responses := []response{birthdayCalendarCollection(collectionHref, principalHref, state)}
 	projection := birthdayCalendarDataProjection(ctx, report)
-	responses, err = h.finishCalendarReportResponses(ctx, user, responses, propertySelector{Prop: report.Prop}, projection.requested())
-	if err != nil {
+	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: report.Prop}, projection.requested(), nil, true))
+	if err := out.add(ctx, []response{birthdayCalendarCollection(collectionHref, principalHref, state)}); err != nil {
 		return nil, "", err
 	}
-	return responses, syncToken, nil
+	return out.responses, syncToken, nil
 }
 
 // birthdayCalendarDataProjection is the §9.6 selection for the generated
 // collection. It defines no CALDAV:calendar-timezone of its own, so §7.3 leaves
-// the request's CALDAV:timezone as the only source ahead of UTC.
+// the request's CALDAV:timezone as the only source ahead of UTC. Its
+// projections draw on a pool of their own (reportProjectionWork), apart from
+// the request's pool the filter judges on.
 func birthdayCalendarDataProjection(ctx context.Context, report reportRequest) calendarDataProjection {
-	return newCalendarDataProjection(reportCalendarData(report), reportFloatingZone(report.Timezone, nil)).withPool(davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget))
+	return newCalendarDataProjection(reportCalendarData(report), reportFloatingZone(report.Timezone, nil)).withPool(reportProjectionWork(ctx))
 }
 
-func (h *DavServer) birthdayCalendarMultiGet(ctx context.Context, user *store.User, events []store.Event, hrefs []string, collectionPath, targetResource string, selector propertySelector, projection calendarDataProjection, request *http.Request) ([]response, error) {
+// birthdayCalendarMultiGet answers a calendar-multiget over the generated
+// collection. Each event an href names is generated, and its response built
+// and finished, once, however many hrefs name it; every href is then charged
+// to the byte budget as it is answered, so a request repeating one href
+// thousands of times stops at the ceiling having built one event.
+func (h *DavServer) birthdayCalendarMultiGet(ctx context.Context, user *store.User, source birthdaySource, hrefs []string, collectionPath, targetResource string, selector propertySelector, projection calendarDataProjection, request *http.Request) ([]response, error) {
 	// §7.9 owes one DAV:response per href here as it does over a stored
 	// collection, so an href list past the limit is refused rather than trimmed.
 	if len(hrefs) > h.multigetHrefLimit() {
 		return nil, errTooManyHrefs
 	}
-
-	eventsByUID := make(map[string]store.Event)
-	for _, ev := range events {
-		eventsByUID[ev.UID] = ev
-	}
-
-	var responses []response
+	index := source.index()
+	dataSent := calendarDataSent(selector, projection)
+	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, selector, projection.requested(), nil, true))
+	built := make(map[string]response)
 	for _, href := range hrefs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -488,18 +611,43 @@ func (h *DavServer) birthdayCalendarMultiGet(ctx context.Context, user *store.Us
 		id, idErr := strconv.ParseInt(resolved.Segment, 10, 64)
 		// RFC 4791 §7.9: an unresolvable or out-of-scope href still owes the client a DAV:response.
 		if !ok || idErr != nil || id != birthdayCalendarID || !multigetHrefInScope(targetResource, uid) {
-			responses = append(responses, response{Href: multiGetFallbackHref(href, resolved.Path, collectionPath), Status: httpStatusNotFound})
+			if err := out.putFinished(response{Href: multiGetFallbackHref(href, resolved.Path, collectionPath), Status: httpStatusNotFound}); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		// An in-scope href names a resource this collection spells one way, so
 		// the response carries that spelling rather than the client's.
 		responseHref := calendarObjectHref(collectionPath, uid)
-		ev, found := eventsByUID[uid]
-		if !found {
-			responses = append(responses, response{Href: responseHref, Status: httpStatusNotFound})
-			continue
+		resp, done := built[uid]
+		if !done {
+			var err error
+			if resp, err = h.birthdayMultigetResponse(ctx, out, source, index, uid, responseHref, projection, dataSent); err != nil {
+				return nil, err
+			}
+			built[uid] = resp
 		}
-		responses = append(responses, rawCalendarResourceReportResponse(responseHref, ev, projection))
+		if err := out.putFinished(resp); err != nil {
+			return nil, err
+		}
 	}
-	return h.finishCalendarReportResponses(ctx, user, responses, selector, projection.requested())
+	return out.responses, nil
+}
+
+// birthdayMultigetResponse is the finished response for the generated event
+// named uid, or a 404 when the collection generates none by that name.
+func (h *DavServer) birthdayMultigetResponse(ctx context.Context, out *reportResponseBuilder, source birthdaySource, index map[string]int, uid, responseHref string, projection calendarDataProjection, dataSent bool) (response, error) {
+	i, found := index[uid]
+	if !found {
+		return response{Href: responseHref, Status: httpStatusNotFound}, nil
+	}
+	event, ok := birthdayEventFor(source.contacts[i], source.year)
+	if !ok {
+		return response{Href: responseHref, Status: httpStatusNotFound}, nil
+	}
+	resp, err := calendarReportResourceResponse(out, responseHref, event, projection, dataSent)
+	if err != nil {
+		return response{}, err
+	}
+	return out.finish(ctx, resp)
 }

@@ -40,11 +40,15 @@ type EventRepository interface {
 	DeleteByUID(ctx context.Context, calendarID int64, uid string) error
 	GetByUID(ctx context.Context, calendarID int64, uid string) (*Event, error)
 	GetByResourceName(ctx context.Context, calendarID int64, resourceName string) (*Event, error)
-	ListByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error)
-	// ListMetadataByResourceNames is ListByResourceNames without the bodies:
-	// each event carries its identity, ETag, LastModified and BodySize, and no
-	// RawICAL or derived columns.
+	// ListMetadataByResourceNames reads the events the names address, each
+	// without its body: it carries its identity, ETag, LastModified and
+	// BodySize, and no RawICAL or derived columns.
 	ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error)
+	// ReadBoundBodies reads, from one snapshot, the bodies of the events refs
+	// name, binding each to the version and ACL decision its ref records
+	// (MemberBodies), at most maxBytes of them by their current sizes or a
+	// single larger one.
+	ReadBoundBodies(ctx context.Context, calendarID int64, collectionACLPath string, refs []MemberBodyRef, maxBytes int) (MemberBodies[Event], error)
 	ListForCalendar(ctx context.Context, calendarID int64) ([]Event, error)
 	ListForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, f EventFilter) ([]Event, error)
 	// ListMetadataForCalendarPageAfter reads the page ListForCalendarPageAfter
@@ -100,10 +104,11 @@ type ContactRepository interface {
 	ListWithBirthdaysByUserLimit(ctx context.Context, userID int64, limit int) ([]Contact, error)
 	MoveToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName string) error
 	GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*Contact, error)
-	ListByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error)
-	// ListMetadataByResourceNames is ListByResourceNames without the bodies,
-	// as ListMetadataForBookPageAfter reads them.
+	// ListMetadataByResourceNames reads the contacts the names address, as
+	// ListMetadataForBookPageAfter reads them: without their bodies.
 	ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error)
+	// ReadBoundBodies is EventRepository.ReadBoundBodies for contacts.
+	ReadBoundBodies(ctx context.Context, addressBookID int64, collectionACLPath string, refs []MemberBodyRef, maxBytes int) (MemberBodies[Contact], error)
 	CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*Contact, error)
 }
 

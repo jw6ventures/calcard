@@ -20,9 +20,10 @@ type namesCountingContactRepo struct {
 	namesRead int
 }
 
-func (r *namesCountingContactRepo) ListByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]store.Contact, error) {
-	r.namesRead += len(resourceNames)
-	return r.fakeContactRepo.ListByResourceNames(ctx, addressBookID, resourceNames)
+func (r *namesCountingContactRepo) ReadBoundBodies(ctx context.Context, addressBookID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Contact], error) {
+	bodies, err := r.fakeContactRepo.ReadBoundBodies(ctx, addressBookID, aclPath, refs, maxBytes)
+	r.namesRead += bodies.Read
+	return bodies, err
 }
 
 // largeCardServer serves address book 5 holding contacts vCard 3.0 cards, each

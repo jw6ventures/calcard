@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +20,10 @@ type namesCountingEventRepo struct {
 	namesRead int
 }
 
-func (r *namesCountingEventRepo) ListByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
-	r.namesRead += len(resourceNames)
-	return r.fakeEventRepo.ListByResourceNames(ctx, calendarID, resourceNames)
+func (r *namesCountingEventRepo) ReadBoundBodies(ctx context.Context, calendarID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Event], error) {
+	bodies, err := r.fakeEventRepo.ReadBoundBodies(ctx, calendarID, aclPath, refs, maxBytes)
+	r.namesRead += bodies.Read
+	return bodies, err
 }
 
 // largeEventServer serves calendar 1 holding events objects, each built from
@@ -73,24 +75,27 @@ func calendarMultigetBody(hrefs int, prop string) string {
 }
 
 // A calendar-query whose matching events carry more calendar data than the
-// multistatus byte ceiling answers the encoder's 507, and stops reading the
-// collection once what it has built is past the ceiling, rather than building
-// every match first.
-func TestCalendarQueryStopsReadingOnceCalendarDataPassesTheByteCeiling(t *testing.T) {
+// multistatus byte ceiling answers the encoder's 507, and stops reading and
+// projecting objects once what it has built is past the ceiling, rather than
+// building every match first. It still counts the matches on the pages that
+// follow, from their metadata, so a match set past the limit would answer
+// the §7.8 postcondition instead.
+func TestCalendarQueryStopsReadingObjectsOnceCalendarDataPassesTheByteCeiling(t *testing.T) {
 	h, repo := largeEventServer(t, byteBudgetConfig(64*1024), 600, 2000)
 
 	rr := limitsReportRequest(t, h, calendarDataAllQueryBody)
 
 	assertBareInsufficientStorage(t, rr)
-	if repo.pageLookupCount != 1 {
-		t.Fatalf("page lookups = %d, want 1: the query read on past the byte ceiling", repo.pageLookupCount)
+	if repo.namesRead > multistatusPageSize {
+		t.Fatalf("objects read = %d, want at most one page of %d: the query read on past the byte ceiling", repo.namesRead, multistatusPageSize)
 	}
+	assertBoundedBodyBatches(t, repo.bodyBatchBytes, 64*1024)
 }
 
 // The ceiling counts the calendar data as it is emitted: an expanded
 // recurrence set (RFC 4791 §9.6.5) can be many times the stored object, and a
-// query whose expansions pass the ceiling stops on the first page even though
-// the stored objects of the whole collection would fit.
+// query whose expansions pass the ceiling stops reading objects on the first
+// page even though the stored objects of the whole collection would fit.
 func TestCalendarQueryChargesExpandedCalendarData(t *testing.T) {
 	h, repo := largeEventServer(t, byteBudgetConfig(128*1024), 600, 100, "RRULE:FREQ=DAILY;COUNT=30")
 
@@ -101,8 +106,8 @@ func TestCalendarQueryChargesExpandedCalendarData(t *testing.T) {
 </C:calendar-query>`)
 
 	assertBareInsufficientStorage(t, rr)
-	if repo.pageLookupCount != 1 {
-		t.Fatalf("page lookups = %d, want 1: the query charged less than the expanded data it built", repo.pageLookupCount)
+	if repo.namesRead > multistatusPageSize {
+		t.Fatalf("objects read = %d, want at most one page of %d: the query charged less than the expanded data it built", repo.namesRead, multistatusPageSize)
 	}
 }
 
@@ -201,11 +206,15 @@ func TestCalendarSyncPageStopsBuildingOncePastTheByteCeiling(t *testing.T) {
 				projection:     newCalendarDataProjection(reportCalendarData(report), floatingZone{}),
 			}
 			responses, _, err := h.calendarSyncPage(ctx, req, report, position, 40)
-			if err != nil {
+			built := len(responses)
+			var overflow *syncPageOverflow
+			if errors.As(err, &overflow) {
+				built = overflow.fitted
+			} else if err != nil {
 				t.Fatal(err)
 			}
-			if !tc.built(len(responses)) {
-				t.Fatalf("page built %d responses", len(responses))
+			if !tc.built(built) {
+				t.Fatalf("page built %d responses", built)
 			}
 		})
 	}

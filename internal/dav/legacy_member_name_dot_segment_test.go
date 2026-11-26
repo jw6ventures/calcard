@@ -55,7 +55,9 @@ func TestLegacyDotSegmentMembersAreNeitherServedNorListed(t *testing.T) {
 			if slices.Contains(listed, href) {
 				t.Errorf("listing of %s advertises %s, which cannot be fetched", domain.collection, href)
 			}
-			for _, method := range []string{http.MethodGet, http.MethodHead, "PROPFIND", http.MethodPut, http.MethodDelete} {
+			// MKCOL and MKCALENDAR answer their own preconditions elsewhere,
+			// but not here: the cleaned path is a sibling's, not the one named.
+			for _, method := range []string{http.MethodGet, http.MethodHead, "PROPFIND", http.MethodPut, http.MethodDelete, "MKCOL", "MKCALENDAR"} {
 				var rr *httptest.ResponseRecorder
 				switch method {
 				case "PROPFIND":

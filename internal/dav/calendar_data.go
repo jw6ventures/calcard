@@ -2,6 +2,7 @@ package dav
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/ical"
@@ -45,6 +46,12 @@ type calendarDataProjection struct {
 	// pool, when set, is the request-wide budget the projection's reparse of
 	// each resource draws on besides its own per-evaluation cap.
 	pool *ical.RequestWork
+	// maxOctets, when positive, bounds the projected data of one resource: a
+	// projection whose output would pass it stops there with
+	// errCalendarDataTooLarge instead of being built whole. A REPORT sets it
+	// to what its multistatus byte budget has left, which a resource past it
+	// cannot fit anyway.
+	maxOctets int
 }
 
 // newCalendarDataProjection resolves the §9.6 selection by name once, for the
@@ -61,6 +68,13 @@ func newCalendarDataProjection(selection *calendarDataEl, zone floatingZone) cal
 // request-wide budget its reparse of each resource draws on.
 func (p calendarDataProjection) withPool(pool *ical.RequestWork) calendarDataProjection {
 	p.pool = pool
+	return p
+}
+
+// withOutputLimit returns the projection sharing every other field, with the
+// output of one resource bounded by maxOctets (calendarDataProjection.maxOctets).
+func (p calendarDataProjection) withOutputLimit(maxOctets int) calendarDataProjection {
+	p.maxOctets = maxOctets
 	return p
 }
 
@@ -113,19 +127,28 @@ func filterICalendarData(raw string, projection calendarDataProjection) (string,
 		// correctly, at the per-resource cost the index exists to avoid.
 		index = newCalendarCompIndex(calendarDataRootSelection(selection.Comp))
 	}
-	projected, err := projectCalendarData(root, raw, selection, index, projection.zone, projection.pool)
+	projected, err := projectCalendarData(root, raw, selection, index, projection.zone, projection.pool, projection.maxOctets)
 	if err != nil {
 		return "", err
 	}
 	if transforms && projection.pool.Exhausted() {
 		return "", errRecurrenceWorkSpent
 	}
-	return writeICalendarObject(projected), nil
+	data := writeICalendarObject(projected)
+	if projection.maxOctets > 0 && len(data) > projection.maxOctets {
+		return "", errCalendarDataTooLarge
+	}
+	return data, nil
 }
 
 // errRecurrenceWorkSpent is why a resource's recurrence transform was refused:
 // the request's recurrence and observance work ran out.
 var errRecurrenceWorkSpent = errors.New("the request's recurrence work is spent")
+
+// errCalendarDataTooLarge is why a projection stopped before its output was
+// built whole: it passed the projection's maxOctets. It is a
+// errMultistatusTooLarge, which is what the answer carrying it would meet.
+var errCalendarDataTooLarge = fmt.Errorf("projected calendar data passes the remaining multistatus budget: %w", errMultistatusTooLarge)
 
 // projectCalendarData applies the recurrence transform, then the free-busy
 // trim, then the component and property selection. That is not the order the
@@ -137,12 +160,12 @@ var errRecurrenceWorkSpent = errors.New("the request's recurrence work is spent"
 // it was stored. A transform hands the next one the tree it produced, which is
 // not the document any more -- expansion removes the VTIMEZONE a later value
 // may still name -- so the zone lookups have to keep answering from the parse.
-func projectCalendarData(root *icalNode, raw string, selection *calendarDataEl, index *calendarCompIndex, zone floatingZone, pool *ical.RequestWork) (*icalNode, error) {
+func projectCalendarData(root *icalNode, raw string, selection *calendarDataEl, index *calendarCompIndex, zone floatingZone, pool *ical.RequestWork, maxOctets int) (*icalNode, error) {
 	m := newCalendarTimeRangeMatcher(raw, root, zone).withPool(pool)
 	source := root
 	switch {
 	case selection.Expand != nil:
-		source = expandCalendarData(m, source, *selection.Expand)
+		source = expandCalendarData(m, source, *selection.Expand, maxOctets)
 	case selection.LimitRecurrenceSet != nil:
 		source = limitCalendarRecurrenceSet(m, source, *selection.LimitRecurrenceSet)
 	}

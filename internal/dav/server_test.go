@@ -214,10 +214,11 @@ func TestReportPropertyDecorationDoesNotInvokePropfindDecorator(t *testing.T) {
 			})
 		})},
 	})
-	responses := []response{resourceResponse("/dav/calendars/1/event.ics", etagProp("etag", "", true))}
+	resp := resourceResponse("/dav/calendars/1/event.ics", etagProp("etag", "", true))
+	finisher := s.newReportResponseFinisher(&store.User{ID: 1}, propertySelector{Prop: &reportProp{propertySelection: propertySelection{GetETag: &struct{}{}}}}, false, nil, false)
 
-	if _, err := s.finishReportResponses(context.Background(), &store.User{ID: 1}, responses, propertySelector{Prop: &reportProp{propertySelection: propertySelection{GetETag: &struct{}{}}}}, false, nil); err != nil {
-		t.Fatalf("finishReportResponses() error = %v", err)
+	if _, err := finisher.finishOne(context.Background(), nil, resp); err != nil {
+		t.Fatalf("finishOne() error = %v", err)
 	}
 	if decoratorCalls != 0 {
 		t.Fatalf("PROPFIND decorator calls during REPORT = %d, want 0", decoratorCalls)

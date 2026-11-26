@@ -55,12 +55,12 @@ func Present(header http.Header) bool {
 // create-only write would overwrite. For a method other than GET and HEAD it
 // fails; GET and HEAD, which change nothing, ignore it as an invalid field
 // (§5.5) and are decided as if it were absent, so garbage never earns a 304.
-// A malformed If-Match already fails unless a well-formed tag ahead of the
-// garbage matches.
+// A malformed If-Match fails for every method, even when a well-formed tag
+// ahead of its garbage matches (see ifMatchHolds).
 func Evaluate(header http.Header, method string, resource Validators) Result {
 	safe := method == http.MethodGet || method == http.MethodHead
 	if ifMatch := ListField(header, "If-Match"); ifMatch != "" {
-		if !resource.Exists || !ListMatches(ifMatch, resource.ETag, false) {
+		if !ifMatchHolds(ifMatch, resource.ETag, resource.Exists) {
 			return PreconditionFailed
 		}
 	} else if since, ok := conditionDate(header.Get("If-Unmodified-Since"), resource); ok && modifiedAfter(resource, since) {

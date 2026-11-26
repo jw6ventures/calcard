@@ -1170,7 +1170,7 @@ func TestReportReadFailureLogsItsCause(t *testing.T) {
 		{"calendar-query on one object", func(t *testing.T, recorder *levelRecorder) *httptest.ResponseRecorder {
 			h := limitsTestServer(t, &config.Config{}, 1)
 			h.log = logging.New(recorder, logClass)
-			h.store.Events.(*fakeEventRepo).getByResourceNameErr = cause
+			h.store.Events.(*fakeEventRepo).listByResourceNamesErr = cause
 			return send(t, h, "/dav/calendars/1/event-1.ics", "0", limitsCalendarQueryBody)
 		}},
 		{"calendar-multiget", func(t *testing.T, recorder *levelRecorder) *httptest.ResponseRecorder {
@@ -1200,7 +1200,7 @@ func TestReportReadFailureLogsItsCause(t *testing.T) {
 		{"addressbook-query on one object", func(t *testing.T, recorder *levelRecorder) *httptest.ResponseRecorder {
 			h := limitsAddressBookServer(&config.Config{}, 1)
 			h.log = logging.New(recorder, logClass)
-			h.store.Contacts.(*fakeContactRepo).getByResourceNameErr = cause
+			h.store.Contacts.(*fakeContactRepo).listByResourceNamesErr = cause
 			return send(t, h, "/dav/addressbooks/5/contact-1.vcf", "0", addressBookQuery)
 		}},
 		{"addressbook-multiget", func(t *testing.T, recorder *levelRecorder) *httptest.ResponseRecorder {

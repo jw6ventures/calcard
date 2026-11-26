@@ -16,6 +16,11 @@ type fakeMemberFields[T any] struct {
 	uid          func(T) string
 	resourceName func(T) string
 	lastModified func(T) time.Time
+	etag         func(T) string
+	// body and bodySize address a row's stored body and the size a metadata
+	// read reports for it.
+	body     func(*T) *string
+	bodySize func(*T) *int
 }
 
 var (
@@ -25,6 +30,9 @@ var (
 		uid:          func(ev store.Event) string { return ev.UID },
 		resourceName: eventResourceName,
 		lastModified: func(ev store.Event) time.Time { return ev.LastModified },
+		etag:         func(ev store.Event) string { return ev.ETag },
+		body:         func(ev *store.Event) *string { return &ev.RawICAL },
+		bodySize:     func(ev *store.Event) *int { return &ev.BodySize },
 	}
 	fakeContactFields = fakeMemberFields[store.Contact]{
 		id:           func(c store.Contact) int64 { return c.ID },
@@ -32,8 +40,44 @@ var (
 		uid:          func(c store.Contact) string { return c.UID },
 		resourceName: contactResourceName,
 		lastModified: func(c store.Contact) time.Time { return c.LastModified },
+		etag:         func(c store.Contact) string { return c.ETag },
+		body:         func(c *store.Contact) *string { return &c.RawVCard },
+		bodySize:     func(c *store.Contact) *int { return &c.BodySize },
 	}
 )
+
+// boundBodies reads the bodies of the members refs name the way
+// store.ReadBoundBodies does: the row a name holds is bound, and carries its
+// body, only while it has the ref's id and entity tag -- and, when acl is
+// set, the ACL entries the ref's fingerprint names -- and bound bodies are
+// taken in ref order while their current sizes stay within maxBytes, the
+// first whatever its size. It returns the octets of the bodies it read.
+func (m fakeMemberFields[T]) boundBodies(rows map[string]*T, collectionID int64, collectionACLPath string, refs []store.MemberBodyRef, maxBytes int, acl *fakeACLRepo) (store.MemberBodies[T], int) {
+	result := store.MemberBodies[T]{Read: len(refs)}
+	total, bound := 0, 0
+	for i, ref := range refs {
+		row := m.byName(rows, collectionID, ref.ResourceName)
+		if row == nil {
+			continue
+		}
+		size := len(*m.body(row))
+		*m.bodySize(row) = size
+		isBound := m.id(*row) == ref.ID && m.etag(*row) == ref.ETag && (acl == nil || acl.fingerprint(collectionACLPath, ref.ResourceName) == ref.ACL)
+		if !isBound {
+			*m.body(row) = ""
+			result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: *row})
+			continue
+		}
+		if bound > 0 && total+size > maxBytes {
+			result.Read = i
+			break
+		}
+		total += size
+		bound++
+		result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: *row, Bound: true})
+	}
+	return result, total
+}
 
 // inCollection copies every member of one collection.
 func (m fakeMemberFields[T]) inCollection(rows map[string]*T, collectionID int64) []T {

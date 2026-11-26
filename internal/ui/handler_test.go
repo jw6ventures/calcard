@@ -4126,6 +4126,27 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	return out, nil
 }
 
+// ReadBoundBodies reads the named members with their bodies, each bound when
+// it is still the version its ref names; the fake applies no byte cap and
+// keeps no ACL entries to bind.
+func (f *fakeEventRepo) ReadBoundBodies(ctx context.Context, collectionID int64, _ string, refs []store.MemberBodyRef, _ int) (store.MemberBodies[store.Event], error) {
+	result := store.MemberBodies[store.Event]{Read: len(refs)}
+	for i, ref := range refs {
+		found, err := f.ListByResourceNames(ctx, collectionID, []string{ref.ResourceName})
+		if err != nil {
+			return store.MemberBodies[store.Event]{}, err
+		}
+		for _, row := range found {
+			bound := row.ID == ref.ID && row.ETag == ref.ETag
+			if !bound {
+				row.RawICAL = ""
+			}
+			result.Members = append(result.Members, store.BoundMember[store.Event]{Ref: i, Row: row, Bound: bound})
+		}
+	}
+	return result, nil
+}
+
 // ListMetadataByResourceNames reads ListByResourceNames' events without their
 // bodies, as the store does.
 func (f *fakeEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
@@ -4431,6 +4452,27 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID
 		}
 	}
 	return out, nil
+}
+
+// ReadBoundBodies reads the named members with their bodies, each bound when
+// it is still the version its ref names; the fake applies no byte cap and
+// keeps no ACL entries to bind.
+func (f *fakeContactRepo) ReadBoundBodies(ctx context.Context, collectionID int64, _ string, refs []store.MemberBodyRef, _ int) (store.MemberBodies[store.Contact], error) {
+	result := store.MemberBodies[store.Contact]{Read: len(refs)}
+	for i, ref := range refs {
+		found, err := f.ListByResourceNames(ctx, collectionID, []string{ref.ResourceName})
+		if err != nil {
+			return store.MemberBodies[store.Contact]{}, err
+		}
+		for _, row := range found {
+			bound := row.ID == ref.ID && row.ETag == ref.ETag
+			if !bound {
+				row.RawVCard = ""
+			}
+			result.Members = append(result.Members, store.BoundMember[store.Contact]{Ref: i, Row: row, Bound: bound})
+		}
+	}
+	return result, nil
 }
 
 // ListMetadataByResourceNames reads ListByResourceNames' contacts without

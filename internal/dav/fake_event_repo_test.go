@@ -43,11 +43,18 @@ type fakeEventRepo struct {
 	// bodies: ListMetadataForCalendarPageAfter, ListMetadataByResourceNames
 	// and ListChangesAfter.
 	metadataLookupCount int
-	// bodyBatchBytes records, per ListByResourceNames call, the octets of the
-	// bodies it returned.
+	// bodyBatchBytes records, per ReadBoundBodies call, the octets of the
+	// bodies it returned; batchResourceLookupCount counts the calls.
 	bodyBatchBytes []int
-	// listByResourceNamesErr fails every ListByResourceNames and
-	// ListMetadataByResourceNames call when set.
+	// beforeBodyRead, when set, runs at the start of every ReadBoundBodies
+	// call: a test changes the calendar there, between a report's metadata
+	// read and its body read.
+	beforeBodyRead func()
+	// acl, when set, is the ACL repository a body read binds each ref's ACL
+	// fingerprint against, as the store binds it to acl_entries.
+	acl *fakeACLRepo
+	// listByResourceNamesErr fails every ListMetadataByResourceNames and
+	// ReadBoundBodies call when set.
 	listByResourceNamesErr   error
 	overwriteMoveDeletedRepo *fakeDeletedResourceRepo
 	// tombstones holds the removals ListChangesAfter merges into the change
@@ -108,18 +115,17 @@ func (f *fakeEventRepo) GetByResourceName(ctx context.Context, calendarID int64,
 	return fakeEventFields.byName(f.events, calendarID, resourceName), nil
 }
 
-func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
+func (f *fakeEventRepo) ReadBoundBodies(ctx context.Context, calendarID int64, collectionACLPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Event], error) {
 	f.batchResourceLookupCount++
+	if f.beforeBodyRead != nil {
+		f.beforeBodyRead()
+	}
 	if f.listByResourceNamesErr != nil {
-		return nil, f.listByResourceNamesErr
+		return store.MemberBodies[store.Event]{}, f.listByResourceNamesErr
 	}
-	events := fakeEventFields.byNames(f.events, calendarID, resourceNames)
-	size := 0
-	for _, event := range events {
-		size += len(event.RawICAL)
-	}
+	bodies, size := fakeEventFields.boundBodies(f.events, calendarID, collectionACLPath, refs, maxBytes, f.acl)
 	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
-	return events, nil
+	return bodies, nil
 }
 
 func (f *fakeEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
@@ -476,8 +482,8 @@ func (e *errorEventRepo) GetByResourceName(ctx context.Context, calendarID int64
 	return nil, errors.New("fail")
 }
 
-func (e *errorEventRepo) ListByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
-	return nil, errors.New("fail")
+func (e *errorEventRepo) ReadBoundBodies(context.Context, int64, string, []store.MemberBodyRef, int) (store.MemberBodies[store.Event], error) {
+	return store.MemberBodies[store.Event]{}, errors.New("fail")
 }
 
 func (e *errorEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {

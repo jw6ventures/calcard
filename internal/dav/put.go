@@ -397,16 +397,23 @@ func declaresCharset(contentType string, charsets ...string) bool {
 }
 
 // calendarObjectPrecondition translates the request's conditional headers into
-// the form the store re-evaluates inside its write transaction. RFC 7232 §3.1
-// gives If-Match strong comparison, so a weak candidate never matches; §3.2
-// gives If-None-Match weak comparison, so one may. A malformed If-None-Match
-// fails the write (httpcond.Evaluate) before it reaches the store; were it to
-// get there, it is stated as "*" so it still refuses to overwrite any row it
-// finds rather than being read up to its garbage.
+// the form the store re-evaluates inside its write transaction. RFC 9110
+// §13.1.1 gives If-Match strong comparison, so a weak candidate never
+// matches; §13.1.2 gives If-None-Match weak comparison, so one may. A
+// malformed header fails the write (httpcond.Evaluate) before it reaches the
+// store; were it to get there, it is never read up to its garbage. A
+// malformed If-Match is stated as a condition no row satisfies, since the
+// well-formed tags ahead of the garbage are only part of what the client
+// required, and a malformed If-None-Match as "*", so it still refuses to
+// overwrite any row it finds.
 func calendarObjectPrecondition(r *http.Request) store.CalendarObjectPrecondition {
 	precondition := store.CalendarObjectPrecondition{}
 	if ifMatch := httpcond.ListField(r.Header, "If-Match"); ifMatch != "" {
-		precondition.IfMatch = &store.ETagCondition{Any: httpcond.MatchesAny(ifMatch), ETags: httpcond.EntityTags(ifMatch, false)}
+		var condition store.ETagCondition
+		if !httpcond.Malformed(ifMatch) {
+			condition = store.ETagCondition{Any: httpcond.MatchesAny(ifMatch), ETags: httpcond.EntityTags(ifMatch, false)}
+		}
+		precondition.IfMatch = &condition
 	}
 	if ifNoneMatch := httpcond.ListField(r.Header, "If-None-Match"); ifNoneMatch != "" {
 		precondition.IfNoneMatch = &store.ETagCondition{Any: httpcond.MatchesAny(ifNoneMatch) || httpcond.Malformed(ifNoneMatch), ETags: httpcond.EntityTags(ifNoneMatch, true)}

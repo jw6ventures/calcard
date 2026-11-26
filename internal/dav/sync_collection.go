@@ -39,13 +39,26 @@ func syncTruncationMarker(collectionHref string) response {
 	}
 }
 
+// syncPageOverflow is what a sync page's build returns once the responses it
+// built passed the multistatus byte ceiling: the page cannot be encoded
+// whatever follows, and it stopped there. fitted is how many responses it had
+// kept within the ceiling.
+type syncPageOverflow struct {
+	fitted int
+}
+
+func (e *syncPageOverflow) Error() string {
+	return fmt.Sprintf("sync page passes the multistatus byte ceiling after %d responses", e.fitted)
+}
+
 // fitSyncPage builds a sync-collection page small enough for the configured
 // multistatus byte ceiling. The response count is bounded before the page is
 // read, but its size depends on the properties and data the client asked for,
-// so a page that encodes past the ceiling is read again with fewer changes,
-// scaled by how many of its responses fitted. Only a page of one change that
-// still does not fit is refused outright. The page is encoded once to learn
-// whether it fits, and the answer carries that encoding to be written.
+// so a page that passes the ceiling -- while it is built (syncPageOverflow)
+// or once it is encoded -- is read again with fewer changes, scaled by how
+// many of its responses fitted. Only a page of one change that still does not
+// fit is refused outright. The page is encoded once to learn whether it fits,
+// and the answer carries that encoding to be written.
 func (h *DavServer) fitSyncPage(limit int, build func(limit int) ([]response, string, error)) (reportAnswer, error) {
 	maxResponses, maxBytes := h.multistatusLimits()
 	if maxResponses <= 0 {
@@ -56,6 +69,14 @@ func (h *DavServer) fitSyncPage(limit int, build func(limit int) ([]response, st
 	}
 	for {
 		responses, token, err := build(limit)
+		var overflow *syncPageOverflow
+		if errors.As(err, &overflow) {
+			if limit == 1 {
+				return reportAnswer{}, errMultistatusTooLarge
+			}
+			limit = max(1, min(limit-1, overflow.fitted*9/10))
+			continue
+		}
 		if err != nil {
 			return reportAnswer{}, err
 		}

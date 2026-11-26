@@ -53,8 +53,15 @@ var utcDateProperties = nameSet("DTSTART", "DTEND", "DUE", "COMPLETED", "CREATED
 // The instance cap bounds the whole object rather than each component of it, so
 // a resource carrying several masters cannot multiply the limit by how many it
 // carries.
-func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRange) *icalNode {
+//
+// maxOctets, when positive, bounds the output as the instances are built: an
+// expansion repeats the content of its master once per instance, so a large
+// master expanded a thousand times builds far more than the resource holds.
+// Once the instances built would write more than maxOctets the expansion stops
+// with errCalendarDataTooLarge instead.
+func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRange, maxOctets int) *icalNode {
 	expanded := &icalNode{name: root.name, properties: expandedProperties(m, root.properties, noShift)}
+	octets := &expansionOctets{limit: maxOctets}
 	for _, child := range root.children {
 		// §9.6.5 forbids the output referring to a VTIMEZONE, and expansion
 		// drops the TZID of every value that refers to one.
@@ -62,7 +69,7 @@ func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRa
 			continue
 		}
 		budget := ical.MaxRecurrenceInstances - len(expanded.children)
-		children := expandComponent(m, root, child, r, budget)
+		children := expandComponent(m, root, child, r, budget, octets)
 		if *m.expansionError != nil {
 			return expanded
 		}
@@ -75,9 +82,40 @@ func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRa
 	return expanded
 }
 
+// expansionOctets bounds the output an expansion builds: the octets the
+// instances built so far write, against limit, or no bound when limit is not
+// positive.
+type expansionOctets struct {
+	limit int
+	used  int
+}
+
+// charge adds what node writes and reports whether the total is still within
+// the limit.
+func (o *expansionOctets) charge(node *icalNode) bool {
+	if o == nil || o.limit <= 0 {
+		return true
+	}
+	o.used += icalNodeOctets(node)
+	return o.used <= o.limit
+}
+
+// icalNodeOctets is what writeICalendarObject writes for node, less the
+// folding it adds: never more than the octets the node is written in.
+func icalNodeOctets(node *icalNode) int {
+	octets := len("BEGIN:\r\nEND:\r\n") + 2*len(node.name)
+	for _, property := range node.properties {
+		octets += len(property.keyPart) + len(":") + len(property.value) + len("\r\n")
+	}
+	for _, child := range node.children {
+		octets += icalNodeOctets(child)
+	}
+	return octets
+}
+
 // expandComponent is the instances one top-level component contributes, at most
-// budget of them.
-func expandComponent(m calendarTimeRangeMatcher, root, node *icalNode, r calendarRange, budget int) []*icalNode {
+// budget of them, each charged to octets as it is built.
+func expandComponent(m calendarTimeRangeMatcher, root, node *icalNode, r calendarRange, budget int, octets *expansionOctets) []*icalNode {
 	if node.count("RECURRENCE-ID") != 0 {
 		// A RANGE=THISANDFUTURE override governs a run of instances rather than
 		// standing for one, so the master's expansion already carries its times
@@ -135,6 +173,10 @@ func expandComponent(m calendarTimeRangeMatcher, root, node *icalNode, r calenda
 		}
 		if len(expanded) >= budget {
 			*m.expansionError = ical.ErrRecurrenceExpansionLimit
+			return expanded
+		}
+		if !octets.charge(occurrence) {
+			*m.expansionError = errCalendarDataTooLarge
 			return expanded
 		}
 		expanded = append(expanded, occurrence)

@@ -242,8 +242,8 @@ func addressBookPrivilegeDecisionFromEntries(user *store.User, book *store.Addre
 		return false, false
 	}
 	decider := newBatchedObjectACLDecider(user, book.UserID, addressBookCollectionResourcePath(book.ID), entriesByPath)
-	granted, denied, _ := decider.decide(resourceName, privilege)
-	return granted, denied
+	access := decider.decide(resourceName, privilege)
+	return access == memberAccessGranted, access == memberAccessDenied
 }
 
 // prefetchAddressBookACLEntries loads the ACL entries for a book's collection
@@ -260,9 +260,19 @@ func (h *DavServer) prefetchAddressBookACLEntries(ctx context.Context, user *sto
 	return h.prefetchACLEntries(ctx, user, relevantPaths)
 }
 
+// addressBookMemberAccess is what decider makes of privilege on the address
+// book member resourceName: granted, denied or unaddressable. With no entry
+// deciding it the member is denied; address books have no stored-share
+// fallback.
+func addressBookMemberAccess(resourceName, privilege string, decider *batchedObjectACLDecider) memberAccess {
+	if access := decider.decide(resourceName, privilege); access != memberAccessUndecided {
+		return access
+	}
+	return memberAccessDenied
+}
+
 func canReadAddressBookContactWithDecider(resourceName string, decider *batchedObjectACLDecider) bool {
-	allowed, _, _ := decider.decide(resourceName, "read")
-	return allowed
+	return addressBookMemberAccess(resourceName, "read", decider) == memberAccessGranted
 }
 
 func (h *DavServer) filterReadableAddressBookContacts(ctx context.Context, user *store.User, book *store.AddressBook, contacts []store.Contact) ([]store.Contact, error) {

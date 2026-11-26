@@ -99,7 +99,7 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 		collectionPath string
 		ext            string
 		perRequest     func(h *DavServer, requestPath, privilege string) (bool, bool)
-		batched        func(decider *batchedObjectACLDecider, name, privilege string) (bool, bool)
+		batched        func(decider *batchedObjectACLDecider, name, privilege string) memberAccess
 		// collectionOnly is the decision on write-content when only the
 		// collection's read grant applies.
 		collectionOnly [2]bool
@@ -113,7 +113,7 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 				}
 				return pc.decide(privilege)
 			},
-			func(decider *batchedObjectACLDecider, name, privilege string) (bool, bool) {
+			func(decider *batchedObjectACLDecider, name, privilege string) memberAccess {
 				return calendarPrivilegeDecisionWithDecider(&store.CalendarAccess{Calendar: *cal}, name, privilege, decider)
 			},
 			[2]bool{false, true},
@@ -127,9 +127,8 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 				}
 				return pc.decide(privilege)
 			},
-			func(decider *batchedObjectACLDecider, name, privilege string) (bool, bool) {
-				allowed, denied, _ := decider.decide(name, privilege)
-				return allowed, denied
+			func(decider *batchedObjectACLDecider, name, privilege string) memberAccess {
+				return decider.decide(name, privilege)
 			},
 			[2]bool{false, false},
 		},
@@ -139,8 +138,8 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 		members := []string{
 			"plain", "dav" + ext, "dav" + upper, "uid@example.com", "dotted.name", "trailing ", " leading", "a.b.c" + ext,
 			// No request can name a member whose stored name holds dot
-			// segments, and its listing refuses it whatever any ACL says, so it
-			// never decides by another resource's entries.
+			// segments: whatever any ACL says it is unaddressable, never
+			// decided by another resource's entries.
 			"x/../../5",
 		}
 		for _, name := range members {
@@ -160,9 +159,7 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 						want["read"] = [2]bool{isGrant, !isGrant}
 						want["write-content"] = [2]bool{isGrant, !isGrant}
 					}
-					if !addressableMemberName(name) {
-						want = map[string][2]bool{"read": {false, true}, "write-content": {false, true}}
-					}
+					unaddressable := !addressableMemberName(name)
 					h := &DavServer{store: &store.Store{ACLEntries: &fakeACLRepo{entries: entries}}}
 					prefetched, err := h.prefetchACLEntries(context.Background(), user, []string{domain.collectionPath, objectStatePath(domain.collectionPath, name)})
 					if err != nil {
@@ -170,9 +167,13 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 					}
 					decider := newBatchedObjectACLDecider(user, 9, domain.collectionPath, prefetched)
 					for privilege, decision := range want {
-						if allowed, denied := domain.batched(decider, name, privilege); allowed != decision[0] || denied != decision[1] {
-							t.Errorf("%s member %q with grant=%v ACL at %q: batched %s = (%v, %v), want (%v, %v)",
-								domain.collectionPath, name, isGrant, spelling, privilege, allowed, denied, decision[0], decision[1])
+						wantAccess := accessFromDecision(decision[0], decision[0] || decision[1])
+						if unaddressable {
+							wantAccess = memberAccessUnaddressable
+						}
+						if got := domain.batched(decider, name, privilege); got != wantAccess {
+							t.Errorf("%s member %q with grant=%v ACL at %q: batched %s = %v, want %v",
+								domain.collectionPath, name, isGrant, spelling, privilege, got, wantAccess)
 						}
 						if strings.Contains(name, "/") {
 							continue
@@ -219,8 +220,8 @@ func TestMemberACLReadsOnlyItsOwnEntriesInACEOrder(t *testing.T) {
 	// only the siblings X and X.ics decide it, so X.ICS's ACL leaves it
 	// refused.
 	for privilege, want := range map[string][2]bool{"read": {false, true}, "write-content": {false, true}} {
-		if allowed, denied := calendarPrivilegeDecisionWithDecider(&store.CalendarAccess{Calendar: *cal}, "X.ICS", privilege, decider); allowed != want[0] || denied != want[1] {
-			t.Errorf("batched %s = (%v, %v), want (%v, %v)", privilege, allowed, denied, want[0], want[1])
+		if got, wantAccess := calendarPrivilegeDecisionWithDecider(&store.CalendarAccess{Calendar: *cal}, "X.ICS", privilege, decider), accessFromDecision(want[0], true); got != wantAccess {
+			t.Errorf("batched %s = %v, want %v", privilege, got, wantAccess)
 		}
 		if allowed, denied := pc.decide(privilege); allowed != want[0] || denied != want[1] {
 			t.Errorf("a request decides %s (%v, %v), want (%v, %v)", privilege, allowed, denied, want[0], want[1])

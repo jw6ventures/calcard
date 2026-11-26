@@ -39,13 +39,12 @@ func MatchesAny(headerValue string) bool {
 // resource is absent; If-None-Match uses the weak comparison and constrains
 // only a resource that exists. "*" matches any resource that exists, and a
 // list matches when any of its tags does. An empty header is absent. A
-// malformed If-None-Match fails, whether or not the resource exists, as
-// Evaluate has it fail for a method other than GET and HEAD.
+// malformed If-Match or If-None-Match fails, whether or not the resource
+// exists and whatever well-formed members precede the garbage, as Evaluate
+// has it fail for a method other than GET and HEAD.
 func Check(ifMatch, ifNoneMatch, etag string, exists bool) bool {
-	if ifMatch = strings.TrimSpace(ifMatch); ifMatch != "" {
-		if !exists || !ListMatches(ifMatch, etag, false) {
-			return false
-		}
+	if ifMatch = strings.TrimSpace(ifMatch); ifMatch != "" && !ifMatchHolds(ifMatch, etag, exists) {
+		return false
 	}
 	if ifNoneMatch = strings.TrimSpace(ifNoneMatch); ifNoneMatch != "" {
 		members, ok := parseList(ifNoneMatch)
@@ -56,14 +55,17 @@ func Check(ifMatch, ifNoneMatch, etag string, exists bool) bool {
 	return true
 }
 
-// ListMatches reports whether any entity tag in an If-Match or If-None-Match
-// value matches etag. "*" matches any existing resource. Stored ETags are
-// strong, so a weak candidate (W/"...") can only weak-compare equal (RFC 9110
-// section 8.8.3.2); it never matches under the strong comparison If-Match
-// requires.
-func ListMatches(headerValue, etag string, allowWeak bool) bool {
-	members, _ := parseList(headerValue)
-	return membersMatch(members, etag, allowWeak)
+// ifMatchHolds reports whether the non-empty If-Match value holds for a
+// resource that exists or not, with entity tag etag: the resource exists, the
+// value is well-formed, and one of its members is "*" or strongly matches
+// etag (RFC 9110 §13.1.1). Stored ETags are strong, so a weak candidate
+// (W/"...") never matches under the strong comparison (§8.8.3.2). A malformed
+// value fails even when a well-formed member ahead of its garbage matches:
+// the client sent a condition the server cannot read whole, and a
+// state-changing request must not proceed on part of it.
+func ifMatchHolds(ifMatch, etag string, exists bool) bool {
+	members, ok := parseList(ifMatch)
+	return ok && exists && membersMatch(members, etag, false)
 }
 
 // Malformed reports whether an If-Match or If-None-Match value holds a member
@@ -115,19 +117,23 @@ type member struct {
 // (§8.8.3); etagc includes ',' and '*', so a comma inside the quotes belongs
 // to the tag rather than separating members.
 //
-// An unquoted member is read as a bare opaque-tag, strong, running up to the
-// next comma or whitespace. RFC 9110 does not allow it, but the web UI posts a
-// stored ETag unquoted as its If-Match, and it can never be the "*" form.
+// An unquoted member is read as a bare opaque-tag running up to the next comma
+// or whitespace, weak when it carries the W/ prefix and strong otherwise. RFC
+// 9110 does not allow it, but the web UI posts a stored ETag unquoted as its
+// If-Match, and it can never be the "*" form. W/e1 is the weak tag e1, as it
+// was before the list was parsed by this grammar, so an If-None-Match: W/e1
+// still refuses to overwrite the resource whose ETag is e1, and an If-Match
+// still never matches it.
 //
 // Parsing stops at the first malformed member, such as an unterminated quoted
-// tag, a character etagc excludes, or anything but whitespace or a comma after
-// a member, because where such a member ends cannot be known, and reports the
-// list malformed. That member and everything after it name nothing, so garbage
-// is never read as "*" or as a tag: an If-Match whose only candidate is
-// malformed fails, and only well-formed members ahead of the malformed one
-// can satisfy it. If-None-Match cannot be decided that way without failing
-// open, since a "*" past the garbage would go unread, so its callers act on
-// the malformed report instead (see Check and Evaluate).
+// tag, a character etagc excludes, a W/ with no tag after it, or anything but
+// whitespace or a comma after a member, because where such a member ends
+// cannot be known, and reports the list malformed. That member and everything
+// after it name nothing, so garbage is never read as "*" or as a tag. Neither
+// header can be decided on the well-formed members ahead of the garbage
+// without failing open: If-Match would be satisfied by part of a condition
+// the client sent, and If-None-Match would miss a "*" past the garbage. So
+// callers act on the malformed report instead (see Check and Evaluate).
 func parseList(value string) ([]member, bool) {
 	var members []member
 	rest := value
@@ -154,9 +160,11 @@ func scanMember(s string) (member, string, bool) {
 	if s[0] == '*' {
 		return member{any: true}, s[1:], true
 	}
-	weak := strings.HasPrefix(s, `W/"`)
+	weak := strings.HasPrefix(s, "W/")
 	if weak {
-		s = s[2:]
+		if s = s[2:]; s == "" {
+			return member{}, "", false
+		}
 	}
 	if s[0] == '"' {
 		for i := 1; i < len(s); i++ {
@@ -176,7 +184,7 @@ func scanMember(s string) (member, string, bool) {
 	if end == 0 {
 		return member{}, "", false
 	}
-	return member{opaque: s[:end]}, s[end:], true
+	return member{weak: weak, opaque: s[:end]}, s[end:], true
 }
 
 // isETagChar reports whether c is an etagc of RFC 9110 §8.8.3: %x21 / %x23-7E

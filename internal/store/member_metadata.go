@@ -48,8 +48,8 @@ func queryMembers[T any](ctx context.Context, pool *sql.DB, query string, scan f
 	return result, rows.Err()
 }
 
-// ListMetadataByResourceNames reads the events ListByResourceNames reads,
-// without their bodies.
+// ListMetadataByResourceNames reads the events the names address, without
+// their bodies.
 func (r *eventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error) {
 	if len(resourceNames) == 0 {
 		return []Event{}, nil
@@ -72,8 +72,8 @@ func (r *contactRepo) ListMetadataForBookPageAfter(ctx context.Context, addressB
 	return queryMembers(ctx, r.pool, q, scanContactMetadata, addressBookID, afterID, limit)
 }
 
-// ListMetadataByResourceNames reads the contacts ListByResourceNames reads,
-// without their bodies.
+// ListMetadataByResourceNames reads the contacts the names address, without
+// their bodies.
 func (r *contactRepo) ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error) {
 	if len(resourceNames) == 0 {
 		return []Contact{}, nil

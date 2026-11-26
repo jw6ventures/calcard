@@ -400,6 +400,8 @@ func (h *DavServer) prefetchCalendarACLEntries(ctx context.Context, user *store.
 	return h.prefetchACLEntries(ctx, user, relevantPaths)
 }
 
+// filterCalendarEventsByPrivilege keeps the events user holds privilege on.
+// An unaddressable member is held by no one (memberAccessUnaddressable).
 func (h *DavServer) filterCalendarEventsByPrivilege(ctx context.Context, user *store.User, cal *store.CalendarAccess, events []store.Event, privilege string) ([]store.Event, error) {
 	prefetchedACLEntries, err := h.prefetchCalendarACLEntries(ctx, user, cal.ID, events)
 	if err != nil {
@@ -408,11 +410,7 @@ func (h *DavServer) filterCalendarEventsByPrivilege(ctx context.Context, user *s
 	decider := newBatchedObjectACLDecider(user, cal.UserID, calendarCollectionResourcePath(cal.ID), prefetchedACLEntries)
 	visible := make([]store.Event, 0, len(events))
 	for _, event := range events {
-		allowed, denied := calendarPrivilegeDecisionWithDecider(cal, eventResourceName(event), privilege, decider)
-		if !allowed && !denied {
-			allowed = cal.EffectivePrivileges().Allows(privilege)
-		}
-		if allowed {
+		if calendarPrivilegeDecisionWithDecider(cal, eventResourceName(event), privilege, decider) == memberAccessGranted {
 			visible = append(visible, event)
 		}
 	}
@@ -502,14 +500,51 @@ func calendarCollectionResourcePath(calendarID int64) string {
 	return collectionResourcePath(calendarPrefix, calendarID)
 }
 
-func calendarPrivilegeDecisionWithDecider(cal *store.CalendarAccess, resourceName, privilege string, decider *batchedObjectACLDecider) (bool, bool) {
-	if cal == nil || decider == nil {
-		return false, false
+// calendarPrivilegeDecisionWithDecider is what decider makes of privilege on
+// cal's member resourceName: granted, denied, or unaddressable. Where no entry
+// decides it and none names the requester, the stored share decides, as it
+// does for a request naming the member (calendarAccessAt).
+func calendarPrivilegeDecisionWithDecider(cal *store.CalendarAccess, resourceName, privilege string, decider *batchedObjectACLDecider) memberAccess {
+	if cal == nil {
+		return memberAccessDenied
 	}
-	if granted, denied, decided := decider.decide(resourceName, privilege); decided {
-		return granted, denied
+	access := decider.decide(resourceName, privilege)
+	if access == memberAccessUndecided && decider.hasApplicable(resourceName) {
+		return memberAccessDenied
 	}
-	return false, decider.hasApplicable(resourceName)
+	return calendarAccessWithStoredShare(cal, privilege, access)
+}
+
+// calendarCollectionTransferDecision is what decider makes of privilege on
+// cal's member resourceName as a member a collection COPY carries along. A
+// member with a path of its own is decided as any request naming it is
+// (calendarPrivilegeDecisionWithDecider). An unaddressable one is served at no
+// URL, but it is still part of the collection's state: RFC 4918 §9.8.3 makes
+// a Depth: infinity COPY duplicate every member, so it goes wherever the
+// collection does, decided by the collection's entries and stored share, the
+// only ones that can name it.
+func calendarCollectionTransferDecision(cal *store.CalendarAccess, resourceName, privilege string, decider *batchedObjectACLDecider) memberAccess {
+	access := calendarPrivilegeDecisionWithDecider(cal, resourceName, privilege, decider)
+	if access != memberAccessUnaddressable {
+		return access
+	}
+	access = decider.decideByCollection(privilege)
+	if access == memberAccessUndecided && decider.collectionNamesRequester() {
+		return memberAccessDenied
+	}
+	return calendarAccessWithStoredShare(cal, privilege, access)
+}
+
+// calendarAccessWithStoredShare settles an undecided access by what cal's
+// stored share allows.
+func calendarAccessWithStoredShare(cal *store.CalendarAccess, privilege string, access memberAccess) memberAccess {
+	if access != memberAccessUndecided {
+		return access
+	}
+	if cal.EffectivePrivileges().Allows(privilege) {
+		return memberAccessGranted
+	}
+	return memberAccessDenied
 }
 
 // prefetchACLEntries loads every entry stored under relevantPaths in one query
@@ -533,6 +568,24 @@ func (h *DavServer) prefetchACLEntries(ctx context.Context, user *store.User, re
 	}
 	return result, nil
 }
+
+// memberAccess is what a batched decision makes of a privilege on one stored
+// member of a collection.
+type memberAccess uint8
+
+const (
+	// memberAccessUndecided: no applicable entry decides the privilege.
+	memberAccessUndecided memberAccess = iota
+	memberAccessGranted
+	memberAccessDenied
+	// memberAccessUnaddressable: the member's stored name has no path of its
+	// own (addressableMemberName). It is no ACL refusal: the member is served
+	// at no URL, so no response, listing or change report names it, for its
+	// owner too, and no ACL can have been set at its path. A sync report
+	// passes over such a row or its tombstone as if the change had not
+	// happened rather than reading it as access revoked.
+	memberAccessUnaddressable
+)
 
 type batchedObjectACLDecider struct {
 	owner                   bool
@@ -574,33 +627,62 @@ func newBatchedObjectACLDecider(user *store.User, ownerID int64, collectionPath 
 	return decider
 }
 
-func (d *batchedObjectACLDecider) decide(resourceName, privilege string) (granted, denied, decided bool) {
-	if d == nil {
-		return false, false, false
-	}
+// decide is what the entries decide of privilege on the member resourceName:
+// its own entries ahead of the collection's, every privilege for the owner,
+// and memberAccessUnaddressable for a member served at no URL whatever the
+// entries say.
+func (d *batchedObjectACLDecider) decide(resourceName, privilege string) memberAccess {
 	// A member with no path of its own would be decided by the entries of the
-	// resource its path cleans to; it is refused to everyone, its owner too,
-	// so no listing advertises an href that cannot be fetched.
+	// resource its path cleans to, so no entry decides it.
 	if !addressableMemberName(resourceName) {
-		return false, true, true
+		return memberAccessUnaddressable
+	}
+	if d == nil {
+		return memberAccessUndecided
 	}
 	if d.owner {
-		return true, false, true
+		return memberAccessGranted
 	}
 	if d.hasObjectEntries {
 		if objectEntries := d.objectEntries(resourceName); len(objectEntries) != 0 {
 			granted, applicable := acl.DecisionThroughLayers(d.principals, privilege, objectEntries, d.collectionEntries)
-			return granted, applicable && !granted, applicable
+			return accessFromDecision(granted, applicable)
 		}
+	}
+	return d.decideByCollection(privilege)
+}
+
+// decideByCollection is what the collection's own entries decide of
+// privilege on any of its members, every privilege for the owner.
+func (d *batchedObjectACLDecider) decideByCollection(privilege string) memberAccess {
+	if d == nil {
+		return memberAccessUndecided
+	}
+	if d.owner {
+		return memberAccessGranted
 	}
 	decision, ok := d.collectionDecision(privilege)
 	if !ok {
 		decision.granted, decision.applicable = acl.DecisionForPrivilege(d.collectionEntries, d.principals, privilege)
 	}
-	if decision.applicable {
-		return decision.granted, !decision.granted, true
+	return accessFromDecision(decision.granted, decision.applicable)
+}
+
+func accessFromDecision(granted, applicable bool) memberAccess {
+	switch {
+	case !applicable:
+		return memberAccessUndecided
+	case granted:
+		return memberAccessGranted
+	default:
+		return memberAccessDenied
 	}
-	return false, false, false
+}
+
+// collectionNamesRequester reports whether some entry of the collection names
+// an applicable principal of the requester.
+func (d *batchedObjectACLDecider) collectionNamesRequester() bool {
+	return d != nil && d.collectionHasApplicable
 }
 
 func (d *batchedObjectACLDecider) hasApplicable(resourceName string) bool {

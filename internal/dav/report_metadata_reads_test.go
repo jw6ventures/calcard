@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -100,7 +101,8 @@ func TestCalendarQueryReadsDeadPropertiesOnlyWhenNamed(t *testing.T) {
 
 // A sync-collection page may report thousands of changes. Its members are
 // read without their objects, and the objects it sends are read in batches no
-// larger than the byte ceiling, stopping once what was built passes it.
+// larger than the byte ceiling, stopping -- with the overflow that has
+// fitSyncPage read a smaller page -- once what was built passes it.
 func TestCalendarSyncPageReadsObjectsInBoundedBatches(t *testing.T) {
 	const ceiling = 64 * 1024
 	h, repo := largeEventServer(t, byteBudgetConfig(ceiling), 600, 2000)
@@ -122,17 +124,15 @@ func TestCalendarSyncPageReadsObjectsInBoundedBatches(t *testing.T) {
 		selector:       propertySelector{Prop: report.Prop},
 	}
 
-	responses, _, err := h.calendarSyncPage(ctx, req, report, position, 600)
-	if err != nil {
-		t.Fatal(err)
+	_, _, err = h.calendarSyncPage(ctx, req, report, position, 600)
+	var overflow *syncPageOverflow
+	if !errors.As(err, &overflow) {
+		t.Fatalf("calendarSyncPage() error = %v, want the page stopped at the byte ceiling", err)
 	}
 
 	assertBoundedBodyBatches(t, repo.bodyBatchBytes, ceiling)
-	if len(responses) >= 600 {
-		t.Fatalf("page built %d responses, want it stopped at the byte ceiling", len(responses))
-	}
-	if len(responses) < 2 || responses[1].Propstat[0].Prop.CalendarData == "" {
-		t.Fatalf("page responses %#v carry no calendar data", responses[:min(2, len(responses))])
+	if overflow.fitted < 2 || overflow.fitted >= 600 {
+		t.Fatalf("page kept %d responses within the ceiling, want some and not all", overflow.fitted)
 	}
 }
 
@@ -177,37 +177,50 @@ func TestCalendarSyncCollectionWithALargeLimitReadsObjectsInBoundedBatches(t *te
 }
 
 // rewritingEventRepo counts the reads of each event by name, and rewrites the
-// event's entity tag after each, as a client writing it between two reads
-// would.
+// event's entity tag after each body read -- and after each metadata read
+// when afterMetadata is set -- as a client writing it between two reads
+// would. A body read binds the version its metadata read decided, so a
+// rewrite between those two is a change the report decides afresh; the
+// rewrites here fall after the read the report answers from.
 type rewritingEventRepo struct {
 	*fakeEventRepo
+	afterMetadata bool
 	bodyReads     map[string]int
 	metadataReads map[string]int
 }
 
-func newRewritingEventRepo(inner *fakeEventRepo) *rewritingEventRepo {
-	return &rewritingEventRepo{fakeEventRepo: inner, bodyReads: map[string]int{}, metadataReads: map[string]int{}}
+func newRewritingEventRepo(inner *fakeEventRepo, afterMetadata bool) *rewritingEventRepo {
+	return &rewritingEventRepo{fakeEventRepo: inner, afterMetadata: afterMetadata, bodyReads: map[string]int{}, metadataReads: map[string]int{}}
 }
 
-func (r *rewritingEventRepo) ListByResourceNames(ctx context.Context, calendarID int64, names []string) ([]store.Event, error) {
-	events, err := r.fakeEventRepo.ListByResourceNames(ctx, calendarID, names)
-	r.rewrite(calendarID, names, r.bodyReads)
-	return events, err
+func (r *rewritingEventRepo) ReadBoundBodies(ctx context.Context, calendarID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Event], error) {
+	bodies, err := r.fakeEventRepo.ReadBoundBodies(ctx, calendarID, aclPath, refs, maxBytes)
+	r.rewrite(calendarID, refNames(refs[:bodies.Read]), r.bodyReads, true)
+	return bodies, err
 }
 
 func (r *rewritingEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, names []string) ([]store.Event, error) {
 	events, err := r.fakeEventRepo.ListMetadataByResourceNames(ctx, calendarID, names)
-	r.rewrite(calendarID, names, r.metadataReads)
+	r.rewrite(calendarID, names, r.metadataReads, r.afterMetadata)
 	return events, err
 }
 
-func (r *rewritingEventRepo) rewrite(calendarID int64, names []string, reads map[string]int) {
+func (r *rewritingEventRepo) rewrite(calendarID int64, names []string, reads map[string]int, write bool) {
 	for _, name := range names {
 		reads[name]++
-		if event := r.events[r.key(calendarID, name)]; event != nil {
+		if event := r.events[r.key(calendarID, name)]; event != nil && write {
 			event.ETag = fmt.Sprintf("rewritten-%d-%d", r.bodyReads[name], r.metadataReads[name])
 		}
 	}
+}
+
+// refNames lists the resource names refs name.
+func refNames(refs []store.MemberBodyRef) []string {
+	names := make([]string, len(refs))
+	for i := range refs {
+		names[i] = refs[i].ResourceName
+	}
+	return names
 }
 
 // propText is the text of a property the response carries in its 200 propstat.
@@ -235,7 +248,7 @@ func TestCalendarMultiGetAnswersARepeatedHrefFromOneRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, fake := largeEventServer(t, byteBudgetConfig(defaultMaxMultistatusBytes), 300, 10)
-			repo := newRewritingEventRepo(fake.fakeEventRepo)
+			repo := newRewritingEventRepo(fake.fakeEventRepo, !tc.withData)
 			h.store.Events = repo
 			body := strings.Replace(calendarMultigetBody(300, tc.prop), `</C:calendar-multiget>`,
 				`<D:href>/dav/calendars/1/event-00001.ics</D:href></C:calendar-multiget>`, 1)
@@ -367,7 +380,8 @@ func TestAddressBookQueryJudgesCardsInBoundedBodyBatches(t *testing.T) {
 }
 
 // An addressbook sync-collection page reads the cards it sends in batches no
-// larger than the byte ceiling, stopping once what was built passes it.
+// larger than the byte ceiling, stopping -- with the overflow that has
+// fitSyncPage read a smaller page -- once what was built passes it.
 func TestAddressBookSyncPageReadsBodiesInBoundedBatches(t *testing.T) {
 	const ceiling = 64 * 1024
 	h, repo := largeCardServer(byteBudgetConfig(ceiling), 600, 2000)
@@ -378,43 +392,42 @@ func TestAddressBookSyncPageReadsBodiesInBoundedBatches(t *testing.T) {
 	}
 	report := reportRequest{Prop: &reportProp{AddressData: &addressDataQuery{}}}
 
-	responses, _, err := h.addressBookSyncPage(context.Background(), &store.User{ID: 1}, book, "/dav/principals/1/", "/dav/addressbooks/5", report, position, 600)
-	if err != nil {
-		t.Fatal(err)
+	_, _, err = h.addressBookSyncPage(context.Background(), &store.User{ID: 1}, book, "/dav/principals/1/", "/dav/addressbooks/5", report, position, 600)
+	var overflow *syncPageOverflow
+	if !errors.As(err, &overflow) {
+		t.Fatalf("addressBookSyncPage() error = %v, want the page stopped at the byte ceiling", err)
 	}
 
 	assertBoundedBodyBatches(t, repo.bodyBatchBytes, ceiling)
-	if len(responses) >= 600 {
-		t.Fatalf("page built %d responses, want it stopped at the byte ceiling", len(responses))
-	}
-	if len(responses) < 2 || responses[1].Propstat[0].Prop.AddressData == "" {
-		t.Fatalf("page responses %#v carry no address data", responses[:min(2, len(responses))])
+	if overflow.fitted < 2 || overflow.fitted >= 600 {
+		t.Fatalf("page kept %d responses within the ceiling, want some and not all", overflow.fitted)
 	}
 }
 
 // rewritingContactRepo is rewritingEventRepo for contacts.
 type rewritingContactRepo struct {
 	*fakeContactRepo
+	afterMetadata bool
 	bodyReads     map[string]int
 	metadataReads map[string]int
 }
 
-func (r *rewritingContactRepo) ListByResourceNames(ctx context.Context, bookID int64, names []string) ([]store.Contact, error) {
-	contacts, err := r.fakeContactRepo.ListByResourceNames(ctx, bookID, names)
-	r.rewrite(bookID, names, r.bodyReads)
-	return contacts, err
+func (r *rewritingContactRepo) ReadBoundBodies(ctx context.Context, bookID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Contact], error) {
+	bodies, err := r.fakeContactRepo.ReadBoundBodies(ctx, bookID, aclPath, refs, maxBytes)
+	r.rewrite(bookID, refNames(refs[:bodies.Read]), r.bodyReads, true)
+	return bodies, err
 }
 
 func (r *rewritingContactRepo) ListMetadataByResourceNames(ctx context.Context, bookID int64, names []string) ([]store.Contact, error) {
 	contacts, err := r.fakeContactRepo.ListMetadataByResourceNames(ctx, bookID, names)
-	r.rewrite(bookID, names, r.metadataReads)
+	r.rewrite(bookID, names, r.metadataReads, r.afterMetadata)
 	return contacts, err
 }
 
-func (r *rewritingContactRepo) rewrite(bookID int64, names []string, reads map[string]int) {
+func (r *rewritingContactRepo) rewrite(bookID int64, names []string, reads map[string]int, write bool) {
 	for _, name := range names {
 		reads[name]++
-		if contact := r.contacts[r.key(bookID, name)]; contact != nil {
+		if contact := r.contacts[r.key(bookID, name)]; contact != nil && write {
 			contact.ETag = fmt.Sprintf("rewritten-%d-%d", r.bodyReads[name], r.metadataReads[name])
 		}
 	}
@@ -434,7 +447,7 @@ func TestAddressBookMultiGetAnswersARepeatedHrefFromOneRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, fake := largeCardServer(byteBudgetConfig(defaultMaxMultistatusBytes), 300, 10)
-			repo := &rewritingContactRepo{fakeContactRepo: fake.fakeContactRepo, bodyReads: map[string]int{}, metadataReads: map[string]int{}}
+			repo := &rewritingContactRepo{fakeContactRepo: fake.fakeContactRepo, afterMetadata: !tc.withData, bodyReads: map[string]int{}, metadataReads: map[string]int{}}
 			h.store.Contacts = repo
 			body := strings.Replace(cardMultigetBody(300), `<D:prop><D:getetag/></D:prop>`, `<D:prop>`+tc.prop+`</D:prop>`, 1)
 			body = strings.Replace(body, `</card:addressbook-multiget>`,

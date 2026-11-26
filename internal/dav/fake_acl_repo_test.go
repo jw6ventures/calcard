@@ -151,6 +151,12 @@ func (f *fakeACLRepo) ListByResources(_ context.Context, paths []string) ([]stor
 	return davTestBatchEntries(f.entries, paths, nil), nil
 }
 
+// fingerprint is store.MemberACLFingerprint of the entries now stored at the
+// collection's ACL path and the member name's, as a body read binds a ref to.
+func (f *fakeACLRepo) fingerprint(collectionACLPath, name string) string {
+	return store.MemberACLFingerprint(collectionACLPath, davTestBatchEntries(f.entries, []string{collectionACLPath, store.MemberStatePath(collectionACLPath, name)}, nil))
+}
+
 func (f *fakeACLRepo) ListByResourcesAndPrincipals(_ context.Context, paths, principals []string) ([]store.ACLEntry, error) {
 	f.listScopedACLCalls++
 	if f.listByPrincipalErr != nil {

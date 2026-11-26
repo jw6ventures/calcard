@@ -509,7 +509,8 @@ func TestBirthdayEventsAreUniquePerAddressBook(t *testing.T) {
 	collection := birthdayCalendarHref()
 	hrefs := []string{calendarObjectHref(collection, events[0].UID), calendarObjectHref(collection, events[1].UID)}
 	request := httptest.NewRequest("REPORT", collection, nil)
-	responses, err := h.birthdayCalendarMultiGet(context.Background(), &store.User{ID: 1}, events, hrefs, collection, "", propertySelector{Prop: &reportProp{}}, calendarDataProjection{}, request)
+	source := birthdaySource{contacts: []store.Contact{*home, *work}, year: birthdayGenerationYear()}
+	responses, err := h.birthdayCalendarMultiGet(context.Background(), &store.User{ID: 1}, source, hrefs, collection, "", propertySelector{Prop: &reportProp{}}, calendarDataProjection{}, request)
 	if err != nil {
 		t.Fatalf("birthdayCalendarMultiGet: %v", err)
 	}

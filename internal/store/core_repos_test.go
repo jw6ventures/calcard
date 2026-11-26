@@ -1696,7 +1696,7 @@ LIMIT $2
 	}
 
 	mock.ExpectQuery(regexp.QuoteMeta(`
-SELECT c.id, c.address_book_id, c.uid, c.resource_name, c.raw_vcard, c.etag, c.display_name, c.primary_email, c.birthday, c.last_modified
+SELECT c.id, c.address_book_id, c.uid, c.resource_name, '' AS raw_vcard, c.etag, c.display_name, c.primary_email, c.birthday, c.last_modified
 FROM contacts c
 JOIN address_books ab ON ab.id = c.address_book_id
 WHERE ab.user_id = $1 AND c.birthday IS NOT NULL
@@ -1705,7 +1705,7 @@ LIMIT $2
 `)).
 		WithArgs(int64(4), 257).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "address_book_id", "uid", "resource_name", "raw_vcard", "etag", "display_name", "primary_email", "birthday", "last_modified"}).
-			AddRow(int64(7), int64(5), "uid-7", "uid-7", "BEGIN:VCARD", "etag-7", "Later Birthday", nil, birthday, now))
+			AddRow(int64(7), int64(5), "uid-7", "uid-7", "", "etag-7", "Later Birthday", nil, birthday, now))
 	cappedBirthdays, err := repo.ListWithBirthdaysByUserLimit(context.Background(), 4, 257)
 	if err != nil {
 		t.Fatalf("ListWithBirthdaysByUserLimit() error = %v", err)

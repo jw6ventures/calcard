@@ -340,7 +340,9 @@ func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []
 
 // check validates events as members of the transfer, deciding a COPY's read
 // privilege on each from entries, the ACL stored at the source and at each
-// event's path.
+// event's path. A member with no URL of its own goes with the collection on
+// the collection's terms (calendarCollectionTransferDecision), under its
+// stored name unchanged.
 func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.Event, entries map[string][]store.ACLEntry) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, error) {
 	source := p.source
 	// One pool serves every member this check reads, so the recurrence and
@@ -359,11 +361,7 @@ func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.
 		}
 		event := &events[i]
 		if p.operation == store.CalendarCollectionCopy {
-			allowed, denied := calendarPrivilegeDecisionWithDecider(source, eventResourceName(*event), "read", readDecider)
-			if !allowed && !denied {
-				allowed = source.EffectivePrivileges().Allows("read")
-			}
-			if !allowed {
+			if calendarCollectionTransferDecision(source, eventResourceName(*event), "read", readDecider) != memberAccessGranted {
 				failures = append(failures, calendarCollectionMemberFailure{
 					href: calendarObjectConflictHref(source.ID, event), fault: &calendarObjectFault{status: http.StatusNotFound},
 				})

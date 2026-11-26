@@ -235,29 +235,43 @@ func (h *DavServer) resolveMemberName(ctx context.Context, domain davPathDomain,
 	return resolved, nil
 }
 
+// chooseMemberName is the first of name and legacy that a member of
+// collectionID is stored under, or name when neither is. Only whether each
+// exists is read, in one metadata read without the members' bodies: a URL
+// resolved for a getetag-only REPORT must not cost a body read.
 func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, collectionID int64, name, legacy string) (string, error) {
-	exists := func(candidate string) (bool, error) {
-		switch {
-		case domain == davPathCalendar && h.store.Events != nil:
-			event, err := h.store.Events.GetByResourceName(ctx, collectionID, candidate)
-			return event != nil, err
-		case domain == davPathAddressBook && h.store.Contacts != nil:
-			contact, err := h.store.Contacts.GetByResourceName(ctx, collectionID, candidate)
-			return contact != nil, err
-		}
-		return false, nil
-	}
+	// A legacy reading of the segment that has no path of its own is no
+	// member the URL can name: a/..b never answers for the member a/.
+	candidates := make([]string, 0, 2)
 	for _, candidate := range []string{name, legacy} {
-		// A legacy reading of the segment that has no path of its own is no
-		// member the URL can name: a/..b never answers for the member a/.
-		if !addressableMemberName(candidate) {
-			continue
+		if addressableMemberName(candidate) {
+			candidates = append(candidates, candidate)
 		}
-		found, err := exists(candidate)
+	}
+	if len(candidates) == 0 {
+		return name, nil
+	}
+	stored := make(map[string]struct{}, len(candidates))
+	switch {
+	case domain == davPathCalendar && h.store.Events != nil:
+		events, err := h.store.Events.ListMetadataByResourceNames(ctx, collectionID, candidates)
 		if err != nil {
 			return "", err
 		}
-		if found {
+		for i := range events {
+			stored[eventResourceName(events[i])] = struct{}{}
+		}
+	case domain == davPathAddressBook && h.store.Contacts != nil:
+		contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, collectionID, candidates)
+		if err != nil {
+			return "", err
+		}
+		for i := range contacts {
+			stored[contactResourceName(contacts[i])] = struct{}{}
+		}
+	}
+	for _, candidate := range candidates {
+		if _, ok := stored[candidate]; ok {
 			return candidate, nil
 		}
 	}
@@ -863,18 +877,24 @@ func parseEscapedResourcePath(cleanPath, prefix string) (string, string, bool) {
 // A trailing slash after an object resource's name is likewise another URI
 // than the object's (RFC 3986 §6), and one no collection here can be created
 // at, so it names nothing. MKCOL and MKCALENDAR answer their own
-// preconditions for all of these.
+// preconditions for these, but not for an unaddressable member: its decoded
+// path cleans to a sibling of the one named, whose preconditions are not the
+// named location's, so it is not found to them as to every other method.
 func unservableTargetStatus(r *http.Request) int {
-	if r == nil || r.URL == nil || r.Method == "MKCOL" || r.Method == "MKCALENDAR" {
+	if r == nil || r.URL == nil {
 		return 0
 	}
 	request := parseRequestDAVTarget(r)
 	if request.Domain == davPathUnknown {
 		return 0
 	}
-	switch {
-	case request.Resource && strings.Contains(request.MemberSegment, "/") && !addressableMemberName(request.ResourceName):
+	if request.Resource && strings.Contains(request.MemberSegment, "/") && !addressableMemberName(request.ResourceName) {
 		return http.StatusNotFound
+	}
+	if r.Method == "MKCOL" || r.Method == "MKCALENDAR" {
+		return 0
+	}
+	switch {
 	case request.Resource && strings.Contains(request.MemberSegment, "/"):
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, "PROPFIND", "REPORT", http.MethodOptions:

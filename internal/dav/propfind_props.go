@@ -101,17 +101,39 @@ func (h *DavServer) decoratePropfindResponses(ctx context.Context, r *http.Reque
 	if _, exceeded := h.capMultistatusResponses(responses); exceeded {
 		return nil
 	}
-	var deadByPath map[string][]store.DeadProperty
+	decoration, err := h.prepareDecoration(ctx, user, responses, mask)
+	if err != nil {
+		return err
+	}
+	return h.applyDecoration(decoration, r, user, responses, mask)
+}
+
+// propDecoration is what decorating a run of responses reads once for all of
+// them: their dead properties, and, for a run of more than one, the ACL
+// entries and locks the per-response decoration then reads from batch
+// indexes rather than a query each. It depends on the responses' hrefs alone,
+// so a REPORT prepares it for a batch before it builds the responses and then
+// finishes each one as it is built.
+type propDecoration struct {
+	// ctx carries the lock batch index when one was read.
+	ctx  context.Context
+	dead map[string][]store.DeadProperty
+}
+
+// prepareDecoration reads what decorating responses under mask takes. Only
+// each response's href is read, and whether it carries a propstat.
+func (h *DavServer) prepareDecoration(ctx context.Context, user *store.User, responses []response, mask propDecorationMask) (propDecoration, error) {
+	decoration := propDecoration{ctx: ctx}
 	if mask.deadProperties {
 		var err error
-		deadByPath, err = h.deadPropertiesForResponses(ctx, user, responses)
+		decoration.dead, err = h.deadPropertiesForResponses(ctx, user, responses)
 		if err != nil {
-			return err
+			return propDecoration{}, err
 		}
 	}
 	if (mask.acl || mask.currentUserPrivilegeSet) && len(responses) > 1 {
 		if err := h.prefetchPropfindACLEntries(ctx, user, responses); err != nil {
-			return err
+			return propDecoration{}, err
 		}
 	}
 	// When lock discovery is requested across multiple responses, prefetch every
@@ -120,10 +142,17 @@ func (h *DavServer) decoratePropfindResponses(ctx context.Context, r *http.Reque
 	if mask.lockDiscovery && len(responses) > 1 {
 		batchCtx, err := h.prefetchLockBatchIndex(ctx, responses)
 		if err != nil {
-			return err
+			return propDecoration{}, err
 		}
-		ctx = batchCtx
+		decoration.ctx = batchCtx
 	}
+	return decoration, nil
+}
+
+// applyDecoration decorates responses from what prepareDecoration read for a
+// run of responses holding them.
+func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, user *store.User, responses []response, mask propDecorationMask) error {
+	ctx, deadByPath := decoration.ctx, decoration.dead
 	for i := range responses {
 		if len(responses[i].Propstat) == 0 {
 			continue

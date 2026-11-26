@@ -697,6 +697,9 @@ func TestCheckConditionalETagHandling(t *testing.T) {
 		{name: "if-none-match list with match", ifNoneMatch: `"x", "abc"`, etag: "abc", exists: true, want: false},
 		{name: "if-none-match weak validator with match", ifNoneMatch: `W/"abc"`, etag: "abc", exists: true, want: false},
 		{name: "if-none-match list without match", ifNoneMatch: `"x"`, etag: "abc", exists: true, want: true},
+		{name: "if-none-match unquoted weak validator with match", ifNoneMatch: `W/abc`, etag: "abc", exists: true, want: false},
+		{name: "if-match unquoted weak validator", ifMatch: `W/abc`, etag: "abc", exists: true, want: false},
+		{name: "if-match match ahead of unterminated tag", ifMatch: `"abc", "unterminated`, etag: "abc", exists: true, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

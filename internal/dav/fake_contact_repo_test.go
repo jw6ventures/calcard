@@ -19,8 +19,8 @@ type fakeContactRepo struct {
 	// listPageErr fails every ListForBookPageAfter and
 	// ListMetadataForBookPageAfter call when set.
 	listPageErr error
-	// listByResourceNamesErr fails every ListByResourceNames and
-	// ListMetadataByResourceNames call when set.
+	// listByResourceNamesErr fails every ListMetadataByResourceNames and
+	// ReadBoundBodies call when set.
 	listByResourceNamesErr error
 	// metadataLookupCount counts the reads that return contacts without their
 	// bodies: ListMetadataForBookPageAfter, ListMetadataByResourceNames and
@@ -30,9 +30,16 @@ type fakeContactRepo struct {
 	// carries every contact's body; pageLookupCount counts them beside the
 	// ListMetadataForBookPageAfter calls.
 	bodyPageLookupCount int
-	// bodyBatchBytes records, per ListByResourceNames call, the octets of the
-	// bodies it returned.
-	bodyBatchBytes           []int
+	// bodyBatchBytes records, per ReadBoundBodies call, the octets of the
+	// bodies it returned; batchResourceLookupCount counts the calls.
+	bodyBatchBytes []int
+	// beforeBodyRead, when set, runs at the start of every ReadBoundBodies
+	// call: a test changes the address book there, between a report's
+	// metadata read and its body read.
+	beforeBodyRead func()
+	// acl, when set, is the ACL repository a body read binds each ref's ACL
+	// fingerprint against, as the store binds it to acl_entries.
+	acl                      *fakeACLRepo
 	deleted                  []string
 	copyErr                  error
 	moveErr                  error
@@ -157,10 +164,13 @@ func (f *fakeContactRepo) ListWithBirthdaysByUserLimit(ctx context.Context, user
 	if f.birthdayErr != nil {
 		return nil, f.birthdayErr
 	}
+	// The store reads the set without the stored cards; so does the fake.
 	var all []store.Contact
 	for _, c := range f.contacts {
 		if c.Birthday != nil {
-			all = append(all, *c)
+			row := *c
+			row.RawVCard = ""
+			all = append(all, row)
 		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
@@ -190,18 +200,17 @@ func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID i
 	return fakeContactFields.byName(f.contacts, addressBookID, resourceName), nil
 }
 
-func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]store.Contact, error) {
+func (f *fakeContactRepo) ReadBoundBodies(ctx context.Context, addressBookID int64, collectionACLPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Contact], error) {
 	f.batchResourceLookupCount++
+	if f.beforeBodyRead != nil {
+		f.beforeBodyRead()
+	}
 	if f.listByResourceNamesErr != nil {
-		return nil, f.listByResourceNamesErr
+		return store.MemberBodies[store.Contact]{}, f.listByResourceNamesErr
 	}
-	contacts := fakeContactFields.byNames(f.contacts, addressBookID, resourceNames)
-	size := 0
-	for _, contact := range contacts {
-		size += len(contact.RawVCard)
-	}
+	bodies, size := fakeContactFields.boundBodies(f.contacts, addressBookID, collectionACLPath, refs, maxBytes, f.acl)
 	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
-	return contacts, nil
+	return bodies, nil
 }
 
 func (f *fakeContactRepo) ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]store.Contact, error) {

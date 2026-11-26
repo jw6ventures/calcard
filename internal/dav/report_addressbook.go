@@ -61,20 +61,9 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 	if clientLimit > 0 && clientLimit < certain {
 		certain = clientLimit
 	}
-	query := &addressBookQueryRun{
-		h:               h,
-		user:            user,
-		book:            book,
-		filter:          filter,
-		filterReadsBody: filter != nil && len(filter.PropFilter) > 0,
-		reqProp:         reqProp,
-		addressDataReq:  addressDataReq,
-		dataBuilt:       addressDataBuilt(reqProp, addressDataReq),
-		baseHref:        baseHref,
-		stopAfter:       stopAfter,
-		certain:         certain,
-		out:             h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: reqProp}, false, addressDataReq, false)),
-	}
+	query := h.newAddressBookQueryRun(user, book, filter, reqProp, addressDataReq, func(contact store.Contact) string {
+		return addressObjectHref(baseHref, contactResourceName(contact))
+	}, stopAfter, certain)
 	truncated := false
 	scanned := 0
 	afterID := int64(0)
@@ -147,8 +136,7 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 // addressBookQueryRun is one addressbook-query over a collection's pages.
 type addressBookQueryRun struct {
 	h      *DavServer
-	user   *store.User
-	book   *store.AddressBook
+	kind   memberKind[store.Contact]
 	filter *cardFilter
 	// filterReadsBody says whether the filter has a prop-filter to judge a
 	// card's body by; without one every readable card matches.
@@ -158,7 +146,7 @@ type addressBookQueryRun struct {
 	// dataBuilt says whether a response carries the card's data
 	// (addressDataBuilt).
 	dataBuilt bool
-	baseHref  string
+	href      func(store.Contact) string
 	// stopAfter is how many matches the query looks for, certain how many of
 	// them reach the answer whatever follows.
 	stopAfter int
@@ -167,59 +155,89 @@ type addressBookQueryRun struct {
 	out       *reportResponseBuilder
 }
 
-// page answers the cards of one metadata page.
-func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact) error {
-	resourceNames := make([]string, 0, len(contacts))
-	for _, contact := range contacts {
-		resourceNames = append(resourceNames, contactResourceName(contact))
+func (h *DavServer) newAddressBookQueryRun(user *store.User, book *store.AddressBook, filter *cardFilter, reqProp *reportProp, addressDataReq *addressDataQuery, href func(store.Contact) string, stopAfter, certain int) *addressBookQueryRun {
+	return &addressBookQueryRun{
+		h:               h,
+		kind:            h.addressBookMemberKind(user, book),
+		filter:          filter,
+		filterReadsBody: filter != nil && len(filter.PropFilter) > 0,
+		reqProp:         reqProp,
+		addressDataReq:  addressDataReq,
+		dataBuilt:       addressDataBuilt(reqProp, addressDataReq),
+		href:            href,
+		stopAfter:       stopAfter,
+		certain:         certain,
+		out:             h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: reqProp}, false, addressDataReq, false)),
 	}
-	entriesByPath, err := q.h.prefetchAddressBookACLEntries(ctx, q.user, q.book.ID, resourceNames)
+}
+
+// page answers the cards of one metadata page. A card's body is read, bound
+// to its read decision, only when a prop-filter must judge it or its address
+// data is sent; a batch is judged whole before any of it is converted.
+func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact) error {
+	readable, _, err := q.kind.readable(ctx, contacts)
 	if err != nil {
 		return err
 	}
-	decider := newBatchedObjectACLDecider(q.user, q.book.UserID, addressBookCollectionResourcePath(q.book.ID), entriesByPath)
-	readable := make([]store.Contact, 0, len(contacts))
-	for _, contact := range contacts {
-		if canReadAddressBookContactWithDecider(contactResourceName(contact), decider) {
-			readable = append(readable, contact)
+	if !q.filterReadsBody && !q.dataBuilt {
+		rows := make([]store.Contact, len(readable))
+		for i := range readable {
+			rows[i] = readable[i].row
+		}
+		return q.answer(ctx, rows)
+	}
+	bodies := newMemberBodyStream(q.kind, readable, q.h.reportBodyBatchBytes())
+	for !bodies.done() && q.matches < q.stopAfter {
+		outcomes, err := bodies.read(ctx)
+		if err != nil {
+			return err
+		}
+		cards := foundRows(outcomes)
+		if q.filterReadsBody {
+			matched := cards[:0]
+			for _, card := range cards {
+				if contactMatchesCardFilter(card, q.filter) {
+					matched = append(matched, card)
+				}
+			}
+			cards = matched
+		}
+		if err := q.answer(ctx, cards); err != nil {
+			return err
 		}
 	}
-	readBodies := q.filterReadsBody || q.dataBuilt
-	for _, batch := range reportBatches(readable, contactBodySize, readBodies, q.h.reportBodyBatchBytes()) {
-		if q.matches >= q.stopAfter {
-			return nil
-		}
-		cards := batch
-		if readBodies {
-			if cards, err = q.h.readContactBodies(ctx, q.book.ID, batch); err != nil {
-				return err
-			}
-		}
-		var charged, uncharged []response
-		for _, contact := range cards {
-			if q.matches >= q.stopAfter {
-				break
-			}
-			if q.filterReadsBody && !contactMatchesCardFilter(contact, q.filter) {
-				continue
-			}
-			resp, err := q.h.buildAddressObjectReportResponse(ctx, addressObjectHref(q.baseHref, contactResourceName(contact)), contact, q.reqProp, q.addressDataReq)
-			if err != nil {
-				return err
-			}
-			if q.matches < q.certain {
-				charged = append(charged, resp)
-			} else {
-				uncharged = append(uncharged, resp)
-			}
-			q.matches++
-		}
-		if err := q.out.add(ctx, charged); err != nil {
+	return nil
+}
+
+// answer builds, finishes and keeps the responses of matched cards in order,
+// up to the matches the query looks for: charged to the byte budget while
+// they are certain to reach the answer, kept uncharged past that.
+func (q *addressBookQueryRun) answer(ctx context.Context, cards []store.Contact) error {
+	cards = cards[:min(len(cards), max(q.stopAfter-q.matches, 0))]
+	if len(cards) == 0 {
+		return nil
+	}
+	hrefs := make([]string, len(cards))
+	for i := range cards {
+		hrefs[i] = q.href(cards[i])
+	}
+	if err := q.out.prepare(ctx, hrefs); err != nil {
+		return err
+	}
+	for i, card := range cards {
+		resp, err := q.h.buildAddressObjectReportResponse(ctx, hrefs[i], card, q.reqProp, q.addressDataReq)
+		if err != nil {
 			return err
 		}
-		if err := q.out.keep(ctx, uncharged); err != nil {
+		if q.matches < q.certain {
+			err = q.out.put(ctx, resp)
+		} else {
+			err = q.out.keep(ctx, resp)
+		}
+		if err != nil {
 			return err
 		}
+		q.matches++
 	}
 	return nil
 }
@@ -230,31 +248,18 @@ func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact
 // contact spends the candidate-row budget on rows the report can never answer
 // over, so a book past that budget would answer the §8.6.2 truncation marker
 // instead of the resource asked for. It is the CardDAV counterpart of
-// calendarObjectQuery.
+// calendarObjectQuery, and reads the card as a collection query does: its
+// metadata decided first, its body read bound to that decision.
 func (h *DavServer) addressBookObjectQuery(ctx context.Context, user *store.User, book *store.AddressBook, href, resourceName string, filter *cardFilter, reqProp *reportProp, addressDataReq *addressDataQuery) ([]response, error) {
-	contact, err := h.store.Contacts.GetByResourceName(ctx, book.ID, resourceName)
+	contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, book.ID, []string{resourceName})
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch contact: %w", err)
 	}
-	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: reqProp}, false, addressDataReq, false))
-	if contact != nil && contactMatchesCardFilter(*contact, filter) {
-		visible, err := h.filterReadableAddressBookContacts(ctx, user, book, []store.Contact{*contact})
-		if err != nil {
-			return nil, err
-		}
-		built := make([]response, 0, len(visible))
-		for _, readable := range visible {
-			resp, err := h.buildAddressObjectReportResponse(ctx, href, readable, reqProp, addressDataReq)
-			if err != nil {
-				return nil, err
-			}
-			built = append(built, resp)
-		}
-		if err := out.add(ctx, built); err != nil {
-			return nil, err
-		}
+	query := h.newAddressBookQueryRun(user, book, filter, reqProp, addressDataReq, func(store.Contact) string { return href }, 1, 1)
+	if err := query.page(ctx, contacts); err != nil {
+		return nil, err
 	}
-	return out.responses, nil
+	return query.out.responses, nil
 }
 
 func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.User, book *store.AddressBook, hrefs []string, cleanPath string, reqProp *reportProp, addressDataReq *addressDataQuery, request *http.Request) ([]response, error) {
@@ -327,44 +332,46 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 		names[i] = name
 	}
 	// Each card the hrefs name is read once for the whole request -- its
-	// metadata first, and its body only when address data is sent, in batches
-	// sized by reportBodyBatchBytes as the hrefs naming it are answered -- and
-	// converted once, however many hrefs name it.
-	members := newMultigetMembers(names, contactBodySize)
-	if err := h.readAddressBookMultigetMembers(ctx, user, book, members); err != nil {
+	// metadata first, and its body only when address data is sent, in bounded
+	// batches bound to its read decision as the hrefs naming it are answered
+	// -- and converted once, however many hrefs name it.
+	kind := h.addressBookMemberKind(user, book)
+	members := newMultigetMembers[store.Contact](names)
+	if err := h.readAddressBookMultigetMembers(ctx, book, kind, members); err != nil {
 		return nil, err
 	}
-	answer := func(i int) response {
-		responseHref := multiGetFallbackHref(hrefs[i], resolvedHrefs[i].Path, requestCollectionHref(cleanPath))
-		// RFC 6352 §8.7: every requested href needs a DAV:response, so an
-		// unresolvable or out-of-scope one reports 404 under the best href the
-		// request gives us instead of being dropped.
-		if names[i] != "" {
-			if resp, ok := members.answer(i, responseHref); ok {
-				return resp
-			}
-		}
-		return response{Href: responseHref, Status: httpStatusNotFound}
+	responseHref := func(i int) string {
+		return multiGetFallbackHref(hrefs[i], resolvedHrefs[i].Path, requestCollectionHref(cleanPath))
 	}
+	members.settle(responseHref)
 	// Every response is finished and charged to the byte budget as it is
 	// built: a multiget naming thousands of near-maximum cards stops with the
 	// encoder's 507 once what it has built already passes the multistatus
 	// ceiling, before it reads or converts the rest.
-	dataBuilt := addressDataBuilt(reqProp, addressDataReq)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: reqProp}, false, addressDataReq, false))
-	for start := 0; start < len(hrefs); {
-		end, pending := members.nextBatch(start, dataBuilt, h.reportBodyBatchBytes())
-		if err := h.buildAddressBookMultigetMembers(ctx, book.ID, pending, reqProp, addressDataReq, dataBuilt); err != nil {
+	run := &multigetRun[store.Contact]{
+		members: members,
+		out:     out,
+		build: func(href string, contact store.Contact) (response, error) {
+			return h.buildAddressObjectReportResponse(ctx, href, contact, reqProp, addressDataReq)
+		},
+	}
+	if addressDataBuilt(reqProp, addressDataReq) {
+		run.bodies = newMemberBodyStream(kind, members.readableMembers(), h.reportBodyBatchBytes())
+	}
+	for i := range hrefs {
+		var err error
+		if names[i] == "" {
+			// RFC 6352 §8.7: every requested href needs a DAV:response, so an
+			// unresolvable or out-of-scope one reports 404 under the best href
+			// the request gives us instead of being dropped.
+			err = out.putFinished(response{Href: responseHref(i), Status: httpStatusNotFound})
+		} else {
+			err = run.respond(ctx, i, responseHref(i))
+		}
+		if err != nil {
 			return nil, err
 		}
-		batch := make([]response, 0, end-start)
-		for i := start; i < end; i++ {
-			batch = append(batch, answer(i))
-		}
-		if err := out.add(ctx, batch); err != nil {
-			return nil, err
-		}
-		start = end
 	}
 	return out.responses, nil
 }
@@ -372,57 +379,23 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 // readAddressBookMultigetMembers reads the metadata of every card an
 // addressbook-multiget names, a batch of names at a time, and decides once
 // whether the requester may read each.
-func (h *DavServer) readAddressBookMultigetMembers(ctx context.Context, user *store.User, book *store.AddressBook, members *multigetMembers[store.Contact]) error {
+func (h *DavServer) readAddressBookMultigetMembers(ctx context.Context, book *store.AddressBook, kind memberKind[store.Contact], members *multigetMembers[store.Contact]) error {
 	names := members.distinctNames()
-	entriesByPath, err := h.prefetchAddressBookACLEntries(ctx, user, book.ID, names)
-	if err != nil {
-		return err
-	}
-	decider := newBatchedObjectACLDecider(user, book.UserID, addressBookCollectionResourcePath(book.ID), entriesByPath)
 	for start := 0; start < len(names); start += multistatusPageSize {
 		contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, book.ID, names[start:min(start+multistatusPageSize, len(names))])
 		if err != nil {
 			return fmt.Errorf("failed to fetch contacts: %w", err)
 		}
-		for _, contact := range contacts {
-			name := contactResourceName(contact)
-			members.add(name, contact, canReadAddressBookContactWithDecider(name, decider))
-		}
-	}
-	return nil
-}
-
-// buildAddressBookMultigetMembers builds the response of each pending card,
-// reading their bodies in one batch first when address data is sent. A card
-// gone by then is answered 404 wherever it is named.
-func (h *DavServer) buildAddressBookMultigetMembers(ctx context.Context, bookID int64, pending []*multigetMember[store.Contact], reqProp *reportProp, addressDataReq *addressDataQuery, dataBuilt bool) error {
-	if len(pending) == 0 {
-		return nil
-	}
-	contacts := make([]store.Contact, len(pending))
-	for i, member := range pending {
-		contacts[i] = member.row
-	}
-	if dataBuilt {
-		var err error
-		if contacts, err = h.readContactBodies(ctx, bookID, contacts); err != nil {
-			return err
-		}
-	}
-	byName := make(map[string]store.Contact, len(contacts))
-	for _, contact := range contacts {
-		byName[contactResourceName(contact)] = contact
-	}
-	for _, member := range pending {
-		contact, ok := byName[contactResourceName(member.row)]
-		if !ok {
+		if len(contacts) == 0 {
 			continue
 		}
-		resp, err := h.buildAddressObjectReportResponse(ctx, "", contact, reqProp, addressDataReq)
+		access, acls, err := kind.authorize(ctx, contacts)
 		if err != nil {
 			return err
 		}
-		member.built = &resp
+		for i, contact := range contacts {
+			members.add(contactResourceName(contact), reportMember[store.Contact]{row: contact, acl: acls[i]}, access[i] == memberAccessGranted)
+		}
 	}
 	return nil
 }
@@ -461,17 +434,22 @@ func (h *DavServer) addressBookSyncCollection(ctx context.Context, user *store.U
 // reporting the change since a client's token refuses the token instead, and
 // the client's full resynchronization reconciles what it lost. A listing
 // leaves such contacts out, as its first page does, since a refusal there
-// would restart a listing that reaches the same contact again.
+// would restart a listing that reaches the same contact again. A contact or
+// tombstone whose name has no path of its own (addressableMemberName) is not
+// one the requester was denied: no href names it for anyone, so it is passed
+// over without refusing the token, and the cursor still moves past it.
 func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, book *store.AddressBook, principalHref, cleanPath string, report reportRequest, position syncPosition, limit int) ([]response, string, error) {
 	page, err := h.store.Contacts.ListChangesAfter(ctx, book.ID, position.after, !position.fresh, limit)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to list contact changes: %w", err)
 	}
-	contacts, err := h.filterReadableAddressBookContacts(ctx, user, book, page.Members)
+	members := addressableMembers(page.Members, contactResourceName)
+	kind := h.addressBookMemberKind(user, book)
+	contacts, _, err := kind.readable(ctx, members)
 	if err != nil {
 		return nil, "", err
 	}
-	if !position.listing && len(contacts) != len(page.Members) {
+	if !position.listing && len(contacts) != len(members) {
 		return nil, "", errInvalidSyncToken
 	}
 
@@ -486,24 +464,28 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 		}
 	}
 	// The page's contacts are read without their bodies. Their responses are
-	// built, converted and kept a batch at a time -- each batch's bodies read
-	// together when address data is sent, in batches sized by
-	// reportBodyBatchBytes -- only while what they carry fits the multistatus
-	// ceiling. A page whose built responses already pass it stops there:
+	// built, converted and kept one at a time -- the bodies read in bounded
+	// batches when address data is sent -- only while what they carry fits
+	// the multistatus ceiling. A page whose responses pass it stops there:
 	// fitSyncPage cannot encode it whatever follows, so it reads a smaller
 	// page, scaled by the leading responses that fitted -- which are these
 	// same responses, built the same way -- and the rest of this page is never
 	// read or converted.
-	if err := h.addAddressBookSyncMembers(ctx, book.ID, out, collectionHref, contacts, report.Prop, addressDataReq); err != nil {
+	if err := h.addAddressBookSyncMembers(ctx, kind, out, collectionHref, contacts, report.Prop, addressDataReq); err != nil {
 		return nil, "", err
+	}
+	if out.overflowed {
+		return nil, "", &syncPageOverflow{fitted: len(out.responses)}
 	}
 	responses := out.responses
 
-	if len(page.Removals) > 0 {
-		names := make([]string, len(page.Removals))
-		for i, tombstone := range page.Removals {
-			names[i] = deletedResourceName(tombstone)
+	var names []string
+	for _, tombstone := range page.Removals {
+		if name := deletedResourceName(tombstone); addressableMemberName(name) {
+			names = append(names, name)
 		}
+	}
+	if len(names) > 0 {
 		entriesByPath, err := h.prefetchAddressBookACLEntries(ctx, user, book.ID, names)
 		if err != nil {
 			return nil, "", err
@@ -534,31 +516,52 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 }
 
 // addAddressBookSyncMembers adds the responses of a sync page's readable
-// contacts to out until the multistatus ceiling is passed. A contact deleted
-// since the change stream was read is left out: its removal is a later change
-// in the stream, which the client's next sync reports.
-func (h *DavServer) addAddressBookSyncMembers(ctx context.Context, bookID int64, out *reportResponseBuilder, collectionHref string, members []store.Contact, reqProp *reportProp, addressDataReq *addressDataQuery) error {
-	dataBuilt := addressDataBuilt(reqProp, addressDataReq)
-	for _, batch := range reportBatches(members, contactBodySize, dataBuilt, h.reportBodyBatchBytes()) {
-		contacts := batch
-		if dataBuilt {
-			var err error
-			if contacts, err = h.readContactBodies(ctx, bookID, batch); err != nil {
-				return err
-			}
+// contacts to out until the multistatus ceiling is passed. A contact deleted,
+// or changed twice over, since the change stream was read is left out: its
+// change is a later one in the stream, which the client's next sync reports.
+func (h *DavServer) addAddressBookSyncMembers(ctx context.Context, kind memberKind[store.Contact], out *reportResponseBuilder, collectionHref string, members []reportMember[store.Contact], reqProp *reportProp, addressDataReq *addressDataQuery) error {
+	put := func(contacts []store.Contact) error {
+		hrefs := make([]string, len(contacts))
+		for i := range contacts {
+			hrefs[i] = addressObjectHref(collectionHref, contactResourceName(contacts[i]))
 		}
-		built := make([]response, 0, len(contacts))
-		for _, contact := range contacts {
-			resp, err := h.buildAddressObjectReportResponse(ctx, addressObjectHref(collectionHref, contactResourceName(contact)), contact, reqProp, addressDataReq)
-			if err != nil {
-				return err
-			}
-			built = append(built, resp)
+		if err := out.prepare(ctx, hrefs); err != nil {
+			return err
 		}
-		if err := out.add(ctx, built); err != nil {
+		for i, contact := range contacts {
+			resp, err := h.buildAddressObjectReportResponse(ctx, hrefs[i], contact, reqProp, addressDataReq)
+			if err == nil {
+				err = out.put(ctx, resp)
+			}
 			if errors.Is(err, errMultistatusTooLarge) {
 				return nil
 			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !addressDataBuilt(reqProp, addressDataReq) {
+		for start := 0; start < len(members) && !out.overflowed; start += multistatusPageSize {
+			batch := members[start:min(start+multistatusPageSize, len(members))]
+			contacts := make([]store.Contact, len(batch))
+			for i := range batch {
+				contacts[i] = batch[i].row
+			}
+			if err := put(contacts); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	bodies := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
+	for !bodies.done() && !out.overflowed {
+		outcomes, err := bodies.read(ctx)
+		if err != nil {
+			return err
+		}
+		if err := put(foundRows(outcomes)); err != nil {
 			return err
 		}
 	}

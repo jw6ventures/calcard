@@ -1942,8 +1942,9 @@ func TestReportLoopsStopForACancelledRequest(t *testing.T) {
 		t.Fatalf("generateFreeBusy() = %q, %v; want nothing and context.Canceled", body, err)
 	}
 	expand := newCalendarDataProjection(&calendarDataEl{Expand: &calendarRange{Start: time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC)}}, floatingZone{})
-	if responses, err := rawCalendarResourceReportResponsesLimit(ctx, "/dav/calendars/1/", events, expand, len(events)); !errors.Is(err, context.Canceled) || responses != nil {
-		t.Fatalf("rawCalendarResourceReportResponsesLimit() = %d responses, %v; want none and context.Canceled", len(responses), err)
+	selector := propertySelector{Prop: &reportProp{CalendarData: expand.selection}}
+	if responses, err := (&DavServer{}).calendarResourceReportResponses(ctx, &store.User{ID: 1}, "/dav/calendars/1/", events, selector, expand); !errors.Is(err, context.Canceled) || responses != nil {
+		t.Fatalf("calendarResourceReportResponses() = %d responses, %v; want none and context.Canceled", len(responses), err)
 	}
 }
 
