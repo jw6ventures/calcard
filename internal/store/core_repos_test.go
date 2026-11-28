@@ -67,7 +67,7 @@ func TestCalendarRepoCreateAndOwnerScopedMutations(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &calendarRepo{pool: db}
+	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	description := "Work"
 	timezone := "America/Chicago"
@@ -143,7 +143,7 @@ func TestCalendarRepoAccessQueriesReturnNilWhenMissing(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &calendarRepo{pool: db}
+	repo := &calendarRepo{pool: dbPool{db: db}}
 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1`)).
 		WithArgs(int64(404)).
@@ -184,7 +184,7 @@ func TestCalendarAccessibleReposUseACLs(t *testing.T) {
 	}
 	defer db.Close()
 
-	calendarRepo := &calendarRepo{pool: db}
+	calendarRepo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
 	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*acl_entries.*ORDER BY shared, name`).
@@ -238,7 +238,7 @@ func TestCalendarAccessibleReposIncludeReadFreeBusyOnlyCalendars(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &calendarRepo{pool: db}
+	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
 	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.user_id = \$1.*read-free-busy.*ORDER BY shared, name`).
@@ -294,7 +294,7 @@ func TestCalendarAccessibleReposIncludeBindOnlyCalendars(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &calendarRepo{pool: db}
+	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
 	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.user_id = \$1.*bind.*ORDER BY shared, name`).
@@ -350,7 +350,7 @@ func TestCalendarAccessibleReposIncludeObjectGrantedCalendars(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &calendarRepo{pool: db}
+	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
 	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*JOIN events e.*e.object_acl_path = g0.resource_path\b.*ORDER BY shared, name`).
@@ -397,7 +397,7 @@ func TestEventRepoUpsertParsesFieldsAndPagination(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	dtstart := time.Date(2026, 4, 12, 0, 0, 0, 0, time.UTC)
 	dtend := time.Date(2026, 4, 13, 0, 0, 0, 0, time.UTC)
@@ -494,7 +494,7 @@ func TestEventRepoMoveToCalendarRenameWithinSameCalendarCreatesTombstone(t *test
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{
@@ -533,7 +533,7 @@ func TestEventRepoMoveToCalendarOverwriteWithinSameCalendarDeletesDestination(t 
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{
@@ -572,7 +572,7 @@ func TestEventRepoMoveToCalendarRejectsDestinationUIDRebindAcrossCalendars(t *te
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{
@@ -608,8 +608,8 @@ func TestEventRepoAndAddressBookRepoReturnNilOrErrNotFound(t *testing.T) {
 	}
 	defer db.Close()
 
-	eventRepo := &eventRepo{pool: db}
-	addressBookRepo := &addressBookRepo{pool: db}
+	eventRepo := &eventRepo{pool: dbPool{db: db}}
+	addressBookRepo := &addressBookRepo{pool: dbPool{db: db}}
 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, calendar_id, uid, resource_name, raw_ical, etag, summary, description, location, dtstart, dtend, all_day, last_modified FROM events WHERE calendar_id=$1 AND uid=$2`)).
 		WithArgs(int64(2), "missing").
@@ -648,8 +648,8 @@ func TestEventAndAddressBookListQueries(t *testing.T) {
 	}
 	defer db.Close()
 
-	eventRepo := &eventRepo{pool: db}
-	bookRepo := &addressBookRepo{pool: db}
+	eventRepo := &eventRepo{pool: dbPool{db: db}}
+	bookRepo := &addressBookRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, calendar_id, uid, resource_name, raw_ical, etag, summary, description, location, dtstart, dtend, all_day, last_modified FROM events WHERE calendar_id=$1 AND uid = ANY($2)`)).
@@ -774,7 +774,7 @@ func TestContactRepoUpsertAndMoveToAddressBook(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	birthday := time.Date(1990, 5, 15, 0, 0, 0, 0, time.UTC)
 	rawVCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jane Doe\r\nEMAIL:jane@example.com\r\nBDAY:1990-05-15\r\nEND:VCARD"
@@ -890,7 +890,7 @@ func TestContactRepoMoveToAddressBookRenameWithinSameBookCreatesTombstone(t *tes
 	}
 	defer db.Close()
 
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{
@@ -929,7 +929,7 @@ func TestContactRepoMoveToAddressBookOverwriteWithinSameBookDeletesDestination(t
 	}
 	defer db.Close()
 
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{
@@ -968,7 +968,7 @@ func TestEventRepoUpsertMapsResourceNameConflictsToErrConflict(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 	rawICAL := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:ev-1\r\nSUMMARY:Meeting\r\nEND:VEVENT\r\nEND:VCALENDAR"
 
 	mock.ExpectBegin()
@@ -1023,7 +1023,7 @@ func TestContactRepoUpsertMapsResourceNameConflictsToErrConflict(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 	rawVCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:contact-1\r\nFN:Jane Doe\r\nEND:VCARD\r\n"
 
 	mock.ExpectBegin()
@@ -1073,7 +1073,7 @@ func TestContactRepoCopyToAddressBookRenameExistingUIDCreatesDestinationTombston
 	}
 	defer db.Close()
 
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 	now := time.Now()
 	rawVCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:contact-1\r\nFN:Jane Doe\r\nEND:VCARD\r\n"
 
@@ -1481,7 +1481,7 @@ func TestLockRepoCreateSerializesAncestorAndDescendantPaths(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &lockRepo{pool: db}
+	repo := &lockRepo{pool: dbPool{db: db}}
 	expiresAt := time.Now().Add(time.Hour)
 
 	mock.ExpectBegin()
@@ -1535,7 +1535,7 @@ func TestLockRepoCreateCanonicalizesPendingCalendarAfterSerialization(t *testing
 	}
 	defer db.Close()
 
-	repo := &lockRepo{pool: db}
+	repo := &lockRepo{pool: dbPool{db: db}}
 	expiresAt := time.Now().Add(time.Hour)
 	pendingPath := "/dav/calendars/.pending/4/work"
 	canonicalPath := "/dav/calendars/12"
@@ -1595,7 +1595,7 @@ func TestLockRepoMoveResourcePath(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &lockRepo{pool: db}
+	repo := &lockRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
@@ -1622,7 +1622,7 @@ func TestContactRepoListQueriesAndMoveRollbackOnFailure(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	birthday := time.Date(1985, 7, 20, 0, 0, 0, 0, time.UTC)
 
@@ -1776,7 +1776,7 @@ func TestACLRepoSetACLPreservesCreatedAtForUnchangedEntries(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &aclRepo{pool: db}
+	repo := &aclRepo{pool: dbPool{db: db}}
 	resourcePath := "/dav/calendars/1"
 	createdAt := time.Date(2024, time.June, 1, 12, 0, 0, 0, time.UTC)
 
@@ -1827,7 +1827,7 @@ func TestACLRepoSetACLTouchesOnlyAffectedCalendarObjectSyncState(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &aclRepo{pool: db}
+	repo := &aclRepo{pool: dbPool{db: db}}
 	resourcePath := "/dav/calendars/1/event-1"
 
 	mock.ExpectBegin()
@@ -1873,7 +1873,7 @@ func TestLockRepoCreateRejectsDepthInfinityWhenDescendantLocked(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &lockRepo{pool: db}
+	repo := &lockRepo{pool: dbPool{db: db}}
 	expiresAt := time.Now().Add(time.Hour)
 
 	mock.ExpectBegin()
@@ -1919,7 +1919,7 @@ func TestLockRepoCreateRejectsInvalidDepth(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &lockRepo{pool: db}
+	repo := &lockRepo{pool: dbPool{db: db}}
 
 	_, err = repo.Create(context.Background(), Lock{
 		Token:          "opaquelocktoken:bad-depth",
@@ -2627,7 +2627,7 @@ func TestDigestNonceRepoConsumeReportsFirstClaimAndReplay(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &digestNonceRepo{pool: db}
+	repo := &digestNonceRepo{pool: dbPool{db: db}}
 	expiresAt := time.Date(2026, time.August, 3, 12, 5, 0, 0, time.UTC)
 	const insert = `INSERT INTO digest_nonce_counts (token_id, nonce, nonce_count, expires_at)
 VALUES ($1, $2, $3, $4)
@@ -2670,7 +2670,7 @@ func TestDigestNonceRepoConsumeReturnsTheStoreError(t *testing.T) {
 
 	mock.ExpectExec(`INSERT INTO digest_nonce_counts`).WillReturnError(errors.New("database unreachable"))
 
-	claimed, err := (&digestNonceRepo{pool: db}).Consume(context.Background(), 7, "nonce-value", 1, time.Now())
+	claimed, err := (&digestNonceRepo{pool: dbPool{db: db}}).Consume(context.Background(), 7, "nonce-value", 1, time.Now())
 	if err == nil {
 		t.Fatal("Consume() error = nil, want the store error")
 	}

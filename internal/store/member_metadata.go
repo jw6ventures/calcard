@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 
 	"github.com/lib/pq"
 )
@@ -30,9 +29,9 @@ func scanContactMetadata(scan rowScanner) (Contact, error) {
 	return c, err
 }
 
-// queryMembers runs one member query and scans every row it returns.
-func queryMembers[T any](ctx context.Context, pool *sql.DB, query string, scan func(rowScanner) (T, error), args ...any) ([]T, error) {
-	rows, err := pool.QueryContext(ctx, query, args...)
+// queryMembers runs one member query on q and scans every row it returns.
+func queryMembers[T any](ctx context.Context, q querier, query string, scan func(rowScanner) (T, error), args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

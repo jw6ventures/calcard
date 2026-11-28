@@ -675,7 +675,7 @@ $$ LANGUAGE plpgsql`,
 func TestPostgres_CalendarCTagDeferralCoversOneCalendarForOneTransaction(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
-	pool := s.Calendars.(*calendarRepo).pool
+	pool := s.Calendars.(*calendarRepo).pool.db
 	_, deferredID := newPostgresCalendar(t, s, "ctag-deferred")
 	_, otherID := newPostgresCalendar(t, s, "ctag-other")
 	conn, err := pool.Conn(ctx)

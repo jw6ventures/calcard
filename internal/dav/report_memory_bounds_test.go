@@ -333,3 +333,27 @@ func TestExpandPropertyReadsARepeatedReferenceOnceAndStopsAtTheCeiling(t *testin
 		t.Fatalf("the refused report read the event %d times, want %d", events.resourceLookupCount, oneRead)
 	}
 }
+
+// A birthday initial sync-collection generates each event only once the one
+// before it is built and charged, so a ceiling the first response already
+// passes stops the report having generated one event, not a whole run of
+// them: answering 256 contacts costs about what answering one does. (A
+// calendar-query generates and judges every event whatever the ceiling, to
+// count its matches for RFC 4791 §7.8, but likewise holds one unbuilt event
+// at a time.)
+func TestBirthdaySyncGeneratesOneEventAtATime(t *testing.T) {
+	body := initialSyncBody(`<D:getetag/><C:calendar-data><C:expand start="19900101T000000Z" end="20900101T000000Z"/></C:calendar-data>`, "")
+	measure := func(contacts int) uint64 {
+		h := birthdayMemoryServer(contacts, 600)
+		var rr *httptest.ResponseRecorder
+		allocated := allocatedDuring(func() { rr = birthdayReport(h, "", body) })
+		assertBareInsufficientStorage(t, rr)
+		return allocated
+	}
+	one, many := measure(1), measure(multistatusPageSize)
+	// Reading and naming 256 contacts costs some tens of KB; generating 256
+	// events costs hundreds.
+	if many > one+(192<<10) {
+		t.Fatalf("256 contacts allocated %d KB against %d KB for one: events were generated past the ceiling", many>>10, one>>10)
+	}
+}

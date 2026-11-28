@@ -93,6 +93,15 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 			writeInsufficientStorage(w)
 			return
 		}
+		// An answer past the multistatus ceiling is refused as the encoder
+		// would refuse it, before it is built whole, and after the request's
+		// preconditions, as a fully built one is.
+		if errors.Is(err, errMultistatusTooLarge) {
+			if h.requireReadPreconditions(w, r) {
+				writeInsufficientStorage(w)
+			}
+			return
+		}
 		// The request was validated before the build began, so a failure the
 		// build does not name is the server's own.
 		status := serverFailureStatus(err)
@@ -115,14 +124,6 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		setCollectionContentLocation(w, r)
 		h.writeBoundedMultiStatus(w, newMultistatus(responses, ""))
 		return
-	}
-
-	// RFC 4918 §9.1: <propname/> asks for the names of the resource's
-	// properties, not their values.
-	if propfindReq.PropName != nil {
-		for i := range responses {
-			responses[i] = propnamePropfindResponse(responses[i])
-		}
 	}
 
 	setCollectionContentLocation(w, r)

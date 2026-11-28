@@ -53,6 +53,44 @@ func TestRFC9110_MalformedIfMatchListPutFailsClosed(t *testing.T) {
 	}
 }
 
+// RFC 9110 §13.1.1-§13.1.2 define both conditions as "*" / #entity-tag, so a
+// list mixing "*" with an entity-tag is malformed rather than "*": If-Match
+// with a stale tag beside "*" must not overwrite whatever is stored, and
+// If-None-Match likewise refuses the PUT. "*" alone still matches.
+func TestRFC9110_WildcardMixedWithEntityTagPut(t *testing.T) {
+	for _, d := range conditionalDomains {
+		for _, tc := range []struct {
+			name   string
+			header map[string]string
+		}{
+			{name: "If-Match stale and star", header: map[string]string{"If-Match": `"x", *`}},
+			{name: "If-Match star and stale", header: map[string]string{"If-Match": `*, "x"`}},
+			{name: "If-Match star twice", header: map[string]string{"If-Match": `*, *`}},
+			{name: "If-None-Match stale and star", header: map[string]string{"If-None-Match": `"x", *`}},
+		} {
+			t.Run(d.name+"/"+tc.name, func(t *testing.T) {
+				f := newConditionalFixture()
+				before := f.state()
+				rr := f.serve(http.MethodPut, d.member("event"), d.changed(), d.withContentType(tc.header))
+				f.assertRefusedUnchanged(t, rr, http.StatusPreconditionFailed, before)
+			})
+		}
+		t.Run(d.name+"/If-Match star alone", func(t *testing.T) {
+			f := newConditionalFixture()
+			rr := f.serve(http.MethodPut, d.member("event"), d.changed(), d.withContentType(map[string]string{"If-Match": "*"}))
+			if rr.Code != http.StatusNoContent && rr.Code != http.StatusOK && rr.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want success: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+	req := httptest.NewRequest(http.MethodPut, "/dav/calendars/5/event.ics", nil)
+	req.Header.Add("If-Match", `"x"`)
+	req.Header.Add("If-Match", "*")
+	if ifMatch := calendarObjectPrecondition(req).IfMatch; ifMatch == nil || ifMatch.Any || len(ifMatch.ETags) != 0 {
+		t.Errorf("store If-Match condition of split mixed lines = %+v, want one no stored row satisfies", ifMatch)
+	}
+}
+
 // The condition the store re-checks inside its write transaction is never
 // read up to the garbage of a malformed header either: a malformed If-Match
 // is one no stored tag satisfies, and a malformed If-None-Match is "*".

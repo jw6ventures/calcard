@@ -30,7 +30,7 @@ func birthdaySyncServer(book store.AddressBook, contacts map[string]*store.Conta
 
 func birthdayCollectionProps(t *testing.T, h *DavServer, user *store.User) prop {
 	t.Helper()
-	res, err := h.calendarResponses(context.Background(), birthdayCalendarHref(), "0", user)
+	res, err := h.newPropfindBuild(nil, user, nil, nil).calendarResponses(context.Background(), birthdayCalendarHref(), "0", nil)
 	if err != nil {
 		t.Fatalf("calendarResponses on the birthday collection returned error: %v", err)
 	}

@@ -29,7 +29,7 @@ func TestChangeStreamMergesMembersAndTombstonesInStreamOrder(t *testing.T) {
 		t.Fatalf("sqlmock.New() error = %v", err)
 	}
 	defer db.Close()
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Second)
 	after := SyncCursor{Stamp: t0, ID: 4}
@@ -82,7 +82,7 @@ func TestChangeStreamResumesPastATombstoneCursor(t *testing.T) {
 		t.Fatalf("sqlmock.New() error = %v", err)
 	}
 	defer db.Close()
-	repo := &contactRepo{pool: db}
+	repo := &contactRepo{pool: dbPool{db: db}}
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	mock.ExpectBegin()

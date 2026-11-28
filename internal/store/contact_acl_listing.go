@@ -33,24 +33,23 @@ func (sel ContactSelection) includes(id int64) bool {
 // page itself see the same state.
 type ContactListing struct {
 	store *Store
-	tx    *sql.Tx
+	tx    querier
 }
 
 // ReadContactListing runs read over one read-only REPEATABLE READ
-// transaction. A store without a database reads its repositories.
+// transaction: the request's read snapshot when ctx carries one, or one of
+// its own. A store without a database reads its repositories.
 func (s *Store) ReadContactListing(ctx context.Context, read func(*ContactListing) error) error {
 	if s == nil || s.pool == nil {
 		return read(&ContactListing{store: s})
 	}
-	tx, err := s.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return err
+	db, ok := s.pool.(*sql.DB)
+	if !ok || db == nil {
+		return read(&ContactListing{store: s})
 	}
-	defer tx.Rollback()
-	if err := read(&ContactListing{store: s, tx: tx}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return readConsistent(ctx, db, func(tx querier) error {
+		return read(&ContactListing{store: s, tx: tx})
+	})
 }
 
 // CollectionACLEntries returns the ACL entries naming one of principalHrefs, in

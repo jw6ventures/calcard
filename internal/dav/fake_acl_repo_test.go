@@ -19,20 +19,31 @@ type fakeACLRepo struct {
 	listScopedACLCalls   int
 	moveResourcePathHook func(fromPath, toPath string)
 	moveResourcePathErr  error
+	// lastID is the highest id SetACL has assigned, so an id is never reused
+	// as a sequence never reissues one.
+	lastID int64
 }
 
+// SetACL replaces the entries at resourcePath as the store does: the old
+// entries are deleted and the replacements inserted as new rows, each with a
+// fresh id, whatever id the caller's copies carried.
 func (f *fakeACLRepo) SetACL(ctx context.Context, resourcePath string, entries []store.ACLEntry) error {
 	filtered := make([]store.ACLEntry, 0, len(f.entries))
+	maxID := f.lastID
 	for _, entry := range f.entries {
+		maxID = max(maxID, entry.ID)
 		if entry.ResourcePath != resourcePath {
 			filtered = append(filtered, entry)
 		}
 	}
 	for _, entry := range entries {
+		maxID++
+		entry.ID = maxID
 		entry.ResourcePath = resourcePath
 		filtered = append(filtered, entry)
 	}
 	f.entries = filtered
+	f.lastID = maxID
 	return nil
 }
 
@@ -149,12 +160,6 @@ func (f *fakeACLRepo) ListByResources(_ context.Context, paths []string) ([]stor
 		return nil, f.listByResourceErr
 	}
 	return davTestBatchEntries(f.entries, paths, nil), nil
-}
-
-// fingerprint is store.MemberACLFingerprint of the entries now stored at the
-// collection's ACL path and the member name's, as a body read binds a ref to.
-func (f *fakeACLRepo) fingerprint(collectionACLPath, name string) string {
-	return store.MemberACLFingerprint(collectionACLPath, davTestBatchEntries(f.entries, []string{collectionACLPath, store.MemberStatePath(collectionACLPath, name)}, nil))
 }
 
 func (f *fakeACLRepo) ListByResourcesAndPrincipals(_ context.Context, paths, principals []string) ([]store.ACLEntry, error) {

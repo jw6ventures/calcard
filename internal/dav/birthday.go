@@ -440,16 +440,40 @@ type birthdaySource struct {
 // each generates the collection's events in order and hands each to yield,
 // stopping at the first error.
 func (s birthdaySource) each(ctx context.Context, yield func(store.Event) error) error {
-	for i := range s.contacts {
-		if err := ctx.Err(); err != nil {
-			return err
+	return s.eachPrepared(ctx, nil, yield)
+}
+
+// eachPrepared is each, calling prepare first, for every run of up to
+// multistatusPageSize contacts, with the resource names of the events that
+// run generates -- named from the contacts, so no event is generated before
+// it is reached. A caller readies the decoration of a batch of responses
+// there, and then generates, builds and charges each event in turn, so at
+// most one generated event is held unbuilt at any time.
+func (s birthdaySource) eachPrepared(ctx context.Context, prepare func(names []string) error, yield func(store.Event) error) error {
+	for start := 0; start < len(s.contacts); start += multistatusPageSize {
+		run := s.contacts[start:min(start+multistatusPageSize, len(s.contacts))]
+		if prepare != nil {
+			names := make([]string, 0, len(run))
+			for _, contact := range run {
+				if contact.Birthday != nil {
+					names = append(names, birthdayEventUID(contact.AddressBookID, contact.UID))
+				}
+			}
+			if err := prepare(names); err != nil {
+				return err
+			}
 		}
-		event, ok := birthdayEventFor(s.contacts[i], s.year)
-		if !ok {
-			continue
-		}
-		if err := yield(event); err != nil {
-			return err
+		for i := range run {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			event, ok := birthdayEventFor(run[i], s.year)
+			if !ok {
+				continue
+			}
+			if err := yield(event); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -481,8 +505,18 @@ func (h *DavServer) birthdayCalendarQuery(ctx context.Context, user *store.User,
 	matches := h.newCalendarMatches(user, report.selector, projection, func(event store.Event) string {
 		return calendarObjectHref(baseHref, eventResourceName(event))
 	})
-	var batch []store.Event
-	err := source.each(ctx, func(event store.Event) error {
+	// Each event is generated, judged, and -- when it matches -- built and
+	// charged before the next is generated; the decoration of a run of
+	// candidates is readied first in one pass.
+	err := source.eachPrepared(ctx, func(names []string) error {
+		// Decoration past the byte budget leaves the answer overflowed;
+		// the query still judges and counts what follows, since a match
+		// count past the limit is the 403 it owes ahead of the 507.
+		if err := matches.out.prepare(ctx, birthdayHrefs(baseHref, names)); err != nil && !errors.Is(err, errMultistatusTooLarge) {
+			return err
+		}
+		return nil
+	}, func(event store.Event) error {
 		keep, err := calendarFilterKeeps(event, report.Filter, projection.zone, filterWork)
 		if err != nil || !keep {
 			return err
@@ -490,23 +524,21 @@ func (h *DavServer) birthdayCalendarQuery(ctx context.Context, user *store.User,
 		if err := matches.count(1); err != nil {
 			return err
 		}
-		if matches.out.overflowed {
-			return nil
-		}
-		if batch = append(batch, event); len(batch) < multistatusPageSize {
-			return nil
-		}
-		err = matches.answer(ctx, batch)
-		batch = batch[:0]
-		return err
+		return putPreparedCalendarResource(ctx, matches.out, event, matches.href, projection, matches.dataSent)
 	})
-	if err == nil {
-		err = matches.answer(ctx, batch)
-	}
 	if err != nil {
 		return nil, err
 	}
 	return matches.result()
+}
+
+// birthdayHrefs names the generated events of names under baseHref.
+func birthdayHrefs(baseHref string, names []string) []string {
+	hrefs := make([]string, len(names))
+	for i, name := range names {
+		hrefs[i] = calendarObjectHref(baseHref, name)
+	}
+	return hrefs
 }
 
 // birthdayCalendarSync answers a DAV:sync-collection carrying no token: the
@@ -525,27 +557,20 @@ func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, 
 	href := func(event store.Event) string { return calendarObjectHref(collectionHref, eventResourceName(event)) }
 	maxResponses := h.maxReportResponses()
 	count := len(out.responses)
-	var batch []store.Event
-	flush := func() error {
-		err := putCalendarResources(ctx, out, batch, href, projection, dataSent)
-		batch = batch[:0]
-		if err == nil && out.overflowed {
-			err = errMultistatusTooLarge
-		}
-		return err
-	}
-	err := source.each(ctx, func(event store.Event) error {
+	err := source.eachPrepared(ctx, func(names []string) error {
+		return out.prepare(ctx, birthdayHrefs(collectionHref, names))
+	}, func(event store.Event) error {
 		if count++; count > maxResponses {
 			return errMultistatusTooLarge
 		}
-		if batch = append(batch, event); len(batch) < multistatusPageSize {
-			return nil
+		if err := putPreparedCalendarResource(ctx, out, event, href, projection, dataSent); err != nil {
+			return err
 		}
-		return flush()
+		if out.overflowed {
+			return errMultistatusTooLarge
+		}
+		return nil
 	})
-	if err == nil {
-		err = flush()
-	}
 	if err != nil {
 		return nil, "", err
 	}

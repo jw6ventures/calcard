@@ -61,22 +61,25 @@ func (v expandedXMLPropertyValue) MarshalXML(enc *xml.Encoder, start xml.StartEl
 
 // expandPropertyBudget bounds what an expand-property report builds before
 // the encoder's multistatus ceiling would refuse it: the DAV:response
-// elements it answers with, and the octets the expansions it substitutes
-// encode to. Each referenced resource's responses are charged as they are
-// built, and the report stops at the first expansion past the ceiling rather
-// than holding every referenced resource's decorated response until the
-// answer is encoded. What is charged is part of the answer's encoding, so a
-// report the encoder would accept is never stopped.
+// elements it answers with, nested ones included, and the octets they encode
+// to. Every response -- the report's own, top level, and each one an
+// expansion substitutes for an href -- is reserved and charged as it is
+// finished (propfindBudget), before the next resource is read, so the report
+// stops at the first response past the ceiling rather than holding every
+// resource's decorated response until the answer is encoded. What is charged
+// is part of the answer's encoding, so a report the encoder would accept is
+// never stopped.
 type expandPropertyBudget struct {
+	// remaining is how many more DAV:response elements may be reserved.
 	remaining int
-	// bytes is how many octets the expansions may still encode to; spent is
-	// how many they have been charged.
-	bytes int
-	spent int
+	// octets is what the answer may still encode to; spent is how much
+	// it has been charged.
+	octets multistatusByteBudget
+	spent  int
 	// referenced holds each referenced resource expanded so far, so a
 	// resource many hrefs name is read and built once, and each further href
-	// naming it is answered from that build -- charged again, since each is
-	// in the answer again.
+	// naming it is answered from that build -- reserved and charged again,
+	// since each is in the answer again.
 	referenced map[expandReferenceKey]expandedReference
 }
 
@@ -91,10 +94,12 @@ type expandReferenceKey struct {
 }
 
 // expandedReference is what one expansion of a referenced resource gave: its
-// responses, or notFound for a resource answered 404 under each href naming
-// it.
+// responses and how many DAV:response elements building them reserved, the
+// ones nested in them included; or notFound for a resource answered 404
+// under each href naming it.
 type expandedReference struct {
 	responses []response
+	count     int
 	notFound  bool
 }
 
@@ -106,7 +111,7 @@ func (h *DavServer) newExpandPropertyBudget() *expandPropertyBudget {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxMultistatusBytes
 	}
-	return &expandPropertyBudget{remaining: maxResponses, bytes: maxBytes, referenced: make(map[expandReferenceKey]expandedReference)}
+	return &expandPropertyBudget{remaining: maxResponses, octets: multistatusByteBudget{remaining: maxBytes}, referenced: make(map[expandReferenceKey]expandedReference)}
 }
 
 func (b *expandPropertyBudget) reserve(count int) error {
@@ -119,11 +124,11 @@ func (b *expandPropertyBudget) reserve(count int) error {
 
 // charge spends octets of the byte budget, refusing what passes it.
 func (b *expandPropertyBudget) charge(octets int) error {
-	if octets > b.bytes {
-		b.bytes = -1
+	if octets > b.octets.remaining {
+		b.octets.remaining = -1
 		return errMultistatusTooLarge
 	}
-	b.bytes -= octets
+	b.octets.remaining -= octets
 	b.spent += octets
 	return nil
 }
@@ -131,24 +136,38 @@ func (b *expandPropertyBudget) charge(octets int) error {
 // chargeResponses charges what responses encode to, less already, the octets
 // of their nested expansions charged while they were built.
 func (b *expandPropertyBudget) chargeResponses(responses []response, already int) error {
-	counter := &budgetCounter{limit: max(b.bytes, 0) + already}
+	counter := &budgetCounter{limit: max(b.octets.remaining, 0) + already}
 	encoder := xml.NewEncoder(counter)
 	for i := range responses {
 		if err := encoder.EncodeElement(responses[i], xml.StartElement{Name: xml.Name{Local: "d:response"}}); err != nil {
 			if errors.Is(err, errMultistatusTooLarge) {
-				b.bytes = -1
+				b.octets.remaining = -1
 			}
 			return err
 		}
 	}
 	if err := encoder.Flush(); err != nil {
 		if errors.Is(err, errMultistatusTooLarge) {
-			b.bytes = -1
+			b.octets.remaining = -1
 		}
 		return err
 	}
 	return b.charge(max(counter.n-already, 0))
 }
+
+func (b *expandPropertyBudget) mark() int { return b.spent }
+
+// keep reserves a finished batch and charges what it encodes to, less what
+// the expansions nested in it were charged since mark: those octets are part
+// of the batch's encoding, so they are charged once.
+func (b *expandPropertyBudget) keep(batch []response, mark int) error {
+	if err := b.reserve(len(batch)); err != nil {
+		return err
+	}
+	return b.chargeResponses(batch, b.spent-mark)
+}
+
+func (b *expandPropertyBudget) bytes() *multistatusByteBudget { return &b.octets }
 
 // expandProperty applies the request's expander to one property. It sits on
 // propfindRequest so one property-filter path serves PROPFIND and
@@ -272,14 +291,7 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	budget := h.newExpandPropertyBudget()
-	if err := budget.reserve(1); err != nil {
-		http.Error(w, http.StatusText(http.StatusInsufficientStorage), http.StatusInsufficientStorage)
-		return
-	}
 	responses, err := h.expandPropertyResponses(r.Context(), r, user, targetPath, depth, expandPropertyList(req), expandPropertyMaxDepth, budget)
-	if err == nil && len(responses) > 1 {
-		err = budget.reserve(len(responses) - 1)
-	}
 	if err != nil {
 		// The target is resolved by the PROPFIND builders, so a failure to
 		// resolve it means here what it means there: a principal holding no
@@ -341,7 +353,9 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 			return XMLProperty{Name: property.Name, Value: value}, true, nil
 		}
 	}
-	responses, err := h.buildPropfindResponses(ctx, r, targetPath, targetDepth, user, request)
+	// The build finishes, reserves and charges its responses a batch at a
+	// time, the top-level ones as well as those substituted for an href.
+	responses, err := h.newPropfindBuild(r, user, request, budget).build(ctx, targetPath, targetDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -356,22 +370,19 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 // revealing whether the resource is absent or merely inaccessible.
 //
 // Each referenced resource is read and built once per selection however many
-// hrefs name it, and every response substituted for an href is charged to the
-// byte budget before it is kept: the report stops at the first expansion that
+// hrefs name it, and every response substituted for an href is reserved and
+// charged before it is kept: the report stops at the first expansion that
 // passes the ceiling, and reads nothing more once it has.
 func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Request, user *store.User, sourcePath string, hrefs []string, nested []expandPropertyElement, depth int, budget *expandPropertyBudget) ([]response, error) {
 	var expanded []response
 	for _, href := range hrefs {
-		if budget.bytes < 0 {
+		if budget.octets.remaining < 0 {
 			return nil, errMultistatusTooLarge
-		}
-		if err := budget.reserve(1); err != nil {
-			return nil, err
 		}
 		notFound := []response{{Href: strings.TrimSpace(href), Status: httpStatusNotFound}}
 		resolved, ok := h.resolveDAVHrefReference(href, sourcePath, r)
 		if !ok {
-			if err := budget.chargeResponses(notFound, 0); err != nil {
+			if err := budget.keep(notFound, budget.mark()); err != nil {
 				return nil, err
 			}
 			expanded = append(expanded, notFound...)
@@ -382,7 +393,7 @@ func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Reque
 			return nil, err
 		}
 		if referenced.notFound {
-			if err := budget.chargeResponses(notFound, 0); err != nil {
+			if err := budget.keep(notFound, budget.mark()); err != nil {
 				return nil, err
 			}
 			referenced.responses = notFound
@@ -393,8 +404,11 @@ func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Reque
 }
 
 // expandReference is the expansion of the resource at path under nested: read
-// and built the first time the report reaches it, charged with what it
-// encodes to, and taken from that build -- charged again -- every later time.
+// and built the first time the report reaches it, its responses reserved and
+// charged as they are built, and taken from that build every later time --
+// reserved again for every response it holds, nested ones included, and
+// charged again for what it encodes to, since each reuse is in the answer
+// again.
 func (h *DavServer) expandReference(ctx context.Context, r *http.Request, user *store.User, path string, nested []expandPropertyElement, depth int, budget *expandPropertyBudget) (expandedReference, error) {
 	key := expandReferenceKey{path: path, count: len(nested), depth: depth}
 	if len(nested) > 0 {
@@ -404,14 +418,12 @@ func (h *DavServer) expandReference(ctx context.Context, r *http.Request, user *
 		if cached.notFound {
 			return cached, nil
 		}
-		if len(cached.responses) > 1 {
-			if err := budget.reserve(len(cached.responses) - 1); err != nil {
-				return expandedReference{}, err
-			}
+		if err := budget.reserve(cached.count); err != nil {
+			return expandedReference{}, err
 		}
 		return cached, budget.chargeResponses(cached.responses, 0)
 	}
-	before := budget.spent
+	reservedBefore := budget.remaining
 	referenced, err := h.expandPropertyResponses(ctx, r, user, path, "0", nested, depth, budget)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) ||
@@ -421,17 +433,7 @@ func (h *DavServer) expandReference(ctx context.Context, r *http.Request, user *
 		}
 		return expandedReference{}, err
 	}
-	if len(referenced) > 1 {
-		if err := budget.reserve(len(referenced) - 1); err != nil {
-			return expandedReference{}, err
-		}
-	}
-	// What the expansions nested in these responses were charged is part of
-	// what the responses encode to, so it is charged once.
-	if err := budget.chargeResponses(referenced, budget.spent-before); err != nil {
-		return expandedReference{}, err
-	}
-	result := expandedReference{responses: referenced}
+	result := expandedReference{responses: referenced, count: reservedBefore - budget.remaining}
 	budget.referenced[key] = result
 	return result, nil
 }

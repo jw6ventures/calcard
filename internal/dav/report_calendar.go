@@ -455,20 +455,10 @@ func eventFilterFromTimeRange(tr *timeRange) (store.EventFilter, bool) {
 	return ef, true
 }
 
-// listBoundedCalendarEvents reads a calendar in keyset pages rather than whole,
-// so a collection larger than the report will examine costs one page instead of
-// its full size in memory.
-func (h *DavServer) listBoundedCalendarEvents(ctx context.Context, calendarID int64, filter store.EventFilter) ([]store.Event, error) {
-	return collectBoundedPages(ctx, h.reportCandidateRowLimit(),
-		func(ctx context.Context, afterID int64) ([]store.Event, error) {
-			return h.store.Events.ListForCalendarPageAfter(ctx, calendarID, afterID, multistatusPageSize, filter)
-		}, eventID)
-}
-
 // calendarQuery answers a calendar-query run against a collection (RFC 4791
 // §7.8). The collection is read in keyset pages of metadata, and each
-// readable resource's stored object is read, in bounded batches bound to its
-// read decision (memberBodyStream), only when the filter must judge it or its
+// readable resource's stored object is read, in bounded batches from the
+// request's snapshot (memberBodyStream), only when the filter must judge it or its
 // calendar data is sent: a query reporting entity tags under the bare
 // VCALENDAR filter reads no object at all. A batch is judged whole before any
 // of it is projected, and each match's response is then built, finished and
@@ -702,8 +692,8 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 	// Apple clients multiget hundreds of hrefs after a sync, so each href is
 	// resolved once, and each resource it names is read once for the whole
 	// request: its metadata and ACL entries in batches, and its stored object
-	// only when calendar data is sent, in bounded batches bound to its read
-	// decision, as the hrefs naming it are answered.
+	// only when calendar data is sent, in bounded batches from the request's
+	// snapshot, as the hrefs naming it are answered.
 	resolved := make([]resolvedObjectHref, len(hrefs))
 	names := make([]string, len(hrefs))
 	for i, href := range hrefs {
@@ -783,12 +773,12 @@ func (h *DavServer) readCalendarMultigetMembers(ctx context.Context, req calenda
 		if len(events) == 0 {
 			continue
 		}
-		access, acls, err := kind.authorize(ctx, events)
+		access, err := kind.authorize(ctx, events)
 		if err != nil {
 			return err
 		}
 		for i, event := range events {
-			members.add(eventResourceName(event), reportMember[store.Event]{row: event, acl: acls[i]}, access[i] == memberAccessGranted)
+			members.add(eventResourceName(event), reportMember[store.Event]{row: event}, access[i] == memberAccessGranted)
 		}
 	}
 	return nil
@@ -817,7 +807,7 @@ func multigetHrefInScope(targetResource, uid string) bool {
 // calendar object resource (RFC 4791 §7). The filter still decides whether the
 // resource is reported, so a non-matching resource yields an empty multistatus.
 // The resource is read as a collection query reads its members -- its
-// metadata decided first, its object read bound to that decision -- and
+// metadata decided first, its object read from the same snapshot -- and
 // answered under the Request-URI.
 func (h *DavServer) calendarObjectQuery(ctx context.Context, req calendarReportRequest, filter *calFilter) ([]response, error) {
 	events, err := h.store.Events.ListMetadataByResourceNames(ctx, req.cal.ID, []string{req.targetResource})
@@ -986,9 +976,11 @@ func addressableMembers[T any](rows []T, name func(T) string) []T {
 }
 
 // addCalendarSyncMembers adds the responses of a sync page's readable members
-// to out until the multistatus ceiling is passed. A member deleted, or
-// changed twice over, since the change stream was read is left out: its
-// change is a later one in the stream, which the client's next sync reports.
+// to out until the multistatus ceiling is passed. The request's snapshot
+// holds every member the change stream listed, so none is ever omitted: a
+// member the body read cannot find fails the page rather than letting its
+// token advance past a change the client never saw (RFC 6578 §3.4, §3.6).
+// Only unaddressable rows were passed over, by calendarSyncPage.
 func (h *DavServer) addCalendarSyncMembers(ctx context.Context, req calendarReportRequest, kind memberKind[store.Event], out *reportResponseBuilder, collectionHref string, members []reportMember[store.Event], dataSent bool) error {
 	href := func(event store.Event) string { return calendarObjectHref(collectionHref, eventResourceName(event)) }
 	if !dataSent {
@@ -1017,13 +1009,11 @@ func (h *DavServer) addCalendarSyncMembers(ctx context.Context, req calendarRepo
 	return nil
 }
 
-// foundRows lists the rows of the outcomes that found their members, in order.
+// foundRows lists the rows of the outcomes, in order.
 func foundRows[T any](outcomes []bodyOutcome[T]) []T {
-	rows := make([]T, 0, len(outcomes))
-	for _, outcome := range outcomes {
-		if outcome.found {
-			rows = append(rows, outcome.row)
-		}
+	rows := make([]T, len(outcomes))
+	for i, outcome := range outcomes {
+		rows[i] = outcome.row
 	}
 	return rows
 }
@@ -1040,22 +1030,36 @@ func putCalendarResources(ctx context.Context, out *reportResponseBuilder, event
 		hrefs[i] = href(events[i])
 	}
 	if err := out.prepare(ctx, hrefs); err != nil {
-		return err
-	}
-	for i := range events {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		resp, err := calendarReportResourceResponse(out, hrefs[i], events[i], projection, dataSent)
-		if err == nil {
-			err = out.put(ctx, resp)
-		}
 		if errors.Is(err, errMultistatusTooLarge) {
 			return nil
 		}
-		if err != nil {
+		return err
+	}
+	for i := range events {
+		if err := putPreparedCalendarResource(ctx, out, events[i], func(store.Event) string { return hrefs[i] }, projection, dataSent); err != nil || out.overflowed {
 			return err
 		}
 	}
 	return nil
+}
+
+// putPreparedCalendarResource builds, finishes and keeps the response of one
+// event whose decoration out has readied. It returns nil, leaving out
+// overflowed, when the response would pass out's budget, and does nothing
+// once out has overflowed.
+func putPreparedCalendarResource(ctx context.Context, out *reportResponseBuilder, event store.Event, href func(store.Event) string, projection calendarDataProjection, dataSent bool) error {
+	if out.overflowed {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	resp, err := calendarReportResourceResponse(out, href(event), event, projection, dataSent)
+	if err == nil {
+		err = out.put(ctx, resp)
+	}
+	if errors.Is(err, errMultistatusTooLarge) {
+		return nil
+	}
+	return err
 }

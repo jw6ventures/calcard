@@ -20,8 +20,8 @@ type namesCountingEventRepo struct {
 	namesRead int
 }
 
-func (r *namesCountingEventRepo) ReadBoundBodies(ctx context.Context, calendarID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Event], error) {
-	bodies, err := r.fakeEventRepo.ReadBoundBodies(ctx, calendarID, aclPath, refs, maxBytes)
+func (r *namesCountingEventRepo) ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (store.MemberBodies[store.Event], error) {
+	bodies, err := r.fakeEventRepo.ReadBodies(ctx, calendarID, names, maxBytes)
 	r.namesRead += bodies.Read
 	return bodies, err
 }

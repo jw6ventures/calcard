@@ -134,8 +134,15 @@ type member struct {
 // without failing open: If-Match would be satisfied by part of a condition
 // the client sent, and If-None-Match would miss a "*" past the garbage. So
 // callers act on the malformed report instead (see Check and Evaluate).
+//
+// "*" must stand alone: the grammar is "*" / #entity-tag, so a list that
+// pairs "*" with an entity-tag or repeats it, including one combined by
+// ListField from separate field lines, is malformed and names nothing at all.
+// Reading such a list as "*" would let If-Match: "stale", * proceed on any
+// resource that exists.
 func parseList(value string) ([]member, bool) {
 	var members []member
+	sawAny := false
 	rest := value
 	for {
 		rest = strings.TrimLeft(rest, " \t,")
@@ -149,6 +156,10 @@ func parseList(value string) ([]member, bool) {
 		if after = strings.TrimLeft(after, " \t"); after != "" && after[0] != ',' {
 			return members, false
 		}
+		if sawAny || (m.any && len(members) > 0) {
+			return nil, false
+		}
+		sawAny = m.any
 		members = append(members, m)
 		rest = after
 	}

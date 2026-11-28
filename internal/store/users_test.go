@@ -18,7 +18,7 @@ func TestUserRepoUpsertOAuthUserSynchronizesProfileNames(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &userRepo{pool: db}
+	repo := &userRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	mock.ExpectQuery(regexp.QuoteMeta(`
 WITH previous AS MATERIALIZED (
@@ -69,7 +69,7 @@ func TestUserRepoUpsertOAuthUserRevokesAppPasswordsWhenEmailChanges(t *testing.T
 	}
 	defer db.Close()
 
-	repo := &userRepo{pool: db}
+	repo := &userRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	mock.ExpectQuery(`(?s)WITH previous AS MATERIALIZED .*UPDATE app_passwords.*previous\.primary_email IS DISTINCT FROM \$2`).
 		WithArgs("oauth-subject", "new@example.com", "Dana Lee", "Dana").
@@ -91,7 +91,7 @@ func TestUserRepoUpsertOAuthUserClearsMissingProfileNames(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &userRepo{pool: db}
+	repo := &userRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	mock.ExpectQuery("INSERT INTO users").
 		WithArgs("oauth-subject", "updated@example.com", "", "").

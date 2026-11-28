@@ -44,11 +44,12 @@ type EventRepository interface {
 	// without its body: it carries its identity, ETag, LastModified and
 	// BodySize, and no RawICAL or derived columns.
 	ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error)
-	// ReadBoundBodies reads, from one snapshot, the bodies of the events refs
-	// name, binding each to the version and ACL decision its ref records
-	// (MemberBodies), at most maxBytes of them by their current sizes or a
-	// single larger one.
-	ReadBoundBodies(ctx context.Context, calendarID int64, collectionACLPath string, refs []MemberBodyRef, maxBytes int) (MemberBodies[Event], error)
+	// ReadBodies reads the bodies of the events names address (MemberBodies),
+	// at most maxBytes of them by their current sizes or a single larger one.
+	// Each event also carries its identity, ETag, LastModified, BodySize,
+	// DTStart, DTEnd and AllDay. It decides no access: a caller pairs it with
+	// its access decision inside one ReadSnapshot.
+	ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (MemberBodies[Event], error)
 	ListForCalendar(ctx context.Context, calendarID int64) ([]Event, error)
 	ListForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, f EventFilter) ([]Event, error)
 	// ListMetadataForCalendarPageAfter reads the page ListForCalendarPageAfter
@@ -107,8 +108,9 @@ type ContactRepository interface {
 	// ListMetadataByResourceNames reads the contacts the names address, as
 	// ListMetadataForBookPageAfter reads them: without their bodies.
 	ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error)
-	// ReadBoundBodies is EventRepository.ReadBoundBodies for contacts.
-	ReadBoundBodies(ctx context.Context, addressBookID int64, collectionACLPath string, refs []MemberBodyRef, maxBytes int) (MemberBodies[Contact], error)
+	// ReadBodies is EventRepository.ReadBodies for contacts; each contact
+	// carries its identity, ETag, LastModified, BodySize and RawVCard.
+	ReadBodies(ctx context.Context, addressBookID int64, names []string, maxBytes int) (MemberBodies[Contact], error)
 	CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*Contact, error)
 }
 
@@ -214,5 +216,12 @@ type ACLRepository interface {
 // the server.
 type DeadPropertyRepository interface {
 	ListByResources(ctx context.Context, resourcePaths []string) ([]DeadProperty, error)
+	// ListByResourcesSelected reads the dead properties of the resources at
+	// paths, keyed by path: only those named in names, or every one when names
+	// is nil. With a positive maxBytes it returns the leading properties --
+	// in order of their path's position in paths, then namespace and local
+	// name -- whose values' octets total at most maxBytes, and reports
+	// truncated when it left any matching property out.
+	ListByResourcesSelected(ctx context.Context, paths []string, names []QName, maxBytes int) (map[string][]DeadProperty, bool, error)
 	Apply(ctx context.Context, resourcePath string, mutations []DeadPropertyMutation) error
 }

@@ -55,8 +55,10 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 	rowLimit := h.reportCandidateRowLimit()
 	// The trims below keep at least this many leading matches whatever else
 	// the query finds, so only those are certain to reach the answer and only
-	// they are charged to the byte budget as they are built. The at most two
-	// responses past it may still be trimmed away; the encoder bounds them.
+	// they are charged to the byte budget as they are built. At most one
+	// response past them is built, uncharged, and kept pending: it reaches
+	// the answer only when no further match follows, which the query learns
+	// by counting the next match without building it.
 	certain := h.maxReportResponses() - 1
 	if clientLimit > 0 && clientLimit < certain {
 		certain = clientLimit
@@ -103,6 +105,11 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 		afterID = lastID
 	}
 	responses := query.out.responses
+	// A match counted but never built lies past every response the answer
+	// could carry, so the answer is truncated.
+	if query.matches > len(responses) {
+		truncated = true
+	}
 	// RFC 6352 §8.6.2 covers a limit the client asked for and a limit the server
 	// imposes "to limit the amount of work expended in processing a query" with
 	// one answer: a 207 whose DAV:response for the Request-URI carries 507 and
@@ -171,8 +178,8 @@ func (h *DavServer) newAddressBookQueryRun(user *store.User, book *store.Address
 	}
 }
 
-// page answers the cards of one metadata page. A card's body is read, bound
-// to its read decision, only when a prop-filter must judge it or its address
+// page answers the cards of one metadata page. A card's body is read only
+// when a prop-filter must judge it or its address
 // data is sent; a batch is judged whole before any of it is converted.
 func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact) error {
 	readable, _, err := q.kind.readable(ctx, contacts)
@@ -211,20 +218,24 @@ func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact
 
 // answer builds, finishes and keeps the responses of matched cards in order,
 // up to the matches the query looks for: charged to the byte budget while
-// they are certain to reach the answer, kept uncharged past that.
+// they are certain to reach the answer; the one match after them, when the
+// query looks past it, kept uncharged as the pending tail; any match past
+// that only counted, since it can only tell the query it was truncated.
 func (q *addressBookQueryRun) answer(ctx context.Context, cards []store.Contact) error {
 	cards = cards[:min(len(cards), max(q.stopAfter-q.matches, 0))]
-	if len(cards) == 0 {
+	build := min(len(cards), max(q.buildLimit()-q.matches, 0))
+	if build == 0 {
+		q.matches += len(cards)
 		return nil
 	}
-	hrefs := make([]string, len(cards))
-	for i := range cards {
+	hrefs := make([]string, build)
+	for i := range hrefs {
 		hrefs[i] = q.href(cards[i])
 	}
 	if err := q.out.prepare(ctx, hrefs); err != nil {
 		return err
 	}
-	for i, card := range cards {
+	for i, card := range cards[:build] {
 		resp, err := q.h.buildAddressObjectReportResponse(ctx, hrefs[i], card, q.reqProp, q.addressDataReq)
 		if err != nil {
 			return err
@@ -239,7 +250,18 @@ func (q *addressBookQueryRun) answer(ctx context.Context, cards []store.Contact)
 		}
 		q.matches++
 	}
+	q.matches += len(cards) - build
 	return nil
+}
+
+// buildLimit is how many leading matches get a response built: the certain
+// ones, and one pending tail response when the query looks for a match past
+// it -- the last match it looks for is only ever counted.
+func (q *addressBookQueryRun) buildLimit() int {
+	if q.stopAfter > q.certain+1 {
+		return q.certain + 1
+	}
+	return q.certain
 }
 
 // addressBookObjectQuery answers the report RFC 6352 §8.6 serves on an address
@@ -249,7 +271,7 @@ func (q *addressBookQueryRun) answer(ctx context.Context, cards []store.Contact)
 // over, so a book past that budget would answer the §8.6.2 truncation marker
 // instead of the resource asked for. It is the CardDAV counterpart of
 // calendarObjectQuery, and reads the card as a collection query does: its
-// metadata decided first, its body read bound to that decision.
+// metadata decided first, its body read from the same snapshot.
 func (h *DavServer) addressBookObjectQuery(ctx context.Context, user *store.User, book *store.AddressBook, href, resourceName string, filter *cardFilter, reqProp *reportProp, addressDataReq *addressDataQuery) ([]response, error) {
 	contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, book.ID, []string{resourceName})
 	if err != nil {
@@ -333,7 +355,7 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 	}
 	// Each card the hrefs name is read once for the whole request -- its
 	// metadata first, and its body only when address data is sent, in bounded
-	// batches bound to its read decision as the hrefs naming it are answered
+	// batches from the request's snapshot as the hrefs naming it are answered
 	// -- and converted once, however many hrefs name it.
 	kind := h.addressBookMemberKind(user, book)
 	members := newMultigetMembers[store.Contact](names)
@@ -389,12 +411,12 @@ func (h *DavServer) readAddressBookMultigetMembers(ctx context.Context, book *st
 		if len(contacts) == 0 {
 			continue
 		}
-		access, acls, err := kind.authorize(ctx, contacts)
+		access, err := kind.authorize(ctx, contacts)
 		if err != nil {
 			return err
 		}
 		for i, contact := range contacts {
-			members.add(contactResourceName(contact), reportMember[store.Contact]{row: contact, acl: acls[i]}, access[i] == memberAccessGranted)
+			members.add(contactResourceName(contact), reportMember[store.Contact]{row: contact}, access[i] == memberAccessGranted)
 		}
 	}
 	return nil
@@ -516,9 +538,11 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 }
 
 // addAddressBookSyncMembers adds the responses of a sync page's readable
-// contacts to out until the multistatus ceiling is passed. A contact deleted,
-// or changed twice over, since the change stream was read is left out: its
-// change is a later one in the stream, which the client's next sync reports.
+// contacts to out until the multistatus ceiling is passed. The request's
+// snapshot holds every contact the change stream listed, so none is ever
+// omitted: one the body read cannot find fails the page rather than letting
+// its token advance past a change the client never saw (RFC 6578 §3.4,
+// §3.6).
 func (h *DavServer) addAddressBookSyncMembers(ctx context.Context, kind memberKind[store.Contact], out *reportResponseBuilder, collectionHref string, members []reportMember[store.Contact], reqProp *reportProp, addressDataReq *addressDataQuery) error {
 	put := func(contacts []store.Contact) error {
 		hrefs := make([]string, len(contacts))
@@ -526,6 +550,9 @@ func (h *DavServer) addAddressBookSyncMembers(ctx context.Context, kind memberKi
 			hrefs[i] = addressObjectHref(collectionHref, contactResourceName(contacts[i]))
 		}
 		if err := out.prepare(ctx, hrefs); err != nil {
+			if errors.Is(err, errMultistatusTooLarge) {
+				return nil
+			}
 			return err
 		}
 		for i, contact := range contacts {

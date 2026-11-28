@@ -18,8 +18,62 @@ import (
 
 type fakeDeadPropertyRepo struct {
 	properties map[string]map[string]store.DeadProperty
-	listCalls  int
-	applyErr   error
+	// listCalls counts every read, ListByResources and
+	// ListByResourcesSelected alike.
+	listCalls int
+	// selectedNames and selectedMaxBytes record, per ListByResourcesSelected
+	// call, the names and byte cap it was given; returnedBytes sums the value
+	// octets the calls returned.
+	selectedNames    [][]store.QName
+	selectedMaxBytes []int
+	returnedBytes    int
+	applyErr         error
+}
+
+// ListByResourcesSelected reads as the store does: the properties of paths
+// in path order, then by namespace and local name, only those names selects
+// (nil selects all), stopping before the first whose value would take the
+// summed octets past maxBytes (<= 0: no cap) and reporting truncated then.
+func (f *fakeDeadPropertyRepo) ListByResourcesSelected(_ context.Context, paths []string, names []store.QName, maxBytes int) (map[string][]store.DeadProperty, bool, error) {
+	f.listCalls++
+	f.selectedNames = append(f.selectedNames, names)
+	f.selectedMaxBytes = append(f.selectedMaxBytes, maxBytes)
+	selected := func(property store.DeadProperty) bool {
+		if names == nil {
+			return true
+		}
+		for _, name := range names {
+			if name.NamespaceURI == property.NamespaceURI && name.LocalName == property.LocalName {
+				return true
+			}
+		}
+		return false
+	}
+	result := make(map[string][]store.DeadProperty)
+	total := 0
+	for _, resourcePath := range paths {
+		var matched []store.DeadProperty
+		for _, property := range f.properties[resourcePath] {
+			if selected(property) {
+				matched = append(matched, property)
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool {
+			if matched[i].NamespaceURI != matched[j].NamespaceURI {
+				return matched[i].NamespaceURI < matched[j].NamespaceURI
+			}
+			return matched[i].LocalName < matched[j].LocalName
+		})
+		for _, property := range matched {
+			if maxBytes > 0 && total+len(property.InnerXML) > maxBytes {
+				return result, true, nil
+			}
+			total += len(property.InnerXML)
+			f.returnedBytes += len(property.InnerXML)
+			result[resourcePath] = append(result[resourcePath], property)
+		}
+	}
+	return result, false, nil
 }
 
 func TestMoveDeleteDeadPropertyLifecycle(t *testing.T) {

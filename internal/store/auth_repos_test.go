@@ -18,7 +18,7 @@ func TestAppPasswordRepoCRUDAndQueries(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &appPasswordRepo{pool: db}
+	repo := &appPasswordRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	expires := now.Add(24 * time.Hour)
 	lastUsed := now.Add(time.Hour)
@@ -330,7 +330,7 @@ func TestDeletedResourceRepoCleanup(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &deletedResourceRepo{pool: db}
+	repo := &deletedResourceRepo{pool: dbPool{db: db}}
 
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM deleted_resources WHERE deleted_at < $1`)).
 		WithArgs(sqlmock.AnyArg()).
@@ -356,7 +356,7 @@ func TestSessionRepoCRUDQueriesAndNilOnMissing(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &sessionRepo{pool: db}
+	repo := &sessionRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 	expires := now.Add(7 * 24 * time.Hour)
 	lastSeen := now.Add(time.Minute)

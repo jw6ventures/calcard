@@ -131,10 +131,24 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	// The checks a path alone decides run before the member is resolved: a
 	// method the target does not serve is answered 405 with its Allow
 	// (RFC 9110 §15.5.6) whatever a collection lookup would have done.
-	if _, authenticated := auth.UserFromContext(r.Context()); authenticated {
+	_, authenticated := auth.UserFromContext(r.Context())
+	if authenticated {
 		if rejectBirthdayCalendarMutation(w, r) || h.refuseUnsupportedMethod(w, r) {
 			return
 		}
+	}
+	// Every read an authenticated read request makes runs in one read-only
+	// snapshot, so its access decisions and the data it returns under them
+	// come from one database state: a concurrent MOVE or ACL change is seen
+	// by the whole request or by none of it. Writes are never wrapped.
+	if authenticated && readSnapshotMethod(r.Method) {
+		ctx, release, err := h.store.ReadSnapshot(r.Context())
+		if err != nil {
+			writeServerFailure(w, err, "failed to open read snapshot")
+			return
+		}
+		defer release()
+		r = r.WithContext(ctx)
 	}
 	if err := h.resolvePrimaryMemberName(r); err != nil {
 		writeServerFailure(w, err, "failed to resolve resource")
@@ -180,6 +194,18 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.refuseUnservedMethod(w, r, h.allowedMethods(path.Clean(r.URL.Path)))
 	}
+}
+
+// readSnapshotMethod reports whether method only reads, and so runs in a read
+// snapshot (store.Store.ReadSnapshot): GET, HEAD, PROPFIND, REPORT and
+// OPTIONS. RFC 9110 §9.2.1 makes the first three and OPTIONS safe; REPORT is
+// safe by RFC 3253 §3.6.
+func readSnapshotMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND", "REPORT":
+		return true
+	}
+	return false
 }
 
 // refuseUnsupportedMethod answers a method the target resource does not serve

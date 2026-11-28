@@ -59,9 +59,15 @@ var utcDateProperties = nameSet("DTSTART", "DTEND", "DUE", "COMPLETED", "CREATED
 // master expanded a thousand times builds far more than the resource holds.
 // Once the instances built would write more than maxOctets the expansion stops
 // with errCalendarDataTooLarge instead.
-func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRange, maxOctets int) *icalNode {
+//
+// index, when not nil, is the request's CALDAV:comp selection (§9.6.1), which
+// runs over the expanded tree afterwards. Each instance is narrowed to it as
+// it is built, keeping the synthesized RECURRENCE-ID, and only what is left
+// is kept and charged: a client selecting a few properties of a large series
+// is charged for the octets it is sent, not for the content it declined.
+func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRange, maxOctets int, index *calendarCompIndex) *icalNode {
 	expanded := &icalNode{name: root.name, properties: expandedProperties(m, root.properties, noShift)}
-	octets := &expansionOctets{limit: maxOctets}
+	octets := &expansionOctets{limit: maxOctets, selection: index}
 	for _, child := range root.children {
 		// §9.6.5 forbids the output referring to a VTIMEZONE, and expansion
 		// drops the TZID of every value that refers to one.
@@ -84,10 +90,27 @@ func expandCalendarData(m calendarTimeRangeMatcher, root *icalNode, r calendarRa
 
 // expansionOctets bounds the output an expansion builds: the octets the
 // instances built so far write, against limit, or no bound when limit is not
-// positive.
+// positive. selection is the CALDAV:comp selection rooted at the VCALENDAR,
+// or nil when the request selects everything.
 type expansionOctets struct {
-	limit int
-	used  int
+	limit     int
+	used      int
+	selection *calendarCompIndex
+}
+
+// selected narrows one expanded instance, a child of the VCALENDAR, to what
+// the selection returns of it -- the RECURRENCE-ID always kept, as
+// projectCalendarData keeps it -- or nil when the selection drops it whole.
+// The final selection applied to a narrowed instance gives it back unchanged.
+func (o *expansionOctets) selected(node *icalNode) *icalNode {
+	if o == nil || o.selection == nil || o.selection.allComp {
+		return node
+	}
+	sel, ok := o.selection.comps[strings.ToUpper(node.name)]
+	if !ok {
+		return nil
+	}
+	return selectComponent(node, sel, recurrenceIDName)
 }
 
 // charge adds what node writes and reports whether the total is still within
@@ -166,14 +189,20 @@ func expandComponent(m calendarTimeRangeMatcher, root, node *icalNode, r calenda
 	}
 
 	var expanded []*icalNode
+	built := 0
 	for _, instance := range instances {
 		occurrence := expandedInstance(m, root, node, instance)
 		if !m.componentInTimeRange(occurrence, root, r.Start, r.End, noShift) {
 			continue
 		}
-		if len(expanded) >= budget {
+		if built >= budget {
 			*m.expansionError = ical.ErrRecurrenceExpansionLimit
 			return expanded
+		}
+		built++
+		occurrence = octets.selected(occurrence)
+		if occurrence == nil {
+			continue
 		}
 		if !octets.charge(occurrence) {
 			*m.expansionError = errCalendarDataTooLarge

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -482,34 +481,16 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 		// not generated at all -- the stored path answers §7.10's empty
 		// VFREEBUSY without a read, and a budget this request cannot spend must
 		// not refuse it either.
-		var candidates []freeBusyCandidate
-		if !freeBusyExcludedByDepth(r, report) {
-			events, err := h.generateBirthdayEvents(r.Context(), user.ID)
+		var freeBusyData string
+		if freeBusyExcludedByDepth(r, report) {
+			freeBusyData, _ = h.generateFreeBusy(r.Context(), nil, report.TimeRange)
+		} else {
+			var err error
+			freeBusyData, err = h.birthdayFreeBusy(r.Context(), user.ID, report.TimeRange)
 			if err != nil {
-				if errors.Is(err, errTooManyCandidateRows) {
-					// §7.10 gives free-busy-query the §7.8 postcondition, which
-					// the stored path already answers a refused candidate read
-					// with.
-					h.writeReportFailure(w, r, report.XMLName.Local, errNumberOfMatchesExceeded)
-					return
-				}
-				h.writeReportFailure(w, r, report.XMLName.Local, fmt.Errorf("failed to generate birthday events: %w", err))
+				h.writeReportFailure(w, r, report.XMLName.Local, err)
 				return
 			}
-			// Free-busy carries no CALDAV:timezone element of its own, and the
-			// generated birthday collection defines no
-			// CALDAV:calendar-timezone, so §7.3 leaves UTC as the only source
-			// for a floating value.
-			candidates, err = filterFreeBusyCandidatesByTimeRange(r.Context(), freeBusyCandidates(events, floatingZone{}, davRequestStateFromContext(r.Context()).requestWork(r.Context(), reportWorkBudget)), report.TimeRange)
-			if err != nil {
-				h.writeReportFailure(w, r, report.XMLName.Local, freeBusyReportError(err))
-				return
-			}
-		}
-		freeBusyData, err := h.generateFreeBusy(r.Context(), candidates, report.TimeRange)
-		if err != nil {
-			h.writeReportFailure(w, r, report.XMLName.Local, freeBusyReportError(err))
-			return
 		}
 		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireReadPreconditions(w, r) {
 			return

@@ -179,9 +179,9 @@ func TestCalendarSyncCollectionWithALargeLimitReadsObjectsInBoundedBatches(t *te
 // rewritingEventRepo counts the reads of each event by name, and rewrites the
 // event's entity tag after each body read -- and after each metadata read
 // when afterMetadata is set -- as a client writing it between two reads
-// would. A body read binds the version its metadata read decided, so a
-// rewrite between those two is a change the report decides afresh; the
-// rewrites here fall after the read the report answers from.
+// would. Against a real store the request's read snapshot hides such
+// rewrites; the fake has none, so the rewrites here fall after the read the
+// report answers from.
 type rewritingEventRepo struct {
 	*fakeEventRepo
 	afterMetadata bool
@@ -193,9 +193,9 @@ func newRewritingEventRepo(inner *fakeEventRepo, afterMetadata bool) *rewritingE
 	return &rewritingEventRepo{fakeEventRepo: inner, afterMetadata: afterMetadata, bodyReads: map[string]int{}, metadataReads: map[string]int{}}
 }
 
-func (r *rewritingEventRepo) ReadBoundBodies(ctx context.Context, calendarID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Event], error) {
-	bodies, err := r.fakeEventRepo.ReadBoundBodies(ctx, calendarID, aclPath, refs, maxBytes)
-	r.rewrite(calendarID, refNames(refs[:bodies.Read]), r.bodyReads, true)
+func (r *rewritingEventRepo) ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (store.MemberBodies[store.Event], error) {
+	bodies, err := r.fakeEventRepo.ReadBodies(ctx, calendarID, names, maxBytes)
+	r.rewrite(calendarID, names[:bodies.Read], r.bodyReads, true)
 	return bodies, err
 }
 
@@ -212,15 +212,6 @@ func (r *rewritingEventRepo) rewrite(calendarID int64, names []string, reads map
 			event.ETag = fmt.Sprintf("rewritten-%d-%d", r.bodyReads[name], r.metadataReads[name])
 		}
 	}
-}
-
-// refNames lists the resource names refs name.
-func refNames(refs []store.MemberBodyRef) []string {
-	names := make([]string, len(refs))
-	for i := range refs {
-		names[i] = refs[i].ResourceName
-	}
-	return names
 }
 
 // propText is the text of a property the response carries in its 200 propstat.
@@ -412,9 +403,9 @@ type rewritingContactRepo struct {
 	metadataReads map[string]int
 }
 
-func (r *rewritingContactRepo) ReadBoundBodies(ctx context.Context, bookID int64, aclPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Contact], error) {
-	bodies, err := r.fakeContactRepo.ReadBoundBodies(ctx, bookID, aclPath, refs, maxBytes)
-	r.rewrite(bookID, refNames(refs[:bodies.Read]), r.bodyReads, true)
+func (r *rewritingContactRepo) ReadBodies(ctx context.Context, bookID int64, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
+	bodies, err := r.fakeContactRepo.ReadBodies(ctx, bookID, names, maxBytes)
+	r.rewrite(bookID, names[:bodies.Read], r.bodyReads, true)
 	return bodies, err
 }
 

@@ -36,25 +36,30 @@ type Store struct {
 
 // New wires concrete repository implementations with shared connection pool.
 func New(pool *sql.DB) *Store {
+	db := dbPool{db: pool}
 	return &Store{
 		pool:             pool,
-		Users:            &userRepo{pool: pool},
-		Calendars:        &calendarRepo{pool: pool},
-		Events:           &eventRepo{pool: pool},
-		AddressBooks:     &addressBookRepo{pool: pool},
-		Contacts:         &contactRepo{pool: pool},
-		AppPasswords:     &appPasswordRepo{pool: pool},
-		DigestNonces:     &digestNonceRepo{pool: pool},
-		DeletedResources: &deletedResourceRepo{pool: pool},
-		Sessions:         &sessionRepo{pool: pool},
-		Locks:            &lockRepo{pool: pool},
-		ACLEntries:       &aclRepo{pool: pool},
-		DeadProperties:   &deadPropertyRepo{pool: pool},
+		Users:            &userRepo{pool: db},
+		Calendars:        &calendarRepo{pool: db},
+		Events:           &eventRepo{pool: db},
+		AddressBooks:     &addressBookRepo{pool: db},
+		Contacts:         &contactRepo{pool: db},
+		AppPasswords:     &appPasswordRepo{pool: db},
+		DigestNonces:     &digestNonceRepo{pool: db},
+		DeletedResources: &deletedResourceRepo{pool: db},
+		Sessions:         &sessionRepo{pool: db},
+		Locks:            &lockRepo{pool: db},
+		ACLEntries:       &aclRepo{pool: db},
+		DeadProperties:   &deadPropertyRepo{pool: db},
 	}
 }
 
-// BeginTx starts a transaction with default options.
+// BeginTx starts a read-write transaction for a Store write. Inside a read
+// snapshot it refuses with ErrWriteInReadSnapshot, before taking a connection.
 func (s *Store) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "db.begin_tx")()
 	tx, err := s.pool.BeginTx(ctx, opts)
 	if err != nil {

@@ -61,39 +61,118 @@ func newFreeBusyBudget() *freeBusyBudget {
 
 // freeBusyQuery returns the free-busy iCalendar text for the calendar objects
 // visible to user and intersecting the report's required time range.
+//
+// The collection is read in keyset pages of metadata, within the report's
+// candidate-row budget. Each page is authorized for CALDAV:read-free-busy
+// (RFC 4791 §6.1.1) from its metadata alone, and only the objects it grants
+// are read, in batches capped at reportBodyBatchBytes (memberBodyStream). Each
+// object is parsed, tested against the range and reduced to the periods it
+// publishes as soon as its batch arrives; its body and parse are dropped
+// before the next batch is read, so the report holds one batch of stored
+// objects besides the periods it has gathered, which the period budgets
+// bound. Every read runs in the request's read snapshot, so the decision and
+// the bodies it admits describe the same state.
 func (h *DavServer) freeBusyQuery(ctx context.Context, user *store.User, cal *store.CalendarAccess, tr *timeRange) (string, error) {
 	// §7.3 gives free-busy only the collection's timezone: the report carries
 	// no CALDAV:timezone element of its own.
 	zone := reportFloatingZone("", cal.Timezone)
-	events, err := h.listCalendarEventsForTimeRange(ctx, cal.ID, tr)
-	if err != nil {
+	work := davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget)
+	periods := newFreeBusyAccumulator(tr)
+	kind := h.freeBusyMemberKind(user, cal)
+	databaseFilter, _ := eventFilterFromTimeRange(tr)
+	rowLimit := h.reportCandidateRowLimit()
+	afterID := int64(0)
+	scanned := 0
+	for {
+		events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, multistatusPageSize, databaseFilter)
+		if err != nil {
+			return "", fmt.Errorf("failed to list events: %w", err)
+		}
+		if len(events) == 0 {
+			break
+		}
 		// §7.10 gives this report the §7.8 postcondition, so a row budget the
 		// generic reports answer with a capacity status is named here.
-		if errors.Is(err, errTooManyCandidateRows) {
+		scanned += len(events)
+		if scanned > rowLimit {
 			return "", errNumberOfMatchesExceeded
 		}
-		return "", fmt.Errorf("failed to list events: %w", err)
+		members, _, err := kind.readable(ctx, events)
+		if err != nil {
+			return "", err
+		}
+		stream := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
+		for !stream.done() {
+			batch, err := stream.read(ctx)
+			if err != nil {
+				return "", err
+			}
+			for _, outcome := range batch {
+				if err := periods.consider(ctx, outcome.row, zone, work); err != nil {
+					return "", freeBusyReportError(err)
+				}
+			}
+		}
+		lastID := events[len(events)-1].ID
+		if lastID <= afterID || len(events) < multistatusPageSize {
+			break
+		}
+		afterID = lastID
 	}
-
-	candidates, err := filterFreeBusyCandidatesByTimeRange(ctx, freeBusyCandidates(events, zone, davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget)), tr)
-	if err != nil {
-		return "", freeBusyReportError(err)
-	}
-	candidates, err = h.filterFreeBusyCandidatesByPrivilege(ctx, user, cal, candidates)
-	if err != nil {
-		return "", err
-	}
-
-	body, err := h.generateFreeBusy(ctx, candidates, tr)
-	if err != nil {
-		return "", freeBusyReportError(err)
-	}
-	if davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget).Exhausted() {
+	if work.Exhausted() {
 		// A period read through a zone the request's work could not follow is
 		// a guess, and this report must not publish a guessed hour as free.
 		return "", errNumberOfMatchesExceeded
 	}
-	return body, nil
+	return periods.text(), nil
+}
+
+// freeBusyMemberKind reads the events of cal as a free-busy report sees them:
+// as calendarMemberKind does, but decided on CALDAV:read-free-busy, which
+// RFC 4791 §6.1.1 makes the privilege this report needs and which DAV:read
+// aggregates.
+func (h *DavServer) freeBusyMemberKind(user *store.User, cal *store.CalendarAccess) memberKind[store.Event] {
+	kind := h.calendarMemberKind(user, cal)
+	collectionPath := calendarCollectionResourcePath(cal.ID)
+	kind.authorize = func(ctx context.Context, events []store.Event) ([]memberAccess, error) {
+		entries, err := h.prefetchCalendarACLEntries(ctx, user, cal.ID, events)
+		if err != nil {
+			return nil, err
+		}
+		decider := newBatchedObjectACLDecider(user, cal.UserID, collectionPath, entries)
+		return decideMembers(events, eventResourceName, func(name string) memberAccess {
+			return calendarPrivilegeDecisionWithDecider(cal, name, "read-free-busy", decider)
+		}), nil
+	}
+	return kind
+}
+
+// birthdayFreeBusy returns the free-busy iCalendar text of the generated
+// birthday collection. Each event is generated, judged and reduced to its
+// periods one contact at a time (birthdaySource), so no more than one
+// generated object is held at once. Free-busy carries no CALDAV:timezone
+// element of its own, and the generated collection defines no
+// CALDAV:calendar-timezone, so §7.3 leaves UTC as the only source for a
+// floating value.
+func (h *DavServer) birthdayFreeBusy(ctx context.Context, userID int64, tr *timeRange) (string, error) {
+	contacts, err := h.listBoundedBirthdayContacts(ctx, userID)
+	if err != nil {
+		if errors.Is(err, errTooManyCandidateRows) {
+			// §7.10 gives free-busy-query the §7.8 postcondition, which the
+			// stored path answers a refused candidate read with too.
+			return "", errNumberOfMatchesExceeded
+		}
+		return "", fmt.Errorf("failed to generate birthday events: %w", err)
+	}
+	work := davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget)
+	periods := newFreeBusyAccumulator(tr)
+	source := birthdaySource{contacts: contacts, year: birthdayGenerationYear()}
+	if err := source.each(ctx, func(event store.Event) error {
+		return periods.consider(ctx, event, floatingZone{}, work)
+	}); err != nil {
+		return "", freeBusyReportError(err)
+	}
+	return periods.text(), nil
 }
 
 // freeBusyReportError answers a range this report will not compute in full
@@ -163,40 +242,61 @@ func filterFreeBusyCandidatesByTimeRange(ctx context.Context, candidates []freeB
 	return kept, nil
 }
 
-// filterFreeBusyCandidatesByPrivilege applies the CALDAV:read-free-busy check
-// the stored-event path already implements, keeping the parse each surviving
-// candidate carries. It runs after the content filters so the ACL prefetch
-// covers only the objects the report would otherwise publish.
-func (h *DavServer) filterFreeBusyCandidatesByPrivilege(ctx context.Context, user *store.User, cal *store.CalendarAccess, candidates []freeBusyCandidate) ([]freeBusyCandidate, error) {
-	events := make([]store.Event, 0, len(candidates))
-	for _, candidate := range candidates {
-		events = append(events, candidate.event)
-	}
-	visible, err := h.filterCalendarEventsByPrivilege(ctx, user, cal, events, "read-free-busy")
-	if err != nil {
-		return nil, err
-	}
-	// A resource name is unique within a collection, so it identifies which
-	// candidates survived without re-deriving the privilege decision.
-	allowed := make(map[string]struct{}, len(visible))
-	for _, event := range visible {
-		allowed[eventResourceName(event)] = struct{}{}
-	}
-	kept := make([]freeBusyCandidate, 0, len(visible))
-	for _, candidate := range candidates {
-		if _, ok := allowed[eventResourceName(candidate.event)]; ok {
-			kept = append(kept, candidate)
-		}
-	}
-	return kept, nil
+// freeBusyAccumulator gathers the busy periods of a free-busy report one
+// calendar object at a time, spending the report's period budgets as it goes,
+// so no object need be held once its periods are taken. Every candidate's
+// periods are kept until text merges them: §7.10's coalescing is a
+// collection-wide question.
+type freeBusyAccumulator struct {
+	tr                   *timeRange
+	rangeStart, rangeEnd time.Time
+	budget               *freeBusyBudget
+	intervals            []freeBusyInterval
 }
 
-// listCalendarEventsForTimeRange narrows the database read using the given
-// time-range when one is present. The returned rows are a superset; callers
-// must still apply exact filtering.
-func (h *DavServer) listCalendarEventsForTimeRange(ctx context.Context, calendarID int64, tr *timeRange) ([]store.Event, error) {
-	databaseFilter, _ := eventFilterFromTimeRange(tr)
-	return h.listBoundedCalendarEvents(ctx, calendarID, databaseFilter)
+func newFreeBusyAccumulator(tr *timeRange) *freeBusyAccumulator {
+	rangeStart, rangeEnd, _ := calendarTimeRangeBounds(tr)
+	return &freeBusyAccumulator{tr: tr, rangeStart: rangeStart, rangeEnd: rangeEnd, budget: newFreeBusyBudget()}
+}
+
+// consider parses one stored or generated object and, when it intersects the
+// report's range, adds the periods it publishes -- the test
+// filterFreeBusyCandidatesByTimeRange applies, then what add derives. An
+// object holding no VCALENDAR publishes nothing (freeBusyCandidates).
+func (p *freeBusyAccumulator) consider(ctx context.Context, event store.Event, zone floatingZone, work *ical.RequestWork) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	matcher, parsed := newEventTimeRangeMatcher(event, zone, work)
+	if !parsed {
+		return nil
+	}
+	candidate := freeBusyCandidate{event: event, matcher: matcher}
+	if p.tr != nil {
+		inRange := matcherInTimeRange(matcher, p.tr)
+		if *matcher.expansionError != nil {
+			return *matcher.expansionError
+		}
+		if !inRange {
+			return nil
+		}
+	}
+	return p.add(ctx, candidate)
+}
+
+// add derives the periods one candidate publishes over the report's range.
+// Expanding a recurring candidate can take milliseconds, so the request is
+// checked before each one for the reason applyCalendarFilter does.
+func (p *freeBusyAccumulator) add(ctx context.Context, candidate freeBusyCandidate) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	published, err := freeBusyIntervals(candidate, p.rangeStart, p.rangeEnd, p.budget)
+	if err != nil {
+		return err
+	}
+	p.intervals = append(p.intervals, published...)
+	return nil
 }
 
 // matcherInTimeRange reports whether any component of the parsed resource
@@ -235,12 +335,22 @@ func freeBusyHasTimeRange(tr *timeRange) bool {
 	return ok && !openTimeRangeEnd(end)
 }
 
-// generateFreeBusy builds the §7.10 response body. Each candidate resolves its
-// periods through the zone it was parsed with, which RFC 4791 §7.3 makes the
-// collection's CALDAV:calendar-timezone for this report. Expanding a recurring
-// candidate can take milliseconds, so the request is checked before each one
-// for the reason applyCalendarFilter does.
+// generateFreeBusy builds the §7.10 response body from candidates already
+// selected for the range. Each candidate resolves its periods through the
+// zone it was parsed with, which RFC 4791 §7.3 makes the collection's
+// CALDAV:calendar-timezone for this report.
 func (h *DavServer) generateFreeBusy(ctx context.Context, candidates []freeBusyCandidate, tr *timeRange) (string, error) {
+	periods := newFreeBusyAccumulator(tr)
+	for _, candidate := range candidates {
+		if err := periods.add(ctx, candidate); err != nil {
+			return "", err
+		}
+	}
+	return periods.text(), nil
+}
+
+// text is the §7.10 response body publishing the periods gathered so far.
+func (p *freeBusyAccumulator) text() string {
 	var sb strings.Builder
 	sb.WriteString("BEGIN:VCALENDAR\r\n")
 	sb.WriteString("VERSION:2.0\r\n")
@@ -254,8 +364,7 @@ func (h *DavServer) generateFreeBusy(ctx context.Context, candidates []freeBusyC
 	sb.WriteString(fmt.Sprintf("UID:%s-%s@calcard\r\n", now.Format("20060102T150405Z"), freeBusyUIDSuffix()))
 	sb.WriteString(fmt.Sprintf("DTSTAMP:%s\r\n", now.Format("20060102T150405Z")))
 
-	rangeStart, rangeEnd, _ := calendarTimeRangeBounds(tr)
-	if tr != nil {
+	if tr := p.tr; tr != nil {
 		if tr.Start != "" {
 			sb.WriteString(fmt.Sprintf("DTSTART:%s\r\n", tr.Start))
 		}
@@ -265,35 +374,23 @@ func (h *DavServer) generateFreeBusy(ctx context.Context, candidates []freeBusyC
 	}
 
 	// §9.11 requires exactly one CALDAV:time-range, and a report whose bounds
-	// are unusable is refused before dispatch, so every period below is selected
-	// against a real range.
-	var intervals []freeBusyInterval
-	budget := newFreeBusyBudget()
-	for _, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		published, err := freeBusyIntervals(candidate, rangeStart, rangeEnd, budget)
-		if err != nil {
-			return "", err
-		}
-		intervals = append(intervals, published...)
-	}
-	// §7.10 asks for duplicates to be dropped and consecutive or overlapping
-	// periods of the same type to be coalesced. Both are collection-wide
-	// questions, so the merge runs once over every candidate rather than per
-	// resource: two calendar objects can perfectly well cover the same hour.
-	for _, interval := range mergeFreeBusyPeriods(intervals) {
+	// are unusable is refused before dispatch, so every period was selected
+	// against a real range. §7.10 asks for duplicates to be dropped and
+	// consecutive or overlapping periods of the same type to be coalesced.
+	// Both are collection-wide questions, so the merge runs once over every
+	// candidate rather than per resource: two calendar objects can perfectly
+	// well cover the same hour.
+	for _, interval := range mergeFreeBusyPeriods(p.intervals) {
 		sb.WriteString(fmt.Sprintf("FREEBUSY%s:%s/%s\r\n",
 			freeBusyTypeParameter(interval.fbType),
 			interval.start.UTC().Format("20060102T150405Z"),
 			interval.end.UTC().Format("20060102T150405Z")))
 	}
+	p.intervals = nil
 
 	sb.WriteString("END:VFREEBUSY\r\n")
 	sb.WriteString("END:VCALENDAR\r\n")
-
-	return sb.String(), nil
+	return sb.String()
 }
 
 var freeBusyUIDFallbackSequence atomic.Uint64

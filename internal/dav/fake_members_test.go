@@ -46,35 +46,28 @@ var (
 	}
 )
 
-// boundBodies reads the bodies of the members refs name the way
-// store.ReadBoundBodies does: the row a name holds is bound, and carries its
-// body, only while it has the ref's id and entity tag -- and, when acl is
-// set, the ACL entries the ref's fingerprint names -- and bound bodies are
-// taken in ref order while their current sizes stay within maxBytes, the
-// first whatever its size. It returns the octets of the bodies it read.
-func (m fakeMemberFields[T]) boundBodies(rows map[string]*T, collectionID int64, collectionACLPath string, refs []store.MemberBodyRef, maxBytes int, acl *fakeACLRepo) (store.MemberBodies[T], int) {
-	result := store.MemberBodies[T]{Read: len(refs)}
-	total, bound := 0, 0
-	for i, ref := range refs {
-		row := m.byName(rows, collectionID, ref.ResourceName)
+// readBodies reads the bodies of the members names name the way
+// store.ReadBodies does: names the collection does not hold are absent, and
+// bodies are taken in name order while their current sizes stay within
+// maxBytes, the first whatever its size. It returns the octets of the bodies
+// it read.
+func (m fakeMemberFields[T]) readBodies(rows map[string]*T, collectionID int64, names []string, maxBytes int) (store.MemberBodies[T], int) {
+	result := store.MemberBodies[T]{Read: len(names)}
+	total, taken := 0, 0
+	for i, name := range names {
+		row := m.byName(rows, collectionID, name)
 		if row == nil {
 			continue
 		}
 		size := len(*m.body(row))
 		*m.bodySize(row) = size
-		isBound := m.id(*row) == ref.ID && m.etag(*row) == ref.ETag && (acl == nil || acl.fingerprint(collectionACLPath, ref.ResourceName) == ref.ACL)
-		if !isBound {
-			*m.body(row) = ""
-			result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: *row})
-			continue
-		}
-		if bound > 0 && total+size > maxBytes {
+		if taken > 0 && total+size > maxBytes {
 			result.Read = i
 			break
 		}
 		total += size
-		bound++
-		result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: *row, Bound: true})
+		taken++
+		result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: *row})
 	}
 	return result, total
 }

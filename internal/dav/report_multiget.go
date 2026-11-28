@@ -32,9 +32,8 @@ type multigetMember[T any] struct {
 	// which its response is built and finished under.
 	firstHref string
 	// loaded is set once the member's body has been read, or its response
-	// readied without one; gone once that read no longer found it readable.
+	// readied without one.
 	loaded bool
-	gone   bool
 	// row is the member as its body read found it, dropped once its
 	// response is built.
 	row T
@@ -122,9 +121,6 @@ func (r *multigetRun[T]) respond(ctx context.Context, i int, responseHref string
 	if err := r.load(ctx, member); err != nil {
 		return err
 	}
-	if member.gone {
-		return r.out.putFinished(response{Href: responseHref, Status: httpStatusNotFound})
-	}
 	if member.built == nil {
 		resp, err := r.build(member.firstHref, member.row)
 		if err != nil {
@@ -159,10 +155,6 @@ func (r *multigetRun[T]) load(ctx context.Context, member *multigetMember[T]) er
 			for _, outcome := range outcomes {
 				read := r.members.order[outcome.member]
 				read.loaded = true
-				if !outcome.found {
-					read.gone = true
-					continue
-				}
 				read.row = outcome.row
 				batch = append(batch, read)
 			}

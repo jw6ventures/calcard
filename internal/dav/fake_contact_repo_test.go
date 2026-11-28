@@ -20,7 +20,7 @@ type fakeContactRepo struct {
 	// ListMetadataForBookPageAfter call when set.
 	listPageErr error
 	// listByResourceNamesErr fails every ListMetadataByResourceNames and
-	// ReadBoundBodies call when set.
+	// ReadBodies call when set.
 	listByResourceNamesErr error
 	// metadataLookupCount counts the reads that return contacts without their
 	// bodies: ListMetadataForBookPageAfter, ListMetadataByResourceNames and
@@ -30,16 +30,9 @@ type fakeContactRepo struct {
 	// carries every contact's body; pageLookupCount counts them beside the
 	// ListMetadataForBookPageAfter calls.
 	bodyPageLookupCount int
-	// bodyBatchBytes records, per ReadBoundBodies call, the octets of the
+	// bodyBatchBytes records, per ReadBodies call, the octets of the
 	// bodies it returned; batchResourceLookupCount counts the calls.
-	bodyBatchBytes []int
-	// beforeBodyRead, when set, runs at the start of every ReadBoundBodies
-	// call: a test changes the address book there, between a report's
-	// metadata read and its body read.
-	beforeBodyRead func()
-	// acl, when set, is the ACL repository a body read binds each ref's ACL
-	// fingerprint against, as the store binds it to acl_entries.
-	acl                      *fakeACLRepo
+	bodyBatchBytes           []int
 	deleted                  []string
 	copyErr                  error
 	moveErr                  error
@@ -200,15 +193,12 @@ func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID i
 	return fakeContactFields.byName(f.contacts, addressBookID, resourceName), nil
 }
 
-func (f *fakeContactRepo) ReadBoundBodies(ctx context.Context, addressBookID int64, collectionACLPath string, refs []store.MemberBodyRef, maxBytes int) (store.MemberBodies[store.Contact], error) {
+func (f *fakeContactRepo) ReadBodies(ctx context.Context, addressBookID int64, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
 	f.batchResourceLookupCount++
-	if f.beforeBodyRead != nil {
-		f.beforeBodyRead()
-	}
 	if f.listByResourceNamesErr != nil {
 		return store.MemberBodies[store.Contact]{}, f.listByResourceNamesErr
 	}
-	bodies, size := fakeContactFields.boundBodies(f.contacts, addressBookID, collectionACLPath, refs, maxBytes, f.acl)
+	bodies, size := fakeContactFields.readBodies(f.contacts, addressBookID, names, maxBytes)
 	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
 	return bodies, nil
 }

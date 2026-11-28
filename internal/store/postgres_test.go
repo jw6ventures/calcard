@@ -567,7 +567,7 @@ func TestRevokePrincipalGrantsTouchesMembersInOneBatch(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
-	if err := (&aclRepo{pool: db}).RevokePrincipalGrants(context.Background(), collectionPath, "/dav/principals/9/", []string{"read"}); err != nil {
+	if err := (&aclRepo{pool: dbPool{db: db}}).RevokePrincipalGrants(context.Background(), collectionPath, "/dav/principals/9/", []string{"read"}); err != nil {
 		t.Fatalf("RevokePrincipalGrants() error = %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

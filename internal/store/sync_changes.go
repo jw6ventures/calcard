@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"math"
 	"time"
 
@@ -103,25 +102,31 @@ func (r *contactRepo) ListChangesAfter(ctx context.Context, addressBookID int64,
 	return contactChangeStream.list(ctx, r.pool, addressBookID, after, removals, limit)
 }
 
-// list reads one page of the stream from a single snapshot. The cursor the
-// page ends on is only safe to hand a client if every change it passes was
-// visible to the read: member writes commit in stamp order, since each takes
-// its collection's row lock and stamps past the collection's updated_at, so a
-// change committed after the snapshot is stamped past everything in it. Two
-// reads under separate snapshots would not give that, because a member change
-// committed between them could fall behind a tombstone the second read
-// returned.
-func (s changeStream[T]) list(ctx context.Context, pool *sql.DB, collectionID int64, after SyncCursor, removals bool, limit int) (SyncChanges[T], error) {
+// list reads one page of the stream from a single snapshot: the request's
+// read snapshot when ctx carries one, or a read-only REPEATABLE READ
+// transaction of its own. The cursor the page ends on is only safe to hand a
+// client if every change it passes was visible to the read: member writes
+// commit in stamp order, since each takes its collection's row lock and
+// stamps past the collection's updated_at, so a change committed after the
+// snapshot is stamped past everything in it. Two reads under separate
+// snapshots would not give that, because a member change committed between
+// them could fall behind a tombstone the second read returned.
+func (s changeStream[T]) list(ctx context.Context, pool dbPool, collectionID int64, after SyncCursor, removals bool, limit int) (SyncChanges[T], error) {
 	page := SyncChanges[T]{Last: after}
 	if limit <= 0 {
 		return page, nil
 	}
 	defer observeDB(ctx, s.operation)()
-	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	if err != nil {
-		return page, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	err := readConsistent(ctx, pool.db, func(tx querier) error {
+		var err error
+		page, err = s.read(ctx, tx, collectionID, after, removals, limit)
+		return err
+	})
+	return page, err
+}
+
+func (s changeStream[T]) read(ctx context.Context, tx querier, collectionID int64, after SyncCursor, removals bool, limit int) (SyncChanges[T], error) {
+	page := SyncChanges[T]{Last: after}
 
 	// One row past the page from each table tells whether the stream goes on.
 	fetch := limit
@@ -132,7 +137,7 @@ func (s changeStream[T]) list(ctx context.Context, pool *sql.DB, collectionID in
 	if after.Removal {
 		memberAfterID = math.MaxInt64
 	}
-	members, err := queryChangeRows(ctx, tx, s.members, s.scan, collectionID, after.Stamp, memberAfterID, fetch)
+	members, err := queryMembers(ctx, tx, s.members, s.scan, collectionID, after.Stamp, memberAfterID, fetch)
 	if err != nil {
 		return page, err
 	}
@@ -142,7 +147,7 @@ func (s changeStream[T]) list(ctx context.Context, pool *sql.DB, collectionID in
 		if after.Removal {
 			tombstoneAfterID = after.ID
 		}
-		tombstones, err = queryChangeRows(ctx, tx, tombstonesAfterQuery, scanDeletedResource, s.resourceType, collectionID, after.Stamp, tombstoneAfterID, fetch)
+		tombstones, err = queryMembers(ctx, tx, tombstonesAfterQuery, scanDeletedResource, s.resourceType, collectionID, after.Stamp, tombstoneAfterID, fetch)
 		if err != nil {
 			return page, err
 		}
@@ -164,16 +169,10 @@ func (s changeStream[T]) list(ctx context.Context, pool *sql.DB, collectionID in
 	page.More = m < len(members) || t < len(tombstones)
 
 	page.Removals, err = s.withoutLiveNames(ctx, tx, collectionID, pageTombstones)
-	if err != nil {
-		return page, err
-	}
-	if err := tx.Commit(); err != nil {
-		return page, err
-	}
-	return page, nil
+	return page, err
 }
 
-func (s changeStream[T]) withoutLiveNames(ctx context.Context, tx *sql.Tx, collectionID int64, tombstones []DeletedResource) ([]DeletedResource, error) {
+func (s changeStream[T]) withoutLiveNames(ctx context.Context, tx querier, collectionID int64, tombstones []DeletedResource) ([]DeletedResource, error) {
 	if len(tombstones) == 0 {
 		return nil, nil
 	}
@@ -181,7 +180,7 @@ func (s changeStream[T]) withoutLiveNames(ctx context.Context, tx *sql.Tx, colle
 	for i, tombstone := range tombstones {
 		names[i] = tombstoneResourceName(tombstone)
 	}
-	live, err := queryChangeRows(ctx, tx, s.liveNames, func(scan rowScanner) (string, error) {
+	live, err := queryMembers(ctx, tx, s.liveNames, func(scan rowScanner) (string, error) {
 		var name string
 		err := scan(&name)
 		return name, err
@@ -219,21 +218,4 @@ func scanDeletedResource(scan rowScanner) (DeletedResource, error) {
 	var d DeletedResource
 	err := scan(&d.ID, &d.ResourceType, &d.CollectionID, &d.UID, &d.ResourceName, &d.DeletedAt)
 	return d, err
-}
-
-func queryChangeRows[T any](ctx context.Context, tx *sql.Tx, query string, scan func(rowScanner) (T, error), args ...any) ([]T, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []T
-	for rows.Next() {
-		row, err := scan(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, row)
-	}
-	return result, rows.Err()
 }

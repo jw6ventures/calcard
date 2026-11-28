@@ -21,8 +21,13 @@ func TestRFC9110_EntityTagList(t *testing.T) {
 		strong, all []string
 	}{
 		{value: `"left,*,right"`, strong: []string{"left,*,right"}, all: []string{"left,*,right"}},
-		{value: `"a", *`, any: true, strong: []string{"a"}, all: []string{"a"}},
 		{value: `*`, any: true},
+		// "*" / #entity-tag: "*" stands alone or the list is malformed and
+		// names nothing (RFC 9110 §13.1.1-§13.1.2).
+		{value: `"a", *`, malformed: true},
+		{value: `*, "a"`, malformed: true},
+		{value: `*, *`, malformed: true},
+		{value: ` * ,, `, any: true},
 		{value: `W/"a,b"`, all: []string{"a,b"}},
 		{value: `W/"a,b", "c"`, strong: []string{"c"}, all: []string{"a,b", "c"}},
 		{value: `"*"`, strong: []string{"*"}, all: []string{"*"}},
@@ -33,7 +38,7 @@ func TestRFC9110_EntityTagList(t *testing.T) {
 		// A bare opaque-tag, as the web UI posts it, is a strong tag.
 		{value: `abc`, strong: []string{"abc"}, all: []string{"abc"}},
 		{value: `abc, "def"`, strong: []string{"abc", "def"}, all: []string{"abc", "def"}},
-		{value: `junk, *`, any: true, strong: []string{"junk"}, all: []string{"junk"}},
+		{value: `junk, *`, malformed: true},
 		// W/ before an unquoted tag makes it weak, as W/ before a quoted
 		// one does, so W/abc is never eligible under the strong comparison.
 		{value: `W/abc`, all: []string{"abc"}},
@@ -199,7 +204,7 @@ func TestRFC9110_EntityTagListAcrossFieldLines(t *testing.T) {
 	}{
 		{name: "If-Match quoted star tag alone", field: "If-Match", lines: []string{`"x,*,y"`}, want: PreconditionFailed},
 		{name: "If-Match quoted star tag then current", field: "If-Match", lines: []string{`"x,*,y"`, `"e1"`}, want: Proceed},
-		{name: "If-Match quoted star tag then star", field: "If-Match", lines: []string{`W/"x,*,y"`, `*`}, want: Proceed},
+		{name: "If-Match quoted star tag then star", field: "If-Match", lines: []string{`W/"x,*,y"`, `*`}, want: PreconditionFailed},
 		{name: "If-None-Match quoted star tag alone", field: "If-None-Match", lines: []string{`"x,*,y"`, `W/"a,b"`}, want: Proceed},
 		{name: "If-None-Match weak comma tag", field: "If-None-Match", lines: []string{`"x,*,y"`, `W/"e1"`}, want: PreconditionFailed},
 	} {

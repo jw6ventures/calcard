@@ -723,24 +723,25 @@ func TestCalendarPropfindUsesKeysetPageAndStopsAtOverflowSentinel(t *testing.T) 
 	h := NewDavServer(Options{Config: cfg, Store: &store.Store{Events: eventRepo}})
 	cal := &store.CalendarAccess{Calendar: store.Calendar{ID: 1, UserID: 1}}
 
-	responses, err := h.appendCalendarPropfindPages(
+	propfindReq := &propfindRequest{AllProp: &struct{}{}, suppressData: true}
+	responses, err := h.newPropfindBuild(nil, &store.User{ID: 1}, propfindReq, nil).appendCalendarMembers(
 		context.Background(),
-		&store.User{ID: 1},
 		cal,
 		"/dav/calendars/1/",
 		[]response{{Href: "/dav/calendars/1/"}},
 	)
 	if err != nil {
-		t.Fatalf("appendCalendarPropfindPages() error = %v", err)
+		t.Fatalf("appendCalendarMembers() error = %v", err)
 	}
 	if len(responses) != 2 {
-		t.Fatalf("appendCalendarPropfindPages() responses = %d, want max+1 sentinel", len(responses))
+		t.Fatalf("appendCalendarMembers() responses = %d, want max+1 sentinel", len(responses))
 	}
 	if eventRepo.pageLookupCount != 1 {
 		t.Fatalf("keyset page queries = %d, want 1", eventRepo.pageLookupCount)
 	}
-	if eventRepo.listForCalendarCalls != 0 {
-		t.Fatalf("unbounded calendar queries = %d, want 0", eventRepo.listForCalendarCalls)
+	if eventRepo.listForCalendarCalls != 0 || eventRepo.bodyPageLookupCount != 0 || eventRepo.batchResourceLookupCount != 0 {
+		t.Fatalf("calendar reads with bodies = %d unbounded, %d pages, %d batches; want none for a PROPFIND",
+			eventRepo.listForCalendarCalls, eventRepo.bodyPageLookupCount, eventRepo.batchResourceLookupCount)
 	}
 }
 
@@ -1256,8 +1257,8 @@ func TestReportReadFailureLogsItsCause(t *testing.T) {
 }
 
 // A collection larger than one keyset page has to be read whole, resuming
-// between pages. Free-busy is the report that drains a collection through
-// collectBoundedPages.
+// between pages. Free-busy is the report that drains a collection's metadata
+// page by page, publishing each page's periods before reading the next.
 func TestBoundedReadAccumulatesEveryKeysetPage(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.DAV.MaxReportCandidateRows = 50000

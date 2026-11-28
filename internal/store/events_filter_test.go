@@ -23,7 +23,7 @@ func TestListForCalendarFilteredStartBound(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 	mock.ExpectQuery(`AND COALESCE\(recurrence_until, dtend, 'infinity'::timestamptz\) >= \$2`).
 		WithArgs(int64(1), start).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -51,7 +51,7 @@ func TestListForCalendarFilteredEndBound(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := &eventRepo{pool: db}
+	repo := &eventRepo{pool: dbPool{db: db}}
 	mock.ExpectQuery(`AND COALESCE\(recurrence_start, dtstart, '-infinity'::timestamptz\) <= \$2`).
 		WithArgs(int64(1), end).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -82,7 +82,7 @@ func TestListForCalendarPageAfterUsesKeysetAndFilter(t *testing.T) {
 			"summary", "description", "location", "dtstart", "dtend", "all_day", "last_modified",
 		}).AddRow(int64(101), int64(7), "one", "one", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "etag", "Planning", nil, nil, nil, nil, false, time.Now().UTC()))
 
-	events, err := (&eventRepo{pool: db}).ListForCalendarPageAfter(context.Background(), 7, 100, 256, EventFilter{Start: &start, Title: "planning"})
+	events, err := (&eventRepo{pool: dbPool{db: db}}).ListForCalendarPageAfter(context.Background(), 7, 100, 256, EventFilter{Start: &start, Title: "planning"})
 	if err != nil {
 		t.Fatalf("ListForCalendarPageAfter() error = %v", err)
 	}

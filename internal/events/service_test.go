@@ -1270,6 +1270,27 @@ func (f *fakeDeadPropertyRepo) ListByResources(_ context.Context, paths []string
 	return result, nil
 }
 
+// ListByResourcesSelected selects ListByResources' properties by name and caps
+// their values' octets as the store does.
+func (f *fakeDeadPropertyRepo) ListByResourcesSelected(ctx context.Context, paths []string, names []store.QName, maxBytes int) (map[string][]store.DeadProperty, bool, error) {
+	all, err := f.ListByResources(ctx, paths)
+	if err != nil {
+		return nil, false, err
+	}
+	result := map[string][]store.DeadProperty{}
+	total := 0
+	for _, property := range all {
+		if names != nil && !slices.Contains(names, store.QName{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName}) {
+			continue
+		}
+		if total += len(property.InnerXML); maxBytes > 0 && total > maxBytes {
+			return result, true, nil
+		}
+		result[property.ResourcePath] = append(result[property.ResourcePath], property)
+	}
+	return result, false, nil
+}
+
 func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mutations []store.DeadPropertyMutation) error {
 	remove := make(map[string]struct{}, len(mutations))
 	for _, mutation := range mutations {
@@ -1385,22 +1406,17 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	return out, nil
 }
 
-// ReadBoundBodies reads the named members with their bodies, each bound when
-// it is still the version its ref names; the fake applies no byte cap and
-// keeps no ACL entries to bind.
-func (f *fakeEventRepo) ReadBoundBodies(ctx context.Context, collectionID int64, _ string, refs []store.MemberBodyRef, _ int) (store.MemberBodies[store.Event], error) {
-	result := store.MemberBodies[store.Event]{Read: len(refs)}
-	for i, ref := range refs {
-		found, err := f.ListByResourceNames(ctx, collectionID, []string{ref.ResourceName})
+// ReadBodies reads the named members with their bodies; the fake applies no
+// byte cap.
+func (f *fakeEventRepo) ReadBodies(ctx context.Context, collectionID int64, names []string, _ int) (store.MemberBodies[store.Event], error) {
+	result := store.MemberBodies[store.Event]{Read: len(names)}
+	for i, name := range names {
+		found, err := f.ListByResourceNames(ctx, collectionID, []string{name})
 		if err != nil {
 			return store.MemberBodies[store.Event]{}, err
 		}
 		for _, row := range found {
-			bound := row.ID == ref.ID && row.ETag == ref.ETag
-			if !bound {
-				row.RawICAL = ""
-			}
-			result.Members = append(result.Members, store.BoundMember[store.Event]{Ref: i, Row: row, Bound: bound})
+			result.Members = append(result.Members, store.BoundMember[store.Event]{Ref: i, Row: row})
 		}
 	}
 	return result, nil

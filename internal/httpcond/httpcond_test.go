@@ -41,6 +41,13 @@ func TestCheck(t *testing.T) {
 		{name: "if-match fails and if-none-match holds", ifMatch: `"zzz"`, ifNoneMatch: `"yyy"`, etag: "abc", exists: true, want: false},
 		{name: "if-match holds and if-none-match fails", ifMatch: `"abc"`, ifNoneMatch: `"abc"`, etag: "abc", exists: true, want: false},
 		{name: "if-none-match star fails whatever if-match says", ifMatch: "*", ifNoneMatch: "*", etag: "abc", exists: true, want: false},
+		{name: "if-match star alone holds", ifMatch: "*", etag: "abc", exists: true, want: true},
+		{name: "if-match tag mixed with star fails", ifMatch: `"x", *`, etag: "abc", exists: true, want: false},
+		{name: "if-match current tag mixed with star fails", ifMatch: `"abc", *`, etag: "abc", exists: true, want: false},
+		{name: "if-match star mixed with tag fails", ifMatch: `*, "x"`, etag: "abc", exists: true, want: false},
+		{name: "if-match star repeated fails", ifMatch: `*, *`, etag: "abc", exists: true, want: false},
+		{name: "if-none-match tag mixed with star fails absent", ifNoneMatch: `"x", *`, etag: "", exists: false, want: false},
+		{name: "if-none-match tag mixed with star fails present", ifNoneMatch: `"x", *`, etag: "abc", exists: true, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Check(tc.ifMatch, tc.ifNoneMatch, tc.etag, tc.exists); got != tc.want {
@@ -63,7 +70,7 @@ func TestEntityTags(t *testing.T) {
 		{`"a",W/"b"`, true, []string{"a", "b"}},
 		{`""`, true, nil},
 		{`*`, true, nil},
-		{`"a", *`, true, []string{"a"}},
+		{`"a", *`, true, nil},
 		{`"*"`, false, []string{"*"}},
 	} {
 		if got := EntityTags(tc.value, tc.allowWeak); !slices.Equal(got, tc.want) {

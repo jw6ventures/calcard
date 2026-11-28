@@ -414,6 +414,12 @@ type DeadProperty struct {
 	UpdatedAt    time.Time
 }
 
+// QName names a dead property by its XML namespace and local name.
+type QName struct {
+	NamespaceURI string
+	LocalName    string
+}
+
 // DeadPropertyMutation sets or removes one dead property. Remove takes
 // precedence over InnerXML; an empty InnerXML is a valid empty property value.
 type DeadPropertyMutation struct {

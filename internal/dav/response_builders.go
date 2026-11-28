@@ -243,7 +243,7 @@ func (h *DavServer) newReportResponseFinisher(user *store.User, selector propert
 		request:       request,
 		dropPropstats: calendar && !selector.AllProp && !selector.PropName && selector.Prop == nil,
 		decorate:      reportNeedsDecoration(request),
-		mask:          reportDecorationMask(request),
+		mask:          decorationMaskFor(request),
 	}
 }
 
@@ -323,14 +323,23 @@ type reportResponseBuilder struct {
 	overflowed bool
 }
 
+// newReportResponseBuilder starts a builder whose finisher reads the dead
+// properties it decorates with only up to what the builder's byte budget has
+// left, so a batch of large stored values is refused before it is read whole.
 func (h *DavServer) newReportResponseBuilder(finisher *reportResponseFinisher) *reportResponseBuilder {
-	return &reportResponseBuilder{finisher: finisher, budget: h.newMultistatusByteBudget()}
+	b := &reportResponseBuilder{finisher: finisher, budget: h.newMultistatusByteBudget()}
+	finisher.mask.deadBudget = b.budget
+	return b
 }
 
 // prepare readies the builder for a batch of responses at hrefs, reading the
-// decoration they need in one pass.
+// decoration they need in one pass. Decoration past the byte budget leaves
+// the builder overflowed, as a response past it does.
 func (b *reportResponseBuilder) prepare(ctx context.Context, hrefs []string) error {
 	decoration, err := b.finisher.prepare(ctx, hrefs)
+	if errors.Is(err, errMultistatusTooLarge) {
+		return b.overflow()
+	}
 	if err != nil {
 		return err
 	}
@@ -351,9 +360,14 @@ func (b *reportResponseBuilder) overflow() error {
 	return errMultistatusTooLarge
 }
 
-// finish puts resp into its final form without charging or keeping it.
+// finish puts resp into its final form without charging or keeping it. A
+// finish the byte budget refuses leaves the builder overflowed.
 func (b *reportResponseBuilder) finish(ctx context.Context, resp response) (response, error) {
-	return b.finisher.finishOne(ctx, b.decoration, resp)
+	finished, err := b.finisher.finishOne(ctx, b.decoration, resp)
+	if errors.Is(err, errMultistatusTooLarge) {
+		return response{}, b.overflow()
+	}
+	return finished, err
 }
 
 // put finishes resp and keeps it, charged to the budget. A response past the

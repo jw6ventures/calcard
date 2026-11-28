@@ -163,9 +163,13 @@ var errCalendarDataTooLarge = fmt.Errorf("projected calendar data passes the rem
 func projectCalendarData(root *icalNode, raw string, selection *calendarDataEl, index *calendarCompIndex, zone floatingZone, pool *ical.RequestWork, maxOctets int) (*icalNode, error) {
 	m := newCalendarTimeRangeMatcher(raw, root, zone).withPool(pool)
 	source := root
+	var compSelection *calendarCompIndex
+	if selection.Comp != nil {
+		compSelection = index
+	}
 	switch {
 	case selection.Expand != nil:
-		source = expandCalendarData(m, source, *selection.Expand, maxOctets)
+		source = expandCalendarData(m, source, *selection.Expand, maxOctets, compSelection)
 	case selection.LimitRecurrenceSet != nil:
 		source = limitCalendarRecurrenceSet(m, source, *selection.LimitRecurrenceSet)
 	}

@@ -28,7 +28,7 @@ func TestDeadPropertyRepositoryListsResourcesInOneQuery(t *testing.T) {
 			AddRow(paths[0], "urn:test", "collection", "value", now, now).
 			AddRow(paths[1], "urn:test", "object", "<x>value</x>", now, now))
 
-	properties, err := (&deadPropertyRepo{pool: db}).ListByResources(context.Background(), paths)
+	properties, err := (&deadPropertyRepo{pool: dbPool{db: db}}).ListByResources(context.Background(), paths)
 	if err != nil {
 		t.Fatalf("ListByResources() error = %v", err)
 	}
@@ -66,7 +66,7 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	err = (&deadPropertyRepo{pool: db}).Apply(context.Background(), resourcePath, []DeadPropertyMutation{
+	err = (&deadPropertyRepo{pool: dbPool{db: db}}).Apply(context.Background(), resourcePath, []DeadPropertyMutation{
 		{NamespaceURI: "urn:test", LocalName: "note", InnerXML: "first"},
 		{NamespaceURI: "urn:test", LocalName: "note", Remove: true},
 		{NamespaceURI: "urn:test", LocalName: "note", InnerXML: "last"},
@@ -156,7 +156,7 @@ func TestEventRepositoryUsesPrecomputedWriteMetadata(t *testing.T) {
 			AddRow(int64(1), int64(7), "event", "event", raw, "etag", summary, nil, nil, dtstart, dtend, false, now))
 	mock.ExpectCommit()
 
-	created, err := (&eventRepo{pool: db}).Upsert(context.Background(), Event{
+	created, err := (&eventRepo{pool: dbPool{db: db}}).Upsert(context.Background(), Event{
 		CalendarID:    7,
 		UID:           "event",
 		RawICAL:       raw,
@@ -189,7 +189,7 @@ func TestACLRepositoryListsOnlyScopedResourcesAndPrincipals(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "resource_path", "principal_href", "is_grant", "privilege", "ace_order", "created_at"}).
 			AddRow(int64(1), paths[1], principals[1], true, "read", 0, now))
 
-	entries, err := (&aclRepo{pool: db}).ListByResourcesAndPrincipals(context.Background(), paths, principals)
+	entries, err := (&aclRepo{pool: dbPool{db: db}}).ListByResourcesAndPrincipals(context.Background(), paths, principals)
 	if err != nil {
 		t.Fatalf("ListByResourcesAndPrincipals() error = %v", err)
 	}
@@ -214,7 +214,7 @@ func TestContactRepositoryListsKeysetPage(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "address_book_id", "uid", "resource_name", "raw_vcard", "etag", "display_name", "primary_email", "birthday", "last_modified"}).
 			AddRow(int64(101), int64(5), "alice", "alice", "BEGIN:VCARD\r\nEND:VCARD\r\n", "etag", "Alice", "alice@example.com", nil, now))
 
-	contacts, err := (&contactRepo{pool: db}).ListForBookPageAfter(context.Background(), 5, 100, 256)
+	contacts, err := (&contactRepo{pool: dbPool{db: db}}).ListForBookPageAfter(context.Background(), 5, 100, 256)
 	if err != nil {
 		t.Fatalf("ListForBookPageAfter() error = %v", err)
 	}
@@ -239,7 +239,7 @@ func TestAddressBookRepositoryListsCollectionAndObjectAccessibleBooks(t *testing
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "description", "ctag", "created_at", "updated_at"}).
 			AddRow(int64(5), int64(9), "Shared", nil, int64(2), now, now))
 
-	books, err := (&addressBookRepo{pool: db}).ListAccessible(context.Background(), 4)
+	books, err := (&addressBookRepo{pool: dbPool{db: db}}).ListAccessible(context.Background(), 4)
 	if err != nil {
 		t.Fatalf("ListAccessible() error = %v", err)
 	}

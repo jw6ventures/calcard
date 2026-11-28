@@ -28,37 +28,53 @@ type propDecorationMask struct {
 	// response. Only a request that can answer one needs them: DAV:allprop,
 	// DAV:propname, or a DAV:prop naming a property the server does not define.
 	deadProperties bool
+	// deadNames, when deadSelected is set, are the only dead properties the
+	// request can be answered with: a DAV:prop answers a stored property only
+	// under a name it requests outside the property table (customAnswers).
+	// Unselected, every stored property is read, as DAV:allprop and
+	// DAV:propname answer them all.
+	deadNames    []store.QName
+	deadSelected bool
+	// deadValuesSent says every dead property value read is sent in the
+	// answer: DAV:allprop and DAV:prop, but not DAV:propname, which sends the
+	// names alone. Only then does deadBudget cap the read.
+	deadValuesSent bool
+	// deadBudget, when set, is the multistatus byte budget the answer is
+	// built under. The dead properties read for a run of responses are capped
+	// at what it has left: values past it cannot fit the answer, so the read
+	// stops there and the decoration refuses with errMultistatusTooLarge
+	// instead of holding them.
+	deadBudget *multistatusByteBudget
 }
 
 // decorationMaskFor derives the set of expensive properties worth computing for
-// a PROPFIND request. A specific <prop> request only needs the properties it
-// names; allprop and compatibility (nil) requests compute every value.
+// a PROPFIND or REPORT selection. A specific <prop> request only needs the
+// properties it names, and loads dead properties only when it names one the
+// server does not define: a DAV:prop naming only defined properties is
+// answered from those, whatever the resources store beside them. allprop and
+// compatibility (nil) requests compute every value.
 func decorationMaskFor(req *propfindRequest) propDecorationMask {
 	if req != nil && req.PropName != nil {
 		return propDecorationMask{deadProperties: true}
 	}
 	if req == nil || req.Prop == nil {
-		return propDecorationMask{lockDiscovery: true, acl: true, currentUserPrivilegeSet: true, owner: true, deadProperties: true}
+		return propDecorationMask{lockDiscovery: true, acl: true, currentUserPrivilegeSet: true, owner: true, deadProperties: true, deadValuesSent: req != nil}
+	}
+	custom := req.selected().custom
+	names := make([]store.QName, len(custom))
+	for i, name := range custom {
+		names[i] = store.QName{NamespaceURI: name.Space, LocalName: name.Local}
 	}
 	return propDecorationMask{
 		lockDiscovery:           req.Prop.LockDiscovery != nil,
 		acl:                     req.Prop.ACLProp != nil,
 		currentUserPrivilegeSet: req.Prop.CurrentUserPrivilegeSet != nil,
 		owner:                   req.Prop.Owner != nil || req.Prop.ACLProp != nil,
-		deadProperties:          true,
+		deadProperties:          len(names) > 0,
+		deadNames:               names,
+		deadSelected:            true,
+		deadValuesSent:          true,
 	}
-}
-
-// reportDecorationMask is decorationMaskFor for a REPORT's resource responses,
-// which load dead properties only when the selection can answer one: a
-// DAV:prop naming only properties the server defines is answered from those,
-// whatever the resources store beside them.
-func reportDecorationMask(req *propfindRequest) propDecorationMask {
-	mask := decorationMaskFor(req)
-	if req != nil && req.Prop != nil {
-		mask.deadProperties = len(req.selected().custom) > 0
-	}
-	return mask
 }
 
 // reportUndecoratedProperties are the properties a REPORT's resource response
@@ -126,7 +142,7 @@ func (h *DavServer) prepareDecoration(ctx context.Context, user *store.User, res
 	decoration := propDecoration{ctx: ctx}
 	if mask.deadProperties {
 		var err error
-		decoration.dead, err = h.deadPropertiesForResponses(ctx, user, responses)
+		decoration.dead, err = h.deadPropertiesForResponses(ctx, user, responses, mask)
 		if err != nil {
 			return propDecoration{}, err
 		}
@@ -250,14 +266,26 @@ func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.
 	return nil
 }
 
-func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.User, responses []response) (map[string][]store.DeadProperty, error) {
+// deadPropertiesForResponses reads the stored dead properties (RFC 4918 §4.2)
+// the responses can be answered with, keyed by canonical resource path: only
+// those mask selects, and, when mask.deadBudget caps the read, no more value
+// octets than the budget has left. A capped read that leaves properties out
+// is an answer that cannot fit the multistatus ceiling, refused with
+// errMultistatusTooLarge rather than read whole.
+func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.User, responses []response, mask propDecorationMask) (map[string][]store.DeadProperty, error) {
 	result := make(map[string][]store.DeadProperty)
 	if h == nil || h.store == nil || h.store.DeadProperties == nil {
+		return result, nil
+	}
+	if mask.deadSelected && len(mask.deadNames) == 0 {
 		return result, nil
 	}
 	seen := make(map[string]struct{})
 	paths := make([]string, 0, len(responses))
 	for _, response := range responses {
+		if len(response.Propstat) == 0 {
+			continue
+		}
 		resourcePath := normalizeDAVHref(response.Href)
 		if !strings.HasPrefix(resourcePath, calendarPrefix+"/") && !strings.HasPrefix(resourcePath, addressBookPrefix+"/") {
 			continue
@@ -272,13 +300,36 @@ func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.
 		seen[canonicalPath] = struct{}{}
 		paths = append(paths, canonicalPath)
 	}
-	properties, err := h.store.DeadProperties.ListByResources(ctx, paths)
+	if len(paths) == 0 {
+		return result, nil
+	}
+	var names []store.QName
+	if mask.deadSelected {
+		names = mask.deadNames
+	}
+	maxBytes := 0
+	if mask.deadValuesSent && mask.deadBudget != nil {
+		if mask.deadBudget.remaining < 0 {
+			return nil, errMultistatusTooLarge
+		}
+		// Zero would read uncapped; with nothing left, any value overflows.
+		maxBytes = max(mask.deadBudget.remaining, 1)
+	}
+	byPath, truncated, err := h.store.DeadProperties.ListByResourcesSelected(ctx, paths, names, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	for _, property := range properties {
-		key := cleanDAVPath(property.ResourcePath)
-		result[key] = append(result[key], property)
+	if truncated {
+		if mask.deadBudget != nil {
+			mask.deadBudget.remaining = -1
+		}
+		return nil, errMultistatusTooLarge
+	}
+	for _, properties := range byPath {
+		for _, property := range properties {
+			key := cleanDAVPath(property.ResourcePath)
+			result[key] = append(result[key], property)
+		}
 	}
 	return result, nil
 }

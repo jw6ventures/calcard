@@ -21,7 +21,7 @@ import (
 
 // userRepo implements UserRepository.
 type userRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func (r *userRepo) UpsertOAuthUser(ctx context.Context, subject, email, fullName, firstName string) (*User, error) {
@@ -51,6 +51,9 @@ RETURNING id, oauth_subject, primary_email, full_name, first_name, created_at, l
 SELECT id, oauth_subject, primary_email, full_name, first_name, created_at, last_login_at, onboarding_completed_at
 FROM upserted
 `
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "users.upsert_oauth")()
 	row := r.pool.QueryRowContext(ctx, q, subject, email, fullName, firstName)
 	var u User
@@ -117,7 +120,7 @@ func (r *userRepo) MarkOnboardingComplete(ctx context.Context, userID int64) err
 
 // calendarRepo implements CalendarRepository.
 type calendarRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func sqlLiteralList(items ...string) string {
@@ -366,8 +369,11 @@ WHERE c.id = $1
 const createCalendarQuery = `INSERT INTO calendars (user_id, name, slug, description, description_lang, timezone, color, supported_components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at`
 
 func (r *calendarRepo) Create(ctx context.Context, cal Calendar) (*Calendar, error) {
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "calendars.create")()
-	return createCalendarTx(ctx, r.pool, cal)
+	return createCalendarTx(ctx, r.pool.db, cal)
 }
 
 func createCalendarTx(ctx context.Context, tx queryExecContext, cal Calendar) (*Calendar, error) {
@@ -457,7 +463,7 @@ func (r *calendarRepo) Delete(ctx context.Context, userID, id int64) error {
 
 // eventRepo implements EventRepository.
 type eventRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 // lockRepositoryCollectionsTx holds the collections a member write that does
@@ -988,7 +994,7 @@ func moveEventTx(ctx context.Context, tx queryExecContext, fromCalendarID, toCal
 
 // addressBookRepo implements AddressBookRepository.
 type addressBookRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 // IsDataError reports whether err is PostgreSQL refusing a value it cannot
@@ -1147,6 +1153,9 @@ func (r *addressBookRepo) GetByID(ctx context.Context, id int64) (*AddressBook, 
 
 func (r *addressBookRepo) Create(ctx context.Context, book AddressBook) (*AddressBook, error) {
 	const q = `INSERT INTO address_books (user_id, name, description) VALUES ($1, $2, $3) RETURNING id, user_id, name, description, ctag, created_at, updated_at`
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "address_books.create")()
 	row := r.pool.QueryRowContext(ctx, q, book.UserID, book.Name, book.Description)
 	var created AddressBook
@@ -1240,7 +1249,7 @@ func (r *addressBookRepo) Delete(ctx context.Context, userID, id int64) error {
 
 // contactRepo implements ContactRepository.
 type contactRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func (r *contactRepo) Upsert(ctx context.Context, contact Contact) (*Contact, error) {
@@ -1740,7 +1749,7 @@ RETURNING id, address_book_id, uid, resource_name, raw_vcard, etag, display_name
 
 // appPasswordRepo implements AppPasswordRepository.
 type appPasswordRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func (r *appPasswordRepo) Create(ctx context.Context, token AppPassword) (*AppPassword, error) {
@@ -1749,6 +1758,9 @@ INSERT INTO app_passwords (user_id, label, token_hash, digest_md5_ha1, digest_sh
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, user_id, label, token_hash, digest_md5_ha1, digest_sha256_ha1, created_at, expires_at, revoked_at, last_used_at
 `
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "app_passwords.create")()
 	row := r.pool.QueryRowContext(ctx, q, token.UserID, token.Label, token.TokenHash, token.DigestMD5HA1, token.DigestSHA256HA1, token.ExpiresAt)
 	t, err := scanAppPassword(row.Scan)
@@ -1868,7 +1880,7 @@ func (r *appPasswordRepo) TouchLastUsed(ctx context.Context, id int64) error {
 
 // digestNonceRepo implements DigestNonceRepository.
 type digestNonceRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 // Consume claims the pair by inserting it. The primary key decides the race, so
@@ -1908,7 +1920,7 @@ func (r *digestNonceRepo) DeleteExpired(ctx context.Context) (int64, error) {
 
 // deletedResourceRepo implements DeletedResourceRepository.
 type deletedResourceRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func (r *deletedResourceRepo) DeleteByIdentity(ctx context.Context, resourceType string, collectionID int64, uid, resourceName string) error {
@@ -1935,7 +1947,7 @@ func (r *deletedResourceRepo) Cleanup(ctx context.Context, olderThan time.Durati
 
 // sessionRepo implements SessionRepository.
 type sessionRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func (r *sessionRepo) Create(ctx context.Context, session Session) (*Session, error) {
@@ -1944,6 +1956,9 @@ INSERT INTO sessions (id, user_id, user_agent, ip_address, expires_at)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING id, user_id, user_agent, ip_address, created_at, expires_at, last_seen_at
 `
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "sessions.create")()
 	row := r.pool.QueryRowContext(ctx, q, session.ID, session.UserID, session.UserAgent, session.IPAddress, session.ExpiresAt)
 	s, err := scanSession(row.Scan)
@@ -2024,7 +2039,7 @@ func (r *sessionRepo) DeleteExpired(ctx context.Context) (int64, error) {
 
 // lockRepo implements LockRepository.
 type lockRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func validateLockDepth(depth string) error {
@@ -2497,6 +2512,9 @@ func (r *lockRepo) DeleteExpired(ctx context.Context) (int64, error) {
 
 func (r *lockRepo) Refresh(ctx context.Context, token string, newTimeout int, newExpiry time.Time) (*Lock, error) {
 	const q = `UPDATE locks SET timeout_seconds=$1, expires_at=$2 WHERE token=$3 AND expires_at > NOW() RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at`
+	if err := inReadSnapshot(ctx); err != nil {
+		return nil, err
+	}
 	defer observeDB(ctx, "locks.refresh")()
 	var l Lock
 	if err := r.pool.QueryRowContext(ctx, q, newTimeout, newExpiry, token).Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
@@ -2510,7 +2528,7 @@ func (r *lockRepo) Refresh(ctx context.Context, token string, newTimeout int, ne
 
 // aclRepo implements ACLRepository.
 type aclRepo struct {
-	pool *sql.DB
+	pool dbPool
 }
 
 func (r *aclRepo) SetACL(ctx context.Context, resourcePath string, entries []ACLEntry) error {
@@ -2917,7 +2935,13 @@ func (r *aclRepo) ListByResourcesAndPrincipals(ctx context.Context, resourcePath
 	return scanACLEntries(rows)
 }
 
-func scanACLEntries(rows *sql.Rows) ([]ACLEntry, error) {
+// scanACLEntries reads ACL entry rows from a pool, snapshot or transaction
+// read; the caller closes them.
+func scanACLEntries(rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}) ([]ACLEntry, error) {
 	var result []ACLEntry
 	for rows.Next() {
 		var entry ACLEntry
@@ -2995,7 +3019,7 @@ func (s *Store) EnsureDefaultCollections(ctx context.Context, userID int64) erro
 func (s *Store) ensureDefaultCalendar(ctx context.Context, userID int64) error {
 	defer observeDB(ctx, "calendars.ensure_default")()
 
-	tx, err := s.pool.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -3025,7 +3049,7 @@ func (s *Store) ensureDefaultCalendar(ctx context.Context, userID int64) error {
 func (s *Store) ensureDefaultAddressBook(ctx context.Context, userID int64) error {
 	defer observeDB(ctx, "address_books.ensure_default")()
 
-	tx, err := s.pool.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
