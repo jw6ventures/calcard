@@ -22,10 +22,11 @@ func deadPropertySummary(t *testing.T, ns string, properties []DeadProperty) str
 }
 
 // A selective dead-property read returns only the named properties, in path
-// order, and holds the values it returns to the byte cap by their stored
-// sizes: it stops at the first property that would take the total past the
-// cap -- the first included -- and reports that it left properties out, and
-// the size of the first one it left out.
+// order, and holds a page to the byte cap by each row's transferred size --
+// its path, name and value octets and the per-row overhead: it stops at the
+// first property that would take the total past the cap -- the first
+// included -- and reports that it left properties out, and the size of the
+// first one it left out.
 func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
@@ -44,6 +45,11 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 	apply("/dav/calendars/2", map[string]string{"a": "44", "b": strings.Repeat("5", 100)})
 	apply("/dav/calendars/3", map[string]string{"a": "unrequested path"})
 	paths := []string{"/dav/calendars/2", "/dav/calendars/1", "/dav/calendars/2"}
+	// size is what a read charges a one-letter property of these paths.
+	size := func(value string) int {
+		return DeadPropertyReadSize(DeadProperty{ResourcePath: "/dav/calendars/1", NamespaceURI: ns, LocalName: "a", InnerXML: value})
+	}
+	long := strings.Repeat("5", 100)
 	for _, tc := range []struct {
 		name      string
 		names     []QName
@@ -58,12 +64,12 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 		{"every property, unlimited cap", nil, math.MaxInt, "2a=44 2b=" + strings.Repeat("5", 100) + " 1a=1111 1b=22 1c=333", false, -1},
 		{"named properties only", []QName{{ns, "a"}, {ns, "c"}, {"urn:other:", "b"}}, 0, "2a=44 1a=1111 1c=333", false, -1},
 		{"no names selects nothing", []QName{}, 0, "", false, -1},
-		// Path order: 2a (2), 2b (100) would pass 50.
-		{"capped in path order", nil, 50, "2a=44", true, 100},
-		// 2a (2), then 1a (4), 1c (3) = 9 fit; nothing is left out.
-		{"named under a cap they fit", []QName{{ns, "a"}, {ns, "c"}}, 9, "2a=44 1a=1111 1c=333", false, -1},
-		{"named past the cap", []QName{{ns, "a"}, {ns, "c"}}, 8, "2a=44 1a=1111", true, 3},
-		{"first value past the cap", []QName{{ns, "b"}}, 1, "", true, 100},
+		// Path order: 2a, then 2b would pass the cap.
+		{"capped in path order", nil, size("44") + size(long) - 1, "2a=44", true, size(long)},
+		// 2a, then 1a, 1c fit; nothing is left out.
+		{"named under a cap they fit", []QName{{ns, "a"}, {ns, "c"}}, size("44") + size("1111") + size("333"), "2a=44 1a=1111 1c=333", false, -1},
+		{"named past the cap", []QName{{ns, "a"}, {ns, "c"}}, size("44") + size("1111") + size("333") - 1, "2a=44 1a=1111", true, size("333")},
+		{"first value past the cap", []QName{{ns, "b"}}, 1, "", true, size(long)},
 	} {
 		page, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, tc.names, nil, tc.maxBytes)
 		if err != nil {
@@ -79,7 +85,7 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 	var pages []string
 	var after *DeadProperty
 	for range 10 {
-		page, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, nil, after, 5)
+		page, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, nil, after, size("22")+size("333"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,13 +115,15 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 
 	// A value grown since the caller last looked is capped by its new size.
 	apply("/dav/calendars/2", map[string]string{"a": strings.Repeat("4", 60)})
-	if page, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, []QName{{ns, "a"}}, nil, 50); err != nil || len(page.Properties) != 0 || !page.Truncated || page.NextSize != 60 {
-		t.Fatalf("grown value under the cap = %+v, %v; want nothing, truncated at a 60-octet property", page, err)
+	grown := size(strings.Repeat("4", 60))
+	if page, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, []QName{{ns, "a"}}, nil, grown-1); err != nil || len(page.Properties) != 0 || !page.Truncated || page.NextSize != grown {
+		t.Fatalf("grown value under the cap = %+v, %v; want nothing, truncated at a %d-octet row", page, err, grown)
 	}
 }
 
 // DAV:propname sends names alone, so the names read returns every stored
-// property of the paths, keyed by path, with no value.
+// property of the paths, in path order, with no value, each sized by its
+// path and name alone however large the value it stores.
 func TestPostgres_ListNamesByResourcesReadsNoValues(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
@@ -129,16 +137,20 @@ func TestPostgres_ListNamesByResourcesReadsNoValues(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.DeadProperties.ListNamesByResources(ctx, []string{"/dav/calendars/1", "/dav/calendars/2", "/dav/calendars/9"})
+	paths := []string{"/dav/calendars/1", "/dav/calendars/2", "/dav/calendars/9"}
+	page, err := s.DeadProperties.ListNamesByResources(ctx, paths, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("names read for %d paths, want 2: %+v", len(got), got)
+	if got := deadPropertySummary(t, ns, page.Properties); got != "1a= 1b= 2a=" || page.Truncated {
+		t.Fatalf("names read = %q truncated=%v, want \"1a= 1b= 2a=\" (no values)", got, page.Truncated)
 	}
-	for path, want := range map[string]string{"/dav/calendars/1": "1a= 1b=", "/dav/calendars/2": "2a="} {
-		if summary := deadPropertySummary(t, ns, got[path]); summary != want {
-			t.Errorf("names of %s = %q, want %q (no values)", path, summary, want)
-		}
+	nameSize := DeadPropertyReadSize(DeadProperty{ResourcePath: "/dav/calendars/1", NamespaceURI: ns, LocalName: "a"})
+	page, err = s.DeadProperties.ListNamesByResources(ctx, paths, nil, 2*nameSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deadPropertySummary(t, ns, page.Properties); got != "1a= 1b=" || !page.Truncated || page.NextSize != nameSize {
+		t.Fatalf("names under a two-name cap = %q truncated=%v next=%d, want \"1a= 1b=\" truncated at %d", got, page.Truncated, page.NextSize, nameSize)
 	}
 }

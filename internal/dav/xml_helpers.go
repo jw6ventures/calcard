@@ -86,6 +86,16 @@ func readDAVBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte
 	if r.ContentLength > maxBytes {
 		return nil, errRequestTooLarge
 	}
+	// A read's body is already in memory (bufferRequestBody), charged to the
+	// server's buffered-body budget; it is handed over as it is rather than
+	// copied, so the request holds it once.
+	if buffered, ok := r.Body.(*bufferedBody); ok {
+		body := buffered.take()
+		if int64(len(body)) > maxBytes {
+			return nil, errRequestTooLarge
+		}
+		return body, nil
+	}
 	limitedBody := http.MaxBytesReader(w, r.Body, maxBytes)
 	body, err := io.ReadAll(limitedBody)
 	if err != nil {

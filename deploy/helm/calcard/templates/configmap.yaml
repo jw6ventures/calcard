@@ -89,6 +89,9 @@ data:
   {{- if hasKey . "maxMultistatusBytes" }}
   APP_DAV_MAX_MULTISTATUS_BYTES: {{ include "calcard.integer" (list "app.dav.maxMultistatusBytes" .maxMultistatusBytes 0) | quote }}
   {{- end }}
+  {{- if hasKey . "maxBufferedBodyBytes" }}
+  APP_DAV_MAX_BUFFERED_BODY_BYTES: {{ include "calcard.integer" (list "app.dav.maxBufferedBodyBytes" .maxBufferedBodyBytes 10485760) | quote }}
+  {{- end }}
   {{- if hasKey . "maxFilterElements" }}
   APP_DAV_MAX_FILTER_ELEMENTS: {{ include "calcard.integer" (list "app.dav.maxFilterElements" .maxFilterElements 0) | quote }}
   {{- end }}

@@ -414,20 +414,25 @@ func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, c
 	}
 	responses := []response{}
 	err := h.walkPropfindCandidates(r.Context(), cleanPath, "infinity", user, func(ctx context.Context, batch []response) error {
+		// RFC 3744 §9.3 reports the members of the Request-URI, not the
+		// Request-URI itself, so it is dropped before anything is read for
+		// it: a property it stores is never compared, nor charged.
+		candidates := make([]response, 0, len(batch))
+		for _, candidate := range batch {
+			if href := ensureCollectionHref(normalizeDAVHref(candidate.Href)); href != requestHref && len(candidate.Propstat) != 0 {
+				candidates = append(candidates, candidate)
+			}
+		}
 		var dead map[string][]store.DeadProperty
-		if sourceMask.deadProperties {
+		if sourceMask.deadProperties && len(candidates) > 0 {
 			var err error
-			dead, err = h.deadPropertiesForResponses(ctx, user, batch, sourceMask)
+			dead, err = h.deadPropertiesForResponses(ctx, user, candidates, sourceMask)
 			if err != nil {
 				return err
 			}
 		}
 		var matches []response
-		for _, candidate := range batch {
-			href := ensureCollectionHref(normalizeDAVHref(candidate.Href))
-			if href == requestHref || len(candidate.Propstat) == 0 {
-				continue
-			}
+		for _, candidate := range candidates {
 			var principalHrefs []string
 			if request.Self != nil {
 				if propfindKindOf(candidate) == kindPrincipal {

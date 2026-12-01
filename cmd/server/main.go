@@ -172,10 +172,10 @@ func logInsecureBasicWarning(sink logging.Sink, cfg *config.Config) {
 	logging.New(sink, "Main").Warn("runServer", "APP_DAV_INSECURE_BASIC_ENABLED is set: HTTP Basic is accepted on /dav and /api over plain HTTP, so app passwords and all calendar and contact data cross the network in cleartext. RFC 4791 Section 11 forbids Basic without TLS; terminate TLS in front of CalCard and unset it where you can")
 }
 
-// logPerReplicaLimits states the database pool and rate limits this process
-// enforces. Neither is shared between replicas, so a fleet's connection count
-// and the rate it admits from one client are these figures times the replica
-// count.
+// logPerReplicaLimits states the database pool, DAV read admission and rate
+// limits this process enforces. None is shared between replicas, so a fleet's
+// connection count, the request-body memory its DAV reads may hold and the
+// rate it admits from one client are these figures times the replica count.
 func logPerReplicaLimits(sink logging.Sink, cfg *config.Config) {
 	maxOpen := "unlimited"
 	if cfg.DB.MaxOpenConns > 0 {
@@ -183,9 +183,9 @@ func logPerReplicaLimits(sink logging.Sink, cfg *config.Config) {
 	}
 	logging.New(sink, "Main").Info("runServer",
 		"limits per replica (each replica enforces its own; multiply by the replica count for the fleet): "+
-			"database pool max open %s, max idle %d, conn max lifetime %s, DAV read snapshots %d; "+
+			"database pool max open %s, max idle %d, conn max lifetime %s, DAV read snapshots %d, DAV buffered request bodies %d bytes; "+
 			"rate limits per client IP: auth %s, DAV and API %s",
-		maxOpen, cfg.DB.MaxIdleConns, cfg.DB.ConnMaxLifetime, cfg.DB.MaxReadSnapshotConns,
+		maxOpen, cfg.DB.MaxIdleConns, cfg.DB.ConnMaxLifetime, cfg.DB.MaxReadSnapshotConns, cfg.DAV.MaxBufferedBodyBytes,
 		describeRateLimit(cfg.RateLimit.AuthRPS, cfg.RateLimit.AuthBurst), describeRateLimit(cfg.RateLimit.DAVRPS, cfg.RateLimit.DAVBurst))
 }
 

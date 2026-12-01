@@ -2,6 +2,8 @@ package dav
 
 import (
 	"errors"
+
+	"github.com/jw6ventures/calcard/internal/config"
 )
 
 var errInvalidSyncToken = errors.New("invalid sync token")
@@ -30,7 +32,10 @@ var errTooManyHrefs = errors.New("multiget href count outside server limits")
 // errNumberOfMatchesExceeded instead, which RFC 4791 §7.8 and §7.10 name.
 var errTooManyCandidateRows = errors.New("report candidate rows outside server limits")
 
-const maxDAVBodyBytes int64 = 10 * 1024 * 1024
+// maxDAVBodyBytes is the largest request body a DAV request may send; see
+// config.MaxDAVRequestBodyBytes, which the buffered-body budget is checked
+// against.
+const maxDAVBodyBytes = config.MaxDAVRequestBodyBytes
 
 // birthdayCalendarID is a special virtual calendar ID for birthdays from contacts.
 const birthdayCalendarID int64 = -1

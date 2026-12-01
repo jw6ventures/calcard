@@ -363,13 +363,22 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 	// time, the top-level ones as well as those substituted for an href.
 	build := h.newPropfindBuild(r, user, request, budget)
 	if request.expandXML != nil {
-		// RFC 3253 §3.8 replaces a dead property's hrefs with responses, so
-		// its stored value is not what the answer carries and cannot be
-		// measured against the answer's budget; the responses substituted
-		// are charged as they are built instead, and the stored values read
-		// to find them are bounded by their own budget.
-		build.mask.deadValuesSent = false
-		build.mask.deadSources = &budget.sources
+		// RFC 3253 §3.8 replaces the hrefs of a dead property the request
+		// nests DAV:property elements under with responses, so its stored
+		// value is not what the answer carries and cannot be measured
+		// against the answer's budget; the responses substituted are
+		// charged as they are built instead, and the stored values read to
+		// find them are bounded by their own budget. A dead property named
+		// without nesting is answered as stored, so it is read and charged
+		// by what it renders to, as PROPFIND charges it.
+		for _, name := range build.mask.deadNames {
+			if _, nested := nestedExpandProperties(properties, xml.Name{Space: name.NamespaceURI, Local: name.LocalName}); nested {
+				build.mask.deadSourceNames = append(build.mask.deadSourceNames, name)
+			}
+		}
+		if len(build.mask.deadSourceNames) > 0 {
+			build.mask.deadSources = &budget.sources
+		}
 	}
 	responses, err := build.build(ctx, targetPath, targetDepth)
 	if err != nil {

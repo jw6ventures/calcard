@@ -1142,9 +1142,11 @@ func TestStoreCreateCalendarAndStateRunsInSingleTransaction(t *testing.T) {
 		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
 			AddRow(int64(12), int64(4), "Work", nil, nil, nil, nil, nil, nil, int64(1), now, now))
+	expectDeadPropertyUsage(mock, "/dav/calendars/12", 0, 0)
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
 		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	expectDeadPropertyUsage(mock, "/dav/calendars/12", 1, int64(len("urn:example:custom")+len("note")+len("keep")))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
 		WithArgs("/dav/calendars/12").
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -1287,9 +1289,11 @@ func TestStoreCreateCalendarAndStateRollsBackDeadPropertiesWhenLockRebindFails(t
 		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
 			AddRow(int64(12), int64(4), "Work", nil, nil, nil, nil, nil, nil, int64(1), now, now))
+	expectDeadPropertyUsage(mock, "/dav/calendars/12", 0, 0)
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
 		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	expectDeadPropertyUsage(mock, "/dav/calendars/12", 1, int64(len("urn:example:custom")+len("note")+len("keep")))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
 		WithArgs("/dav/calendars/12").
 		WillReturnError(errors.New("lock rebind failed"))

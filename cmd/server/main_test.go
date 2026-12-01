@@ -156,8 +156,10 @@ func TestPerReplicaLimitsStartupLine(t *testing.T) {
 				c.DB.MaxOpenConns = 25
 				c.DB.MaxIdleConns = 10
 				c.DB.ConnMaxLifetime = 30 * time.Minute
+				c.DAV.MaxBufferedBodyBytes = 64 << 20
 			},
 			want: []string{"per replica", "max open 25", "max idle 10", "conn max lifetime 30m0s",
+				"DAV buffered request bodies 67108864 bytes",
 				"auth 5 req/s burst 10", "DAV and API 20 req/s burst 100", "per client IP"},
 		},
 		{

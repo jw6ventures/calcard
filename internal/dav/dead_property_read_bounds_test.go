@@ -108,3 +108,42 @@ func TestDeadPropertyIsChargedItsRenderedSize(t *testing.T) {
 		t.Fatalf("status = %d under a %d-octet ceiling, want 507: %.300s", rr.Code, len(stored)/64, rr.Body.String())
 	}
 }
+
+// RFC 3253 §3.8 answers a property named without nested DAV:property
+// elements with its own value, so an expand-property report charges such a
+// dead property what it renders to, as PROPFIND does, and only the
+// properties it expands against the budget of stored values. Two properties
+// each stored in 150 KiB -- PROPPATCH repeats the default namespace on every
+// child -- but rendering to far less are answered under a 256 KiB ceiling
+// their stored forms together pass.
+func TestExpandPropertyChargesUnexpandedDeadPropertiesTheirRenderedSize(t *testing.T) {
+	const maxBytes = 256 << 10
+	namespace := "urn:example:" + strings.Repeat("n", 240)
+	dead := &fakeDeadPropertyRepo{}
+	h := NewDavServer(Options{Store: &store.Store{
+		Calendars:      &fakeCalendarRepo{calendars: map[int64]*store.Calendar{1: {ID: 1, UserID: 1, Name: "Work"}}},
+		Events:         &fakeEventRepo{events: map[string]*store.Event{}},
+		DeadProperties: dead,
+	}})
+	user := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
+	const children = 640
+	for _, name := range []string{"first", "second"} {
+		patch := `<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><` + name + ` xmlns="` + namespace + `">` +
+			strings.Repeat("<i/>", children) + `</` + name + `></D:prop></D:set></D:propertyupdate>`
+		if rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/", "", patch); rr.Code != http.StatusMultiStatus {
+			t.Fatalf("PROPPATCH = %d: %s", rr.Code, rr.Body.String())
+		}
+		if stored := dead.properties["/dav/calendars/1"][namespace+"\x00"+name].InnerXML; len(stored) < 150<<10 {
+			t.Fatalf("stored %s is %d octets; the test needs it at least 150 KiB", name, len(stored))
+		}
+	}
+
+	h.cfg = byteBudgetConfig(maxBytes)
+	body := `<D:expand-property xmlns:D="DAV:"><D:property name="first" namespace="` + namespace + `"/><D:property name="second" namespace="` + namespace + `"/></D:expand-property>`
+	collection := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "0", body)).responseForHref(t, "/dav/calendars/1/")
+	for _, name := range []string{"first", "second"} {
+		if list := collection.assertPropStatus(t, qn(namespace, name), http.StatusOK); len(list.Children) != children {
+			t.Fatalf("%s rendered %d children, want %d", name, len(list.Children), children)
+		}
+	}
+}

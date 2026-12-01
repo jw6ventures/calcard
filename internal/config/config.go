@@ -138,6 +138,15 @@ type Config struct {
 		// written. Zero turns the deadline off, as it does for the other DAV
 		// limits.
 		ReportTimeout time.Duration
+		// MaxBufferedBodyBytes bounds the request-body bytes the DAV server
+		// holds in memory at once, across every authenticated read. A read's
+		// body is read into memory before the read waits for a snapshot slot
+		// (DB.MaxReadSnapshotConns), so without this a burst of reads queued
+		// for slots would each hold up to MaxDAVRequestBodyBytes. A read
+		// reserves its body's size before reading it and waits under its
+		// admission deadline for room, answered 503 when none frees in time.
+		// It is at least MaxDAVRequestBodyBytes, so any one body fits.
+		MaxBufferedBodyBytes int64
 	}
 
 	// RateLimit holds the per-client-IP token buckets for the auth endpoints
@@ -282,6 +291,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	cfg.DAV.ReportTimeout, err = getenvWindowDefault("APP_DAV_REPORT_TIMEOUT", 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DAV.MaxBufferedBodyBytes, err = getenvBufferedBodyBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -476,6 +489,35 @@ func getenvBurstDefault(key string, def int) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
 		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return n, nil
+}
+
+// MaxDAVRequestBodyBytes is the largest request body one DAV request may
+// send: 10 MiB, the CALDAV:max-resource-size and CARDDAV:max-resource-size the
+// server advertises. A larger body is refused 413 (RFC 9110 §15.5.14).
+const MaxDAVRequestBodyBytes int64 = 10 << 20
+
+// DefaultDAVMaxBufferedBodyBytes is APP_DAV_MAX_BUFFERED_BODY_BYTES when
+// unset: 64 MiB, room for six bodies of the largest size at once, and for
+// thousands of the few-kilobyte PROPFIND and REPORT bodies clients send.
+const DefaultDAVMaxBufferedBodyBytes int64 = 64 << 20
+
+// getenvBufferedBodyBytes reads APP_DAV_MAX_BUFFERED_BODY_BYTES, the request
+// body bytes DAV reads may hold in memory at once. It must be at least
+// MaxDAVRequestBodyBytes: a smaller budget could never admit a body the server
+// otherwise accepts, so a read carrying one would wait out its deadline and be
+// refused 503 every time. There is no unlimited setting, since the budget is
+// what keeps a burst of queued reads from exhausting memory.
+func getenvBufferedBodyBytes() (int64, error) {
+	const key = "APP_DAV_MAX_BUFFERED_BODY_BYTES"
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return DefaultDAVMaxBufferedBodyBytes, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < MaxDAVRequestBodyBytes {
+		return 0, fmt.Errorf("%s must be an integer of at least %d (the 10 MiB a single DAV request body may reach)", key, MaxDAVRequestBodyBytes)
 	}
 	return n, nil
 }

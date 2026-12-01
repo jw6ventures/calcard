@@ -219,29 +219,35 @@ type ACLRepository interface {
 // the server.
 type DeadPropertyRepository interface {
 	ListByResources(ctx context.Context, resourcePaths []string) ([]DeadProperty, error)
-	// ListByResourcesSelected reads the dead properties of the resources at
-	// paths -- only those named in names, or every one when names is nil -- in
-	// order of their path's first position in paths, then namespace and local
-	// name, starting after the property after when it is set (one a previous
-	// read of the same paths and names returned). With a positive maxBytes it
-	// returns the leading properties whose values' octets total at most
-	// maxBytes, and reports in the page any matching property it left out.
+	// ListByResourcesSelected reads one page of the dead properties of the
+	// resources at paths -- only those named in names, or every one when
+	// names is nil -- in order of their path's first position in paths, then
+	// namespace and local name, starting after the property after when it is
+	// set (one a previous read of the same paths and names returned). A page
+	// holds at most DeadPropertyPageRows properties and, with a positive
+	// maxBytes, the leading ones whose DeadPropertyReadSize totals at most
+	// maxBytes; it reports any matching property it left out.
 	ListByResourcesSelected(ctx context.Context, paths []string, names []QName, after *DeadProperty, maxBytes int) (DeadPropertyPage, error)
-	// ListNamesByResources reads the names of the dead properties of the
-	// resources at paths, keyed by path, leaving InnerXML empty: it never
-	// reads a value, which RFC 4918 §9.1's DAV:propname does not send.
-	ListNamesByResources(ctx context.Context, paths []string) (map[string][]DeadProperty, error)
+	// ListNamesByResources pages the dead properties of the resources at
+	// paths as ListByResourcesSelected pages all of them, leaving InnerXML
+	// empty: it never reads a value, which RFC 4918 §9.1's DAV:propname does
+	// not send, so each is sized by its path and name alone.
+	ListNamesByResources(ctx context.Context, paths []string, after *DeadProperty, maxBytes int) (DeadPropertyPage, error)
+	// Apply applies mutations to the dead properties of resourcePath as one
+	// unit, refusing with ErrDeadPropertyQuota, and writing nothing, a write
+	// that sets a property past the per-resource quotas.
 	Apply(ctx context.Context, resourcePath string, mutations []DeadPropertyMutation) error
 }
 
-// DeadPropertyPage is one capped read of
-// DeadPropertyRepository.ListByResourcesSelected.
+// DeadPropertyPage is one page of DeadPropertyRepository.ListByResourcesSelected
+// or ListNamesByResources.
 type DeadPropertyPage struct {
 	// Properties are the properties read, in the order the read takes them.
 	Properties []DeadProperty
-	// Truncated reports that the cap left a matching property out; NextSize
-	// is then the stored octets of the first one left out, the property a
-	// read after the last of Properties starts with, and -1 otherwise.
+	// Truncated reports that a matching property was left out, by the row
+	// or the byte cap; NextSize is then the DeadPropertyReadSize of the first
+	// one left out, the property a read after the last of Properties starts
+	// with, and -1 otherwise.
 	Truncated bool
 	NextSize  int
 }

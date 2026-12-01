@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,26 +38,32 @@ type propDecorationMask struct {
 	deadNames    []store.QName
 	deadSelected bool
 	// deadNamesOnly reads the stored properties' names alone: DAV:propname
-	// (RFC 4918 §9.1) sends no value, so none is read.
+	// (RFC 4918 §9.1) sends no value, so none is read. The names are sent,
+	// so deadBudget caps the read as it caps sent values.
 	deadNamesOnly bool
-	// deadValuesSent says every dead property value read is sent in the
-	// answer as it is rendered: DAV:allprop and DAV:prop. Only then does
-	// deadBudget cap the read.
+	// deadValuesSent says the dead property values read are sent in the
+	// answer as they are rendered: DAV:allprop and DAV:prop. Only then does
+	// deadBudget cap the read of them.
 	deadValuesSent bool
 	// deadBudget, when set, is the multistatus byte budget the answer is
-	// built under. The dead properties read for a run of responses are
-	// rendered as the answer carries them and charged at what the budget has
-	// left: values past it cannot fit the answer, so the read stops there and
-	// the decoration refuses with errMultistatusTooLarge instead of holding
-	// them.
+	// built under. The dead properties read for a run of responses are read
+	// a page at a time, rendered as the answer carries them and charged at
+	// what the budget has left before the next page is read: properties past
+	// it cannot fit the answer, so the read stops there and the decoration
+	// refuses with errMultistatusTooLarge instead of holding them.
 	deadBudget *multistatusByteBudget
 	// deadSources, when set, bounds the stored octets of the dead property
-	// values read that the answer does not carry as stored: those an
-	// expand-property report (RFC 3253 §3.8) replaces hrefs in, and those
-	// principal-match (RFC 3744 §9.3) only compares. Each read is capped at
-	// what it has left and charged what it returned; one it cannot hold is
-	// refused with errMultistatusTooLarge.
+	// values read that the answer does not carry as stored: every one read
+	// when deadValuesSent is unset -- principal-match (RFC 3744 §9.3) only
+	// compares them -- and otherwise those deadSourceNames names, which an
+	// expand-property report (RFC 3253 §3.8) replaces hrefs in. The read is
+	// charged what it returns and refused with errMultistatusTooLarge once
+	// it passes what deadSources has left.
 	deadSources *multistatusByteBudget
+	// deadSourceNames are the selected names whose values deadSources
+	// bounds when deadValuesSent is set; the rest are sent as stored and
+	// charged as deadBudget charges them.
+	deadSourceNames []store.QName
 }
 
 // decorationMaskFor derives the set of expensive properties worth computing for
@@ -281,11 +288,12 @@ func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.
 
 // deadPropertiesForResponses reads the stored dead properties (RFC 4918 §4.2)
 // the responses can be answered with, keyed by canonical resource path: only
-// those mask selects, their names alone for DAV:propname, and, when a budget
-// of mask's caps the read, no more than it has left (readSentDeadProperties,
-// readSourceDeadProperties). A capped read that leaves properties out is an
-// answer that cannot fit the multistatus ceiling, refused with
-// errMultistatusTooLarge rather than read whole.
+// those mask selects, their names alone for DAV:propname. Every read goes a
+// page at a time, bounded in rows and transferred octets by the store, and,
+// when a budget of mask's caps it, each page is charged before the next is
+// read (readSentDeadProperties, readSourceDeadProperties). A read that cannot
+// fit its budget is an answer that cannot fit the multistatus ceiling,
+// refused with errMultistatusTooLarge rather than read whole.
 func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.User, responses []response, mask propDecorationMask) (map[string][]store.DeadProperty, error) {
 	result := make(map[string][]store.DeadProperty)
 	if h == nil || h.store == nil || h.store.DeadProperties == nil {
@@ -322,30 +330,45 @@ func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.
 		names = mask.deadNames
 	}
 	repo := h.store.DeadProperties
-	if mask.deadNamesOnly {
-		byPath, err := repo.ListNamesByResources(ctx, paths)
-		if err != nil {
-			return nil, err
-		}
-		for _, properties := range byPath {
-			for _, property := range properties {
-				key := cleanDAVPath(property.ResourcePath)
-				result[key] = append(result[key], property)
+	pager := func(names []store.QName) deadPropertyPager {
+		if mask.deadNamesOnly {
+			return func(ctx context.Context, after *store.DeadProperty, maxBytes int) (store.DeadPropertyPage, error) {
+				return repo.ListNamesByResources(ctx, paths, after, maxBytes)
 			}
 		}
-		return result, nil
+		return func(ctx context.Context, after *store.DeadProperty, maxBytes int) (store.DeadPropertyPage, error) {
+			return repo.ListByResourcesSelected(ctx, paths, names, after, maxBytes)
+		}
+	}
+	sent := func(names []store.QName) ([]store.DeadProperty, error) {
+		if names != nil && len(names) == 0 {
+			return nil, nil
+		}
+		if mask.deadBudget != nil && (mask.deadValuesSent || mask.deadNamesOnly) {
+			return readSentDeadProperties(ctx, pager(names), mask.deadBudget)
+		}
+		return readAllDeadProperties(ctx, pager(names))
 	}
 	var properties []store.DeadProperty
 	var err error
 	switch {
-	case mask.deadValuesSent && mask.deadBudget != nil:
-		properties, err = readSentDeadProperties(ctx, repo, paths, names, mask.deadBudget)
+	case mask.deadSources != nil && !mask.deadValuesSent:
+		properties, err = readSourceDeadProperties(ctx, pager(names), mask.deadSources)
 	case mask.deadSources != nil:
-		properties, err = readSourceDeadProperties(ctx, repo, paths, names, mask.deadSources)
+		// RFC 3253 §3.8: only a property the request nests DAV:property
+		// elements under has its hrefs replaced; the others are answered
+		// as stored, and charged as PROPFIND charges them.
+		sourceNames, sentNames := partitionQNames(names, mask.deadSourceNames)
+		if len(sourceNames) > 0 {
+			properties, err = readSourceDeadProperties(ctx, pager(sourceNames), mask.deadSources)
+		}
+		if err == nil {
+			var rest []store.DeadProperty
+			rest, err = sent(sentNames)
+			properties = append(properties, rest...)
+		}
 	default:
-		var page store.DeadPropertyPage
-		page, err = repo.ListByResourcesSelected(ctx, paths, names, nil, 0)
-		properties = page.Properties
+		properties, err = sent(names)
 	}
 	if err != nil {
 		return nil, err
@@ -355,6 +378,46 @@ func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.
 		result[key] = append(result[key], property)
 	}
 	return result, nil
+}
+
+// deadPropertyPager reads one page of a dead property read
+// (store.DeadPropertyRepository.ListByResourcesSelected or
+// ListNamesByResources) after the property after, capped at maxBytes.
+type deadPropertyPager func(ctx context.Context, after *store.DeadProperty, maxBytes int) (store.DeadPropertyPage, error)
+
+// partitionQNames splits names, which are explicitly selected, into those in
+// of and the rest, as non-nil slices: a nil selection would read every
+// property.
+func partitionQNames(names, of []store.QName) (in, rest []store.QName) {
+	in, rest = []store.QName{}, []store.QName{}
+	for _, name := range names {
+		if slices.Contains(of, name) {
+			in = append(in, name)
+		} else {
+			rest = append(rest, name)
+		}
+	}
+	return in, rest
+}
+
+// readAllDeadProperties reads every page of a read no budget caps: one whose
+// responses are not themselves the answer, or are a principal's, which
+// stores no dead properties.
+func readAllDeadProperties(ctx context.Context, list deadPropertyPager) ([]store.DeadProperty, error) {
+	var read []store.DeadProperty
+	var after *store.DeadProperty
+	for {
+		page, err := list(ctx, after, 0)
+		if err != nil {
+			return nil, err
+		}
+		read = append(read, page.Properties...)
+		if !page.Truncated || len(page.Properties) == 0 {
+			return read, nil
+		}
+		last := read[len(read)-1]
+		after = &last
+	}
 }
 
 // deadPropertyStoredReadFactor and maxDAVBodyBytes set how many stored octets
@@ -376,21 +439,24 @@ func deadPropertyStoredReadLimit(left int) int {
 	return left*deadPropertyStoredReadFactor + int(maxDAVBodyBytes)
 }
 
-// readSentDeadProperties reads the dead properties of paths that names
-// selects, every one of which the answer sends, charging each what it
-// renders to in the answer against what budget has left. The rendered size,
-// not the stored one, decides whether the answer fits (see
-// deadPropertyStoredReadFactor), so the read goes a page at a time: each page
-// is capped at the rendered octets still unspent -- and takes at least the
-// next property, the one the previous page stopped before -- and each
-// property is rendered before the next page is read. The read stops with
-// errMultistatusTooLarge at the first property that renders past the budget,
-// or that would take the stored octets read past
-// deadPropertyStoredReadLimit.
+// readSentDeadProperties reads the dead properties list pages, every one of
+// which the answer sends -- a value, or for DAV:propname the name alone --
+// charging each what it renders to in the answer against what budget has
+// left. The rendered size, not the stored one, decides whether the answer
+// fits (see deadPropertyStoredReadFactor), so the read goes a page at a time:
+// each page is capped at the rendered octets still unspent -- and takes at
+// least the next property, the one the previous page stopped before -- and
+// each property is rendered before the next page is read. A page's cap
+// counts each property's path, name and per-row overhead besides its value
+// (store.DeadPropertyReadSize), and the store caps its rows, so many empty
+// properties, or ones with long names, are read and charged a page at a
+// time like large values. The read stops with errMultistatusTooLarge at the
+// first property that renders past the budget, or that would take the
+// octets read past deadPropertyStoredReadLimit.
 //
-// Nothing is charged to budget itself: the responses the values are set on
-// are charged as a whole once they are finished.
-func readSentDeadProperties(ctx context.Context, repo store.DeadPropertyRepository, paths []string, names []store.QName, budget *multistatusByteBudget) ([]store.DeadProperty, error) {
+// Nothing is charged to budget itself: the responses the properties are set
+// on are charged as a whole once they are finished.
+func readSentDeadProperties(ctx context.Context, list deadPropertyPager, budget *multistatusByteBudget) ([]store.DeadProperty, error) {
 	if budget.remaining < 0 {
 		return nil, errMultistatusTooLarge
 	}
@@ -402,15 +468,15 @@ func readSentDeadProperties(ctx context.Context, repo store.DeadPropertyReposito
 	}
 	var read []store.DeadProperty
 	var after *store.DeadProperty
-	// Zero would read uncapped; with nothing left, any value overflows.
+	// Zero would read uncapped; with nothing left, any property overflows.
 	capBytes := max(min(left, storedLeft), 1)
 	for {
-		page, err := repo.ListByResourcesSelected(ctx, paths, names, after, capBytes)
+		page, err := list(ctx, after, capBytes)
 		if err != nil {
 			return nil, err
 		}
 		for _, property := range page.Properties {
-			storedLeft -= len(property.InnerXML)
+			storedLeft -= store.DeadPropertyReadSize(property)
 			rendered, err := renderedDeadPropertySize(property, left)
 			if errors.Is(err, errMultistatusTooLarge) {
 				return refuse()
@@ -451,26 +517,38 @@ func renderedDeadPropertySize(property store.DeadProperty, limit int) (int, erro
 	return counter.n, err
 }
 
-// readSourceDeadProperties reads the dead properties of paths that names
-// selects for values the answer does not carry as stored, capped at the
-// stored octets sources has left and charged what it read. A read the cap
-// truncates is refused with errMultistatusTooLarge.
-func readSourceDeadProperties(ctx context.Context, repo store.DeadPropertyRepository, paths []string, names []store.QName, sources *multistatusByteBudget) ([]store.DeadProperty, error) {
+// readSourceDeadProperties reads the dead properties list pages for values
+// the answer does not carry as stored, a page at a time, each capped at what
+// sources has left and charged what it read (store.DeadPropertyReadSize). A
+// read that passes what sources has left is refused with
+// errMultistatusTooLarge.
+func readSourceDeadProperties(ctx context.Context, list deadPropertyPager, sources *multistatusByteBudget) ([]store.DeadProperty, error) {
 	if sources.remaining < 0 {
 		return nil, errMultistatusTooLarge
 	}
-	page, err := repo.ListByResourcesSelected(ctx, paths, names, nil, max(sources.remaining, 1))
-	if err != nil {
-		return nil, err
+	var read []store.DeadProperty
+	var after *store.DeadProperty
+	for {
+		page, err := list(ctx, after, max(sources.remaining, 1))
+		if err != nil {
+			return nil, err
+		}
+		for _, property := range page.Properties {
+			sources.remaining -= store.DeadPropertyReadSize(property)
+		}
+		read = append(read, page.Properties...)
+		if !page.Truncated {
+			return read, nil
+		}
+		if page.NextSize > sources.remaining {
+			sources.remaining = -1
+			return nil, errMultistatusTooLarge
+		}
+		if len(page.Properties) > 0 {
+			last := read[len(read)-1]
+			after = &last
+		}
 	}
-	if page.Truncated {
-		sources.remaining = -1
-		return nil, errMultistatusTooLarge
-	}
-	for _, property := range page.Properties {
-		sources.remaining -= len(property.InnerXML)
-	}
-	return page.Properties, nil
 }
 
 // decorateDAVProp fills the computed properties of the resource at the

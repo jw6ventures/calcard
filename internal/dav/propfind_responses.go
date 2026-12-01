@@ -77,6 +77,12 @@ type propfindBuild struct {
 	// (walkPropfindCandidates): each batch is handed to visit as built and
 	// then kept as its href alone.
 	visit func(ctx context.Context, batch []response) error
+	// candidateRows counts the member rows a candidate walk has read, as
+	// each page arrives and before any is authorized: a row the user may not
+	// read costs the walk as much as one it may, so the candidate row limit
+	// counts both, apart from the response limit the kept responses count
+	// against.
+	candidateRows int
 }
 
 func (h *DavServer) newPropfindBuild(r *http.Request, user *store.User, req *propfindRequest, budget propfindBudget) *propfindBuild {
@@ -303,7 +309,10 @@ func (b *propfindBuild) flush(ctx context.Context, responses []response) error {
 
 // visitBatch hands a candidate walk's batch to its visitor, then keeps each
 // response as its href and status alone: the builders read no more of a
-// response they have built than that.
+// response they have built than that. A walk whose responses pass the
+// response limit or the candidate row limit is refused; the member rows it
+// read, readable or not, were checked against the latter as they were read
+// (appendPropfindMembers).
 func (b *propfindBuild) visitBatch(ctx context.Context, responses, batch []response) error {
 	if _, exceeded := b.h.capMultistatusResponses(responses); exceeded || len(responses) > b.h.reportCandidateRowLimit() {
 		return errTooManyCandidateRows
@@ -863,6 +872,14 @@ func appendPropfindMembers[T any](ctx context.Context, b *propfindBuild, kind me
 		}
 		if len(rows) == 0 {
 			break
+		}
+		if b.visit != nil {
+			// A candidate walk is bounded by the rows it reads, not the
+			// members it may read of them (propfindBuild.candidateRows).
+			b.candidateRows += len(rows)
+			if b.candidateRows > h.reportCandidateRowLimit() {
+				return nil, errTooManyCandidateRows
+			}
 		}
 		members, _, err := kind.readable(ctx, rows)
 		if err != nil {

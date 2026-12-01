@@ -253,6 +253,9 @@ func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, hre
 			failed := proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusConflict: preflight.all}}
 			return failedProppatchResponse(href, failed), nil
 		}
+		if errors.Is(err, store.ErrDeadPropertyQuota) {
+			return quotaFailedProppatchResponse(href, preflight), nil
+		}
 		return nil, err
 	}
 	invalidateDAVRequestState(ctx)
@@ -274,6 +277,7 @@ func preflightCalendarPatch(request *proppatchRequest, object bool, state *calen
 				continue
 			} else {
 				result.dead = append(result.dead, deadPropertyMutation(property, instruction.Remove))
+				status = deadPropertyNameStatus(property, instruction.Remove)
 			}
 			result.record(property, status)
 		}
@@ -521,6 +525,9 @@ func (h *DavServer) proppatchAddressBook(ctx context.Context, user *store.User, 
 			failed := proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusConflict: preflight.all}}
 			return failedProppatchResponse(href, failed), nil
 		}
+		if errors.Is(err, store.ErrDeadPropertyQuota) {
+			return quotaFailedProppatchResponse(href, preflight), nil
+		}
 		return nil, err
 	}
 	invalidateDAVRequestState(ctx)
@@ -556,6 +563,7 @@ func preflightAddressBookPatch(request *proppatchRequest, object bool, state *ad
 					continue
 				}
 				result.dead = append(result.dead, deadPropertyMutation(property, instruction.Remove))
+				status = deadPropertyNameStatus(property, instruction.Remove)
 			}
 			result.record(property, status)
 		}
@@ -579,6 +587,34 @@ func deadPropertyMutation(property proppatchProperty, remove bool) store.DeadPro
 	}
 }
 
+// deadPropertyNameStatus is the status setting property as a dead property
+// fails with before anything is written, or 0: RFC 4918 §9.2.1's 507
+// (Insufficient Storage) for a name longer than store.MaxDeadPropertyNameBytes,
+// which the server does not have the space to record. Removing such a
+// property never fails.
+func deadPropertyNameStatus(property proppatchProperty, remove bool) int {
+	if !remove && len(property.Name.Space)+len(property.Name.Local) > store.MaxDeadPropertyNameBytes {
+		return http.StatusInsufficientStorage
+	}
+	return 0
+}
+
+// quotaFailedProppatchResponse answers a property update the store refused
+// with store.ErrDeadPropertyQuota: it would have taken the resource's dead
+// properties past their count or stored-octet quota. RFC 4918 §9.2.1 gives
+// such a property 507 (Insufficient Storage), so every dead property the
+// update set fails with it, and, the update being atomic, every other
+// instruction with 424 (Failed Dependency).
+func quotaFailedProppatchResponse(href string, preflight proppatchPreflight) []response {
+	var set []xml.Name
+	for _, mutation := range preflight.dead {
+		if !mutation.Remove {
+			set = append(set, xml.Name{Space: mutation.NamespaceURI, Local: mutation.LocalName})
+		}
+	}
+	return failedProppatchResponse(href, proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusInsufficientStorage: set}})
+}
+
 func requestedProppatchPropertyNames(request *proppatchRequest) []xml.Name {
 	if request == nil {
 		return nil
@@ -599,7 +635,7 @@ func forbiddenProppatchResponse(href string, names []xml.Name) []response {
 func failedProppatchResponse(href string, preflight proppatchPreflight) []response {
 	failed := make(map[xml.Name]struct{})
 	var propstats []propstat
-	for _, status := range []int{http.StatusForbidden, http.StatusConflict} {
+	for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusInsufficientStorage} {
 		names := preflight.failures[status]
 		if len(names) == 0 {
 			continue

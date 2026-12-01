@@ -159,3 +159,78 @@ func TestPrincipalMatchReadsOnlyWhatMatchingAndTheAnswerNeed(t *testing.T) {
 		t.Fatalf("member pages walked = %d, want the first alone", events.metadataLookupCount)
 	}
 }
+
+// sharedDeniedMembersServer serves calendar 5, owned by user 9 and shared
+// with user 1 for reading, holding count members of which user 1 is denied
+// read on every one but the first (RFC 3744 §5.5 member ACEs).
+func sharedDeniedMembersServer(count int) (*DavServer, *store.User, *fakeEventRepo) {
+	events := &fakeEventRepo{events: map[string]*store.Event{}}
+	acl := &fakeACLRepo{}
+	for i := 1; i <= count; i++ {
+		name := fmt.Sprintf("event-%03d", i)
+		events.events["5:"+name] = &store.Event{ID: int64(i), CalendarID: 5, UID: name, ResourceName: name, ETag: name, RawICAL: buildCalendarObject(buildVEvent(name))}
+		if i > 1 {
+			acl.entries = append(acl.entries, store.ACLEntry{ResourcePath: "/dav/calendars/5/" + name, PrincipalHref: "/dav/principals/1/", IsGrant: false, Privilege: "read"})
+		}
+	}
+	shared := store.CalendarAccess{Calendar: store.Calendar{ID: 5, UserID: 9, Name: "Shared"}, Shared: true, Privileges: store.CalendarPrivileges{Read: true}, PrivilegesResolved: true}
+	h := NewDavServer(Options{Store: &store.Store{
+		Users:      &aclReportUserRepo{users: map[int64]store.User{1: {ID: 1, FullName: "Reader"}}},
+		Calendars:  &fakeCalendarRepo{accessible: []store.CalendarAccess{shared}},
+		Events:     events,
+		ACLEntries: acl,
+	}})
+	return h, &store.User{ID: 1, PrimaryEmail: "reader@example.com"}, events
+}
+
+// The candidate row limit bounds the rows principal-match reads, not the
+// members it may read of them: a member the requester is denied costs the
+// walk its row as one it may read does. A shared calendar whose members are
+// nearly all denied is refused with 507 once the rows read pass the limit,
+// though few responses survive authorization, and is answered under a limit
+// its rows fit.
+func TestPrincipalMatchCountsDeniedMembersAgainstTheCandidateRowLimit(t *testing.T) {
+	const members, limit = 600, 300
+	const selfBody = `<D:principal-match xmlns:D="DAV:"><D:self/></D:principal-match>`
+	h, user, events := sharedDeniedMembersServer(members)
+	cfg := byteBudgetConfig(defaultMaxMultistatusBytes)
+	cfg.DAV.MaxReportCandidateRows = limit
+	h.cfg = cfg
+	if rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/5/", "0", selfBody); rr.Code != http.StatusInsufficientStorage {
+		t.Fatalf("status = %d, want 507 for %d member rows past a %d-row limit: %.300s", rr.Code, members, limit, rr.Body.String())
+	}
+	if pages := events.metadataLookupCount; pages > (limit+multistatusPageSize-1)/multistatusPageSize+1 {
+		t.Fatalf("member pages read = %d, past the limit and one page", pages)
+	}
+
+	h, user, _ = sharedDeniedMembersServer(members)
+	cfg = byteBudgetConfig(defaultMaxMultistatusBytes)
+	cfg.DAV.MaxReportCandidateRows = members
+	h.cfg = cfg
+	decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/5/", "0", selfBody)).assertHrefs(t)
+}
+
+// RFC 3744 §9.3 matches the members of the Request-URI, not the Request-URI
+// itself, so a property the collection stores is never read: an empty
+// calendar whose own delegate property is past the multistatus ceiling is
+// answered with an empty multistatus.
+func TestPrincipalMatchReadsNothingOfTheRequestURI(t *testing.T) {
+	const maxBytes = 256 << 10
+	calendar := store.Calendar{ID: 5, UserID: 1, Name: "Empty"}
+	dead := &fakeDeadPropertyRepo{properties: map[string]map[string]store.DeadProperty{
+		"/dav/calendars/5": {"urn:x\x00delegate": {ResourcePath: "/dav/calendars/5", NamespaceURI: "urn:x", LocalName: "delegate",
+			InnerXML: `<D:href xmlns:D="DAV:">/dav/principals/1/</D:href>` + strings.Repeat(" ", maxBytes)}},
+	}}
+	h := NewDavServer(Options{Store: &store.Store{
+		Users:          &aclReportUserRepo{users: map[int64]store.User{1: {ID: 1, FullName: "Owner"}}},
+		Calendars:      &fakeCalendarRepo{calendars: map[int64]*store.Calendar{5: &calendar}},
+		Events:         &fakeEventRepo{events: map[string]*store.Event{}},
+		DeadProperties: dead,
+		ACLEntries:     &fakeACLRepo{},
+	}})
+	h.cfg = byteBudgetConfig(maxBytes)
+	decodeMultistatus(t, serveDirectAs(h.ServeHTTP, &store.User{ID: 1}, "REPORT", "/dav/calendars/5/", "0", delegateMatchBody)).assertHrefs(t)
+	if dead.returnedBytes != 0 {
+		t.Fatalf("read %d octets of the Request-URI's own dead properties", dead.returnedBytes)
+	}
+}

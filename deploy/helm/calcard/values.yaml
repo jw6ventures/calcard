@@ -79,6 +79,7 @@ app:
     # insecureBasicEnabled: false # Accept HTTP Basic on /dav and /api over plain HTTP, and offer the Basic challenge there. Off by default: RFC 4791 Section 11 forbids Basic without TLS, so the app password and all calendar and contact data cross the network in cleartext. The server logs it at Warn level on every start while this is on (app.logLevel Error or Fatal hides it). Prefer terminating TLS at the ingress.
     # maxMultistatusResponses: 10000 # DAV:response elements one multistatus may carry.
     # maxMultistatusBytes: 67108864 # Encoded size of one multistatus response.
+    # maxBufferedBodyBytes: 67108864 # Request-body bytes authenticated DAV reads (GET, PROPFIND, REPORT, ...) may hold in memory at once, per pod, while they wait for and use a database read slot. Must be at least 10485760 (one maximum-size body); 0 is refused rather than meaning unlimited. A read that cannot get room before its deadline answers 503 with Retry-After.
     # maxFilterElements: 100 # Elements one CALDAV:filter or CARDDAV:filter may carry; each is evaluated against every candidate resource.
     # maxCardDAVQueryBytes: 65536 # Combined serialized CARDDAV:filter and CARDDAV:address-data bytes per REPORT. Set 0 to disable.
     # maxAddressDataProperties: 100 # CARDDAV:address-data property selectors per REPORT. Set 0 to disable.

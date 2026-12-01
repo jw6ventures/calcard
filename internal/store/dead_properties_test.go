@@ -55,6 +55,7 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 		"/dav/addressbooks/5":       true,
 		"/dav/addressbooks/5/alice": true,
 	})
+	expectDeadPropertyUsage(mock, resourcePath, 0, 0)
 	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
 		WithArgs(resourcePath, "urn:test", "note", "first").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -64,6 +65,7 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
 		WithArgs(resourcePath, "urn:test", "note", "last").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectDeadPropertyUsage(mock, resourcePath, 1, int64(len("urn:test")+len("note")+len("last")))
 	mock.ExpectCommit()
 
 	err = (&deadPropertyRepo{pool: dbPool{db: db}}).Apply(context.Background(), resourcePath, []DeadPropertyMutation{
@@ -77,6 +79,14 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)
 	}
+}
+
+// expectDeadPropertyUsage expects the per-resource quota read of path's dead
+// properties (applyDeadPropertyMutationsTx), answering count and bytes.
+func expectDeadPropertyUsage(mock sqlmock.Sqlmock, path string, count, bytes int64) {
+	mock.ExpectQuery(`SELECT COUNT\(\*\), COALESCE\(SUM\(octet_length`).
+		WithArgs(path).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "bytes"}).AddRow(count, bytes))
 }
 
 func TestPatchCalendarPropertiesRollsBackLiveChangeWhenDeadPropertyFails(t *testing.T) {
@@ -96,6 +106,7 @@ func TestPatchCalendarPropertiesRollsBackLiveChangeWhenDeadPropertyFails(t *test
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6`)).
 		WithArgs("Renamed", nil, nil, nil, nil, int64(5)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectDeadPropertyUsage(mock, "/dav/calendars/5", 0, 0)
 	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
 		WithArgs("/dav/calendars/5", "urn:test", "note", "value").
 		WillReturnError(errors.New("dead property write failed"))

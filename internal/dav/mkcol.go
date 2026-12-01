@@ -223,6 +223,13 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "resource is locked", http.StatusLocked)
 			return
 		}
+		if errors.Is(err, store.ErrDeadPropertyQuota) {
+			// RFC 4918 §9.2.1's 507 for the dead properties the body set
+			// past the per-resource quotas, 424 for the rest, as a
+			// preflight failure answers; the collection was not created.
+			writeMultiStatus(w, newMultistatus(quotaFailedProppatchResponse(cleanPath, preflight), ""))
+			return
+		}
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
 			writeDAVError(w, http.StatusConflict, conditionResourceMustBeNull)
@@ -427,6 +434,7 @@ func applyMkcalendarProperty(state *mkcalendarState, property proppatchProperty,
 			return http.StatusForbidden, ""
 		}
 		result.dead = append(result.dead, deadPropertyMutation(property, false))
+		return deadPropertyNameStatus(property, false), ""
 	}
 	return 0, ""
 }

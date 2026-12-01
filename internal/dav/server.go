@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/logging"
@@ -39,6 +41,9 @@ type DavServer struct {
 
 	snapshotSlotsOnce sync.Once
 	snapshotSlots     chan struct{}
+
+	bodyBudgetOnce sync.Once
+	bodyBudget     *semaphore.Weighted
 }
 
 // NewDavServer creates a DAV server with the Community DAV modules and any
@@ -86,14 +91,21 @@ func (h *DavServer) RouteRequiresAuth(method, requestPath string) bool {
 	return route.options.Auth != MethodAuthNone
 }
 
-func (h *DavServer) handleRegisteredMethod(w http.ResponseWriter, r *http.Request) bool {
-	if r == nil {
-		return false
-	}
+// registeredRoute is the extension route that serves r, if one does: the one
+// registered for its method and path, or for a HEAD the GET route.
+func (h *DavServer) registeredRoute(r *http.Request) (routeRegistration, bool) {
 	route, ok := h.davRegistry().methodRoute(r.Method, path.Clean(r.URL.Path))
 	if !ok && r.Method == http.MethodHead {
 		route, ok = h.davRegistry().methodRoute(http.MethodGet, path.Clean(r.URL.Path))
 	}
+	return route, ok
+}
+
+func (h *DavServer) handleRegisteredMethod(w http.ResponseWriter, r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	route, ok := h.registeredRoute(r)
 	if !ok {
 		return false
 	}
@@ -147,6 +159,14 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	// snapshot's connection is held only while the request reads the
 	// database (beginReadSnapshot).
 	if authenticated && readSnapshotMethod(r.Method) {
+		// A built-in method that defines no body (GET, HEAD, OPTIONS) is
+		// refused 415 before its body is read, buffered or admitted: a
+		// declared length is refused unread, so no 100 Continue invites it
+		// (RFC 9110 §10.1.1), and a chunked body after at most one byte. An
+		// extension route for the method decides for itself.
+		if _, registered := h.registeredRoute(r); !registered && rejectUnexpectedBody(w, r) {
+			return
+		}
 		var done func()
 		var ok bool
 		if w, r, done, ok = h.beginReadSnapshot(w, r); !ok {
