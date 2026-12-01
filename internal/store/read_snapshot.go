@@ -46,7 +46,11 @@ func inReadSnapshot(ctx context.Context) error {
 // concurrent MOVE, ACL change or body rewrite commits meanwhile.
 //
 // The transaction holds one pool connection until release, which is
-// idempotent; it also ends when ctx is cancelled. A context that already
+// idempotent; it also ends when ctx is cancelled. A caller releases it as soon
+// as its reads are done, not when its work is: the DAV server reads a
+// request's body before opening it and ends it at the first byte of the
+// response, so client I/O never holds a connection. A read made with the
+// context after release fails with sql.ErrTxDone. A context that already
 // carries a snapshot is returned unchanged with a release that does nothing,
 // so nested callers share the outer transaction. A Store without a database
 // (tests' repository fakes) returns ctx unchanged.

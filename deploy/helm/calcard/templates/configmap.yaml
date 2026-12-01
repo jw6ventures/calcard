@@ -20,6 +20,9 @@ data:
   {{- if hasKey . "maxOpenConns" }}
   APP_DB_MAX_OPEN_CONNS: {{ include "calcard.integer" (list "app.db.maxOpenConns" .maxOpenConns 0) | quote }}
   {{- end }}
+  {{- if hasKey . "maxReadSnapshotConns" }}
+  APP_DB_MAX_READ_SNAPSHOT_CONNS: {{ include "calcard.integer" (list "app.db.maxReadSnapshotConns" .maxReadSnapshotConns 0) | quote }}
+  {{- end }}
   {{- if hasKey . "maxIdleConns" }}
   APP_DB_MAX_IDLE_CONNS: {{ include "calcard.integer" (list "app.db.maxIdleConns" .maxIdleConns 0) | quote }}
   {{- end }}

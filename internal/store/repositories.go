@@ -44,12 +44,15 @@ type EventRepository interface {
 	// without its body: it carries its identity, ETag, LastModified and
 	// BodySize, and no RawICAL or derived columns.
 	ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]Event, error)
-	// ReadBodies reads the bodies of the events names address (MemberBodies),
-	// at most maxBytes of them by their current sizes or a single larger one.
-	// Each event also carries its identity, ETag, LastModified, BodySize,
-	// DTStart, DTEnd and AllDay. It decides no access: a caller pairs it with
-	// its access decision inside one ReadSnapshot.
-	ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (MemberBodies[Event], error)
+	// ReadBodies reads the bodies of the events of the calendar whose row ids
+	// are ids (MemberBodies), at most maxBytes of them by their current sizes
+	// or a single larger one. The ids are those a metadata read returned, so
+	// the bodies are those of the rows an access decision was taken on,
+	// whatever their resource names. Each event also carries its identity,
+	// ETag, LastModified, BodySize, DTStart, DTEnd and AllDay. It decides no
+	// access: a caller pairs it with its access decision inside one
+	// ReadSnapshot.
+	ReadBodies(ctx context.Context, calendarID int64, ids []int64, maxBytes int) (MemberBodies[Event], error)
 	ListForCalendar(ctx context.Context, calendarID int64) ([]Event, error)
 	ListForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, f EventFilter) ([]Event, error)
 	// ListMetadataForCalendarPageAfter reads the page ListForCalendarPageAfter
@@ -110,7 +113,7 @@ type ContactRepository interface {
 	ListMetadataByResourceNames(ctx context.Context, addressBookID int64, resourceNames []string) ([]Contact, error)
 	// ReadBodies is EventRepository.ReadBodies for contacts; each contact
 	// carries its identity, ETag, LastModified, BodySize and RawVCard.
-	ReadBodies(ctx context.Context, addressBookID int64, names []string, maxBytes int) (MemberBodies[Contact], error)
+	ReadBodies(ctx context.Context, addressBookID int64, ids []int64, maxBytes int) (MemberBodies[Contact], error)
 	CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*Contact, error)
 }
 
@@ -217,11 +220,28 @@ type ACLRepository interface {
 type DeadPropertyRepository interface {
 	ListByResources(ctx context.Context, resourcePaths []string) ([]DeadProperty, error)
 	// ListByResourcesSelected reads the dead properties of the resources at
-	// paths, keyed by path: only those named in names, or every one when names
-	// is nil. With a positive maxBytes it returns the leading properties --
-	// in order of their path's position in paths, then namespace and local
-	// name -- whose values' octets total at most maxBytes, and reports
-	// truncated when it left any matching property out.
-	ListByResourcesSelected(ctx context.Context, paths []string, names []QName, maxBytes int) (map[string][]DeadProperty, bool, error)
+	// paths -- only those named in names, or every one when names is nil -- in
+	// order of their path's first position in paths, then namespace and local
+	// name, starting after the property after when it is set (one a previous
+	// read of the same paths and names returned). With a positive maxBytes it
+	// returns the leading properties whose values' octets total at most
+	// maxBytes, and reports in the page any matching property it left out.
+	ListByResourcesSelected(ctx context.Context, paths []string, names []QName, after *DeadProperty, maxBytes int) (DeadPropertyPage, error)
+	// ListNamesByResources reads the names of the dead properties of the
+	// resources at paths, keyed by path, leaving InnerXML empty: it never
+	// reads a value, which RFC 4918 §9.1's DAV:propname does not send.
+	ListNamesByResources(ctx context.Context, paths []string) (map[string][]DeadProperty, error)
 	Apply(ctx context.Context, resourcePath string, mutations []DeadPropertyMutation) error
+}
+
+// DeadPropertyPage is one capped read of
+// DeadPropertyRepository.ListByResourcesSelected.
+type DeadPropertyPage struct {
+	// Properties are the properties read, in the order the read takes them.
+	Properties []DeadProperty
+	// Truncated reports that the cap left a matching property out; NextSize
+	// is then the stored octets of the first one left out, the property a
+	// read after the last of Properties starts with, and -1 otherwise.
+	Truncated bool
+	NextSize  int
 }

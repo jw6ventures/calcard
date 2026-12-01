@@ -324,7 +324,9 @@ func TestExpandPropertyReadsARepeatedReferenceOnceAndStopsAtTheCeiling(t *testin
 		t.Fatalf("2,000 copies of one href read the event %d times, want %d: once", events.resourceLookupCount, oneRead)
 	}
 
-	h, user, events = expandDuplicateRefsServer(2000, 16*1024)
+	// The stored hrefs (about 116 KB) fit a 160 KB ceiling, which bounds the
+	// values expanded as well; the copies substituted for them do not.
+	h, user, events = expandDuplicateRefsServer(2000, 160*1024)
 	rr := runExpandProperty(t, h, user, "/dav/calendars/1/", expandLinksBody)
 	if rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507 at the ceiling: %s", rr.Code, rr.Body.String())

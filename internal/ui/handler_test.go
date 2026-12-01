@@ -4126,20 +4126,28 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	return out, nil
 }
 
-// ReadBodies reads the named members with their bodies; the fake applies no
-// byte cap.
-func (f *fakeEventRepo) ReadBodies(ctx context.Context, collectionID int64, names []string, _ int) (store.MemberBodies[store.Event], error) {
-	result := store.MemberBodies[store.Event]{Read: len(names)}
-	for i, name := range names {
-		found, err := f.ListByResourceNames(ctx, collectionID, []string{name})
-		if err != nil {
-			return store.MemberBodies[store.Event]{}, err
-		}
-		for _, row := range found {
-			result.Members = append(result.Members, store.BoundMember[store.Event]{Ref: i, Row: row})
+// ReadBodies reads the members ids identify with their bodies; the fake
+// applies no byte cap.
+func (f *fakeEventRepo) ReadBodies(ctx context.Context, collectionID int64, ids []int64, _ int) (store.MemberBodies[store.Event], error) {
+	rows, err := f.ListForCalendar(ctx, collectionID)
+	if err != nil {
+		return store.MemberBodies[store.Event]{}, err
+	}
+	return fakeMemberBodies(rows, ids, func(ev store.Event) int64 { return ev.ID }), nil
+}
+
+// fakeMemberBodies settles ids against a collection's rows, in id order.
+func fakeMemberBodies[T any](rows []T, ids []int64, id func(T) int64) store.MemberBodies[T] {
+	result := store.MemberBodies[T]{Read: len(ids)}
+	for i, want := range ids {
+		for _, row := range rows {
+			if id(row) == want {
+				result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: row})
+				break
+			}
 		}
 	}
-	return result, nil
+	return result
 }
 
 // ListMetadataByResourceNames reads ListByResourceNames' events without their
@@ -4313,25 +4321,46 @@ func (f *fakeDeadPropertyRepo) ListByResources(_ context.Context, resourcePaths 
 	return result, nil
 }
 
-// ListByResourcesSelected selects ListByResources' properties by name and caps
-// their values' octets as the store does.
-func (f *fakeDeadPropertyRepo) ListByResourcesSelected(ctx context.Context, paths []string, names []store.QName, maxBytes int) (map[string][]store.DeadProperty, bool, error) {
+// ListByResourcesSelected selects ListByResources' properties by name, starts
+// after the cursor, and caps their values' octets as the store does.
+func (f *fakeDeadPropertyRepo) ListByResourcesSelected(ctx context.Context, paths []string, names []store.QName, after *store.DeadProperty, maxBytes int) (store.DeadPropertyPage, error) {
 	all, err := f.ListByResources(ctx, paths)
 	if err != nil {
-		return nil, false, err
+		return store.DeadPropertyPage{}, err
 	}
-	result := map[string][]store.DeadProperty{}
+	page := store.DeadPropertyPage{NextSize: -1}
 	total := 0
+	started := after == nil
 	for _, property := range all {
 		if names != nil && !slices.Contains(names, store.QName{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName}) {
 			continue
 		}
-		if total += len(property.InnerXML); maxBytes > 0 && total > maxBytes {
-			return result, true, nil
+		if !started {
+			started = property.ResourcePath == after.ResourcePath && property.NamespaceURI == after.NamespaceURI && property.LocalName == after.LocalName
+			continue
 		}
+		if maxBytes > 0 && total+len(property.InnerXML) > maxBytes {
+			page.Truncated, page.NextSize = true, len(property.InnerXML)
+			return page, nil
+		}
+		total += len(property.InnerXML)
+		page.Properties = append(page.Properties, property)
+	}
+	return page, nil
+}
+
+// ListNamesByResources returns ListByResources' properties without values.
+func (f *fakeDeadPropertyRepo) ListNamesByResources(ctx context.Context, paths []string) (map[string][]store.DeadProperty, error) {
+	all, err := f.ListByResources(ctx, paths)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string][]store.DeadProperty{}
+	for _, property := range all {
+		property.InnerXML = ""
 		result[property.ResourcePath] = append(result[property.ResourcePath], property)
 	}
-	return result, false, nil
+	return result, nil
 }
 
 func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mutations []store.DeadPropertyMutation) error {
@@ -4470,20 +4499,14 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, addressBookID
 	return out, nil
 }
 
-// ReadBodies reads the named members with their bodies; the fake applies no
-// byte cap.
-func (f *fakeContactRepo) ReadBodies(ctx context.Context, collectionID int64, names []string, _ int) (store.MemberBodies[store.Contact], error) {
-	result := store.MemberBodies[store.Contact]{Read: len(names)}
-	for i, name := range names {
-		found, err := f.ListByResourceNames(ctx, collectionID, []string{name})
-		if err != nil {
-			return store.MemberBodies[store.Contact]{}, err
-		}
-		for _, row := range found {
-			result.Members = append(result.Members, store.BoundMember[store.Contact]{Ref: i, Row: row})
-		}
+// ReadBodies reads the members ids identify with their bodies; the fake
+// applies no byte cap.
+func (f *fakeContactRepo) ReadBodies(ctx context.Context, collectionID int64, ids []int64, _ int) (store.MemberBodies[store.Contact], error) {
+	rows, err := f.ListForBook(ctx, collectionID)
+	if err != nil {
+		return store.MemberBodies[store.Contact]{}, err
 	}
-	return result, nil
+	return fakeMemberBodies(rows, ids, func(c store.Contact) int64 { return c.ID }), nil
 }
 
 // ListMetadataByResourceNames reads ListByResourceNames' contacts without

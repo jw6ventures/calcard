@@ -108,12 +108,12 @@ func (f *fakeEventRepo) GetByResourceName(ctx context.Context, calendarID int64,
 	return fakeEventFields.byName(f.events, calendarID, resourceName), nil
 }
 
-func (f *fakeEventRepo) ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (store.MemberBodies[store.Event], error) {
+func (f *fakeEventRepo) ReadBodies(ctx context.Context, calendarID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
 	f.batchResourceLookupCount++
 	if f.listByResourceNamesErr != nil {
 		return store.MemberBodies[store.Event]{}, f.listByResourceNamesErr
 	}
-	bodies, size := fakeEventFields.readBodies(f.events, calendarID, names, maxBytes)
+	bodies, size := fakeEventFields.readBodies(f.events, calendarID, ids, maxBytes)
 	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
 	return bodies, nil
 }
@@ -159,6 +159,7 @@ func (f *fakeEventRepo) pageAfter(calendarID, afterID int64, limit int, filter s
 	if f.listPageErr != nil {
 		return nil, f.listPageErr
 	}
+	fakeEventFields.ensureIDs(f.events)
 	var result []store.Event
 	for _, event := range f.events {
 		if f.onPageAfter(*event, calendarID, afterID, filter) {
@@ -472,7 +473,7 @@ func (e *errorEventRepo) GetByResourceName(ctx context.Context, calendarID int64
 	return nil, errors.New("fail")
 }
 
-func (e *errorEventRepo) ReadBodies(context.Context, int64, []string, int) (store.MemberBodies[store.Event], error) {
+func (e *errorEventRepo) ReadBodies(context.Context, int64, []int64, int) (store.MemberBodies[store.Event], error) {
 	return store.MemberBodies[store.Event]{}, errors.New("fail")
 }
 

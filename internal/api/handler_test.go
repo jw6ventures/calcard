@@ -1453,20 +1453,14 @@ func (f *fakeEventRepo) ListByResourceNames(ctx context.Context, calendarID int6
 	return out, nil
 }
 
-// ReadBodies reads the named members with their bodies; the fake applies no
-// byte cap.
-func (f *fakeEventRepo) ReadBodies(ctx context.Context, collectionID int64, names []string, _ int) (store.MemberBodies[store.Event], error) {
-	result := store.MemberBodies[store.Event]{Read: len(names)}
-	for i, name := range names {
-		found, err := f.ListByResourceNames(ctx, collectionID, []string{name})
-		if err != nil {
-			return store.MemberBodies[store.Event]{}, err
-		}
-		for _, row := range found {
-			result.Members = append(result.Members, store.BoundMember[store.Event]{Ref: i, Row: row})
-		}
+// ReadBodies reads the members ids identify with their bodies; the fake
+// applies no byte cap.
+func (f *fakeEventRepo) ReadBodies(ctx context.Context, collectionID int64, ids []int64, _ int) (store.MemberBodies[store.Event], error) {
+	rows, err := f.ListForCalendar(ctx, collectionID)
+	if err != nil {
+		return store.MemberBodies[store.Event]{}, err
 	}
-	return result, nil
+	return fakeMemberBodies(rows, ids, func(ev store.Event) int64 { return ev.ID }), nil
 }
 
 // ListMetadataByResourceNames reads ListByResourceNames' events without their

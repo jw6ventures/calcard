@@ -76,6 +76,12 @@ type expandPropertyBudget struct {
 	// it has been charged.
 	octets multistatusByteBudget
 	spent  int
+	// sources is what the stored dead property values the report expands
+	// may still total, read before their hrefs are replaced and charged to
+	// octets as responses. It starts at the multistatus ceiling: an answer
+	// that fits it can hold no larger expansions, so a report whose sources
+	// pass it is refused with 507 rather than read whole.
+	sources multistatusByteBudget
 	// referenced holds each referenced resource expanded so far, so a
 	// resource many hrefs name is read and built once, and each further href
 	// naming it is answered from that build -- reserved and charged again,
@@ -111,7 +117,7 @@ func (h *DavServer) newExpandPropertyBudget() *expandPropertyBudget {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxMultistatusBytes
 	}
-	return &expandPropertyBudget{remaining: maxResponses, octets: multistatusByteBudget{remaining: maxBytes}, referenced: make(map[expandReferenceKey]expandedReference)}
+	return &expandPropertyBudget{remaining: maxResponses, octets: multistatusByteBudget{remaining: maxBytes}, sources: multistatusByteBudget{remaining: maxBytes}, referenced: make(map[expandReferenceKey]expandedReference)}
 }
 
 func (b *expandPropertyBudget) reserve(count int) error {
@@ -355,7 +361,17 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 	}
 	// The build finishes, reserves and charges its responses a batch at a
 	// time, the top-level ones as well as those substituted for an href.
-	responses, err := h.newPropfindBuild(r, user, request, budget).build(ctx, targetPath, targetDepth)
+	build := h.newPropfindBuild(r, user, request, budget)
+	if request.expandXML != nil {
+		// RFC 3253 §3.8 replaces a dead property's hrefs with responses, so
+		// its stored value is not what the answer carries and cannot be
+		// measured against the answer's budget; the responses substituted
+		// are charged as they are built instead, and the stored values read
+		// to find them are bounded by their own budget.
+		build.mask.deadValuesSent = false
+		build.mask.deadSources = &budget.sources
+	}
+	responses, err := build.build(ctx, targetPath, targetDepth)
 	if err != nil {
 		return nil, err
 	}

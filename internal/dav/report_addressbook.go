@@ -54,11 +54,14 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 	}
 	rowLimit := h.reportCandidateRowLimit()
 	// The trims below keep at least this many leading matches whatever else
-	// the query finds, so only those are certain to reach the answer and only
-	// they are charged to the byte budget as they are built. At most one
-	// response past them is built, uncharged, and kept pending: it reaches
-	// the answer only when no further match follows, which the query learns
-	// by counting the next match without building it.
+	// the query finds, so only those are certain to reach the answer and are
+	// built and charged to the byte budget as they match. At most one match
+	// past them is held pending, its card kept but no response built for it:
+	// it reaches the answer only when no further match follows, which the
+	// query learns by counting the next match without building it, and only
+	// then is its response built, decorated and charged. A pending match the
+	// truncation marker replaces therefore reads none of its properties, so
+	// one too large for the answer cannot fail a query that would not carry it.
 	certain := h.maxReportResponses() - 1
 	if clientLimit > 0 && clientLimit < certain {
 		certain = clientLimit
@@ -103,6 +106,11 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 			break
 		}
 		afterID = lastID
+	}
+	if !truncated {
+		if err := query.includePending(ctx); err != nil {
+			return nil, err
+		}
 	}
 	responses := query.out.responses
 	// A match counted but never built lies past every response the answer
@@ -159,7 +167,10 @@ type addressBookQueryRun struct {
 	stopAfter int
 	certain   int
 	matches   int
-	out       *reportResponseBuilder
+	// pending is the match after the certain ones, held unbuilt until the
+	// query knows whether it reaches the answer (includePending).
+	pending *store.Contact
+	out     *reportResponseBuilder
 }
 
 func (h *DavServer) newAddressBookQueryRun(user *store.User, book *store.AddressBook, filter *cardFilter, reqProp *reportProp, addressDataReq *addressDataQuery, href func(store.Contact) string, stopAfter, certain int) *addressBookQueryRun {
@@ -216,52 +227,66 @@ func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact
 	return nil
 }
 
-// answer builds, finishes and keeps the responses of matched cards in order,
-// up to the matches the query looks for: charged to the byte budget while
-// they are certain to reach the answer; the one match after them, when the
-// query looks past it, kept uncharged as the pending tail; any match past
-// that only counted, since it can only tell the query it was truncated.
+// answer settles matched cards in order, up to the matches the query looks
+// for: those certain to reach the answer are built, finished and charged to
+// the byte budget; the one match after them, when the query looks past it,
+// is held as the pending card without being built; any match past that is
+// only counted, since it can only tell the query it was truncated.
 func (q *addressBookQueryRun) answer(ctx context.Context, cards []store.Contact) error {
 	cards = cards[:min(len(cards), max(q.stopAfter-q.matches, 0))]
-	build := min(len(cards), max(q.buildLimit()-q.matches, 0))
-	if build == 0 {
-		q.matches += len(cards)
+	build := min(len(cards), max(q.certain-q.matches, 0))
+	if err := q.build(ctx, cards[:build]); err != nil {
+		return err
+	}
+	q.matches += build
+	rest := cards[build:]
+	if len(rest) > 0 && q.matches == q.certain && q.stopAfter > q.certain+1 {
+		// cards may alias the batch the stream reuses, so the pending card is
+		// copied out of it.
+		pending := rest[0]
+		q.pending = &pending
+	}
+	q.matches += len(rest)
+	return nil
+}
+
+// build builds, finishes and charges the responses of cards in order, reading
+// their decoration in one pass first.
+func (q *addressBookQueryRun) build(ctx context.Context, cards []store.Contact) error {
+	if len(cards) == 0 {
 		return nil
 	}
-	hrefs := make([]string, build)
+	hrefs := make([]string, len(cards))
 	for i := range hrefs {
 		hrefs[i] = q.href(cards[i])
 	}
 	if err := q.out.prepare(ctx, hrefs); err != nil {
 		return err
 	}
-	for i, card := range cards[:build] {
+	for i, card := range cards {
 		resp, err := q.h.buildAddressObjectReportResponse(ctx, hrefs[i], card, q.reqProp, q.addressDataReq)
 		if err != nil {
 			return err
 		}
-		if q.matches < q.certain {
-			err = q.out.put(ctx, resp)
-		} else {
-			err = q.out.keep(ctx, resp)
-		}
-		if err != nil {
+		if err := q.out.put(ctx, resp); err != nil {
 			return err
 		}
-		q.matches++
 	}
-	q.matches += len(cards) - build
 	return nil
 }
 
-// buildLimit is how many leading matches get a response built: the certain
-// ones, and one pending tail response when the query looks for a match past
-// it -- the last match it looks for is only ever counted.
-func (q *addressBookQueryRun) buildLimit() int {
-	if q.stopAfter > q.certain+1 {
-		return q.certain + 1
+// includePending builds the pending match into the answer when no match
+// followed it, the only case in which the answer carries it; a query that
+// counted a further match leaves it to the truncation marker unbuilt. The
+// caller calls it once the scan is over and was not cut short by the row
+// budget, which truncates the answer too.
+func (q *addressBookQueryRun) includePending(ctx context.Context) error {
+	if q.pending == nil || q.matches != q.certain+1 {
+		return nil
 	}
-	return q.certain
+	pending := *q.pending
+	q.pending = nil
+	return q.build(ctx, []store.Contact{pending})
 }
 
 // addressBookObjectQuery answers the report RFC 6352 §8.6 serves on an address

@@ -193,12 +193,12 @@ func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID i
 	return fakeContactFields.byName(f.contacts, addressBookID, resourceName), nil
 }
 
-func (f *fakeContactRepo) ReadBodies(ctx context.Context, addressBookID int64, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
+func (f *fakeContactRepo) ReadBodies(ctx context.Context, addressBookID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Contact], error) {
 	f.batchResourceLookupCount++
 	if f.listByResourceNamesErr != nil {
 		return store.MemberBodies[store.Contact]{}, f.listByResourceNamesErr
 	}
-	bodies, size := fakeContactFields.readBodies(f.contacts, addressBookID, names, maxBytes)
+	bodies, size := fakeContactFields.readBodies(f.contacts, addressBookID, ids, maxBytes)
 	f.bodyBatchBytes = append(f.bodyBatchBytes, size)
 	return bodies, nil
 }
@@ -302,9 +302,6 @@ func (f *fakeContactRepo) pageAfter(ctx context.Context, bookID, afterID int64, 
 	})
 	var result []store.Contact
 	for i := range contacts {
-		if contacts[i].ID == 0 {
-			contacts[i].ID = int64(i + 1)
-		}
 		if contacts[i].ID <= afterID {
 			continue
 		}

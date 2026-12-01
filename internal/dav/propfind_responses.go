@@ -64,7 +64,7 @@ type propfindBuild struct {
 	r    *http.Request
 	user *store.User
 	// req is the selection; nil builds every property, unfinished but
-	// decorated, for the ACL reports that select from the result themselves.
+	// decorated.
 	req  *propfindRequest
 	mask propDecorationMask
 	// budget is nil for a build whose result is not itself the answer.
@@ -73,19 +73,16 @@ type propfindBuild struct {
 	strip func([]response)
 	// finished is how many leading responses are in final form.
 	finished int
+	// visit, when set, makes the build a candidate walk
+	// (walkPropfindCandidates): each batch is handed to visit as built and
+	// then kept as its href alone.
+	visit func(ctx context.Context, batch []response) error
 }
 
 func (h *DavServer) newPropfindBuild(r *http.Request, user *store.User, req *propfindRequest, budget propfindBudget) *propfindBuild {
 	b := &propfindBuild{h: h, r: r, user: user, req: req, mask: decorationMaskFor(req), budget: budget}
 	if budget != nil {
 		b.mask.deadBudget = budget.bytes()
-	}
-	if req != nil && req.expandXML != nil {
-		// RFC 3253 §3.8 replaces a dead property's hrefs with responses, so
-		// its stored value is not what the answer carries and cannot be
-		// measured against the budget; the responses substituted are charged
-		// as they are built instead.
-		b.mask.deadValuesSent = false
 	}
 	return b
 }
@@ -99,6 +96,21 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 		budget = h.newMultistatusByteBudget()
 	}
 	return h.newPropfindBuild(r, user, propfindReq, budget).build(ctx, reqPath, depth)
+}
+
+// walkPropfindCandidates walks the hierarchy at reqPath down to depth as a
+// PROPFIND builds it, for a report that selects among the resources there
+// rather than answering with them all. Members are read as metadata alone,
+// never their bodies, and nothing is decorated: each batch of responses is
+// handed to visit as it is built, carrying only the properties the builders
+// set, and is then kept as its href alone, so the walk holds one batch of
+// candidates however many it visits. A walk that reaches the response limit,
+// or the candidate row limit, cannot visit every candidate, and is refused
+// with errTooManyCandidateRows rather than answered from the ones it reached.
+func (h *DavServer) walkPropfindCandidates(ctx context.Context, reqPath, depth string, user *store.User, visit func(ctx context.Context, batch []response) error) error {
+	b := &propfindBuild{h: h, user: user, visit: visit}
+	_, err := b.build(ctx, reqPath, depth)
+	return err
 }
 
 func (b *propfindBuild) build(ctx context.Context, reqPath, depth string) ([]response, error) {
@@ -242,6 +254,9 @@ func (b *propfindBuild) flush(ctx context.Context, responses []response) error {
 	}
 	batch := responses[b.finished:]
 	b.finished = len(responses)
+	if b.visit != nil {
+		return b.visitBatch(ctx, responses, batch)
+	}
 	if _, exceeded := b.h.capMultistatusResponses(responses); exceeded {
 		if b.budget != nil {
 			return errMultistatusTooLarge
@@ -286,14 +301,31 @@ func (b *propfindBuild) flush(ctx context.Context, responses []response) error {
 	return nil
 }
 
+// visitBatch hands a candidate walk's batch to its visitor, then keeps each
+// response as its href and status alone: the builders read no more of a
+// response they have built than that.
+func (b *propfindBuild) visitBatch(ctx context.Context, responses, batch []response) error {
+	if _, exceeded := b.h.capMultistatusResponses(responses); exceeded || len(responses) > b.h.reportCandidateRowLimit() {
+		return errTooManyCandidateRows
+	}
+	if err := b.visit(ctx, batch); err != nil {
+		return err
+	}
+	for i := range batch {
+		batch[i] = response{Href: batch[i].Href, Status: batch[i].Status}
+	}
+	return nil
+}
+
 // dataSent reports whether the build sends the stored data of members, which
 // are then read with their bodies: a selection naming calendar-data or
 // address-data where they are properties (expand-property; PROPFIND
 // suppresses them), or none at all, which builds every property. DAV:allprop
-// strips the data, and DAV:propname sends no values.
+// strips the data, DAV:propname sends no values, and a candidate walk sends
+// nothing.
 func (b *propfindBuild) dataSent(named func(*propfindPropQuery) bool) bool {
 	if b.req == nil {
-		return true
+		return b.visit == nil
 	}
 	return !b.req.suppressData && b.req.Prop != nil && named(b.req.Prop)
 }

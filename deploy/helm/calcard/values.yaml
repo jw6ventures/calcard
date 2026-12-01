@@ -52,7 +52,8 @@ app:
     user: "postgres" # Database user.
     password: "" # Database password. Stored in a generated Secret. Ignored if existingSecret.name is set.
     sslmode: "disable" # Postgres sslmode (disable, require, verify-ca, verify-full). Use a stronger mode for external databases.
-    maxOpenConns: 25 # Maximum number of open database connections, per pod. Every pod opens its own pool, so maxOpenConns x pods, plus room for migrations and any other clients, must stay below PostgreSQL max_connections (100 by default), or put a pooler such as PgBouncer in front.
+    maxOpenConns: 25 # Maximum number of open database connections, per pod; 0 means unlimited, and 1 is refused because DAV reads need at least one connection kept free for other work. Every pod opens its own pool, so maxOpenConns x pods, plus room for migrations and any other clients, must stay below PostgreSQL max_connections (100 by default), or put a pooler such as PgBouncer in front.
+    # maxReadSnapshotConns: 20 # How many of those connections DAV reads (GET, PROPFIND, REPORT, ...) may hold at once, per pod. Must be below maxOpenConns so sign-in, writes, the web UI and readiness checks always find one. Unset: maxOpenConns less a fifth of it (20 of 25; 20 when maxOpenConns is 0).
     maxIdleConns: 10 # Maximum number of idle database connections, per pod.
     connMaxLifetime: "30m" # Maximum lifetime for a database connection.
     connectTimeout: "5s" # How long opening a database connection may take (rounded up to whole seconds). Added to the DSN as connect_timeout unless the DSN already sets one. "0" turns it off.

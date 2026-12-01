@@ -20,8 +20,8 @@ type namesCountingContactRepo struct {
 	namesRead int
 }
 
-func (r *namesCountingContactRepo) ReadBodies(ctx context.Context, addressBookID int64, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
-	bodies, err := r.fakeContactRepo.ReadBodies(ctx, addressBookID, names, maxBytes)
+func (r *namesCountingContactRepo) ReadBodies(ctx context.Context, addressBookID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Contact], error) {
+	bodies, err := r.fakeContactRepo.ReadBodies(ctx, addressBookID, ids, maxBytes)
 	r.namesRead += bodies.Read
 	return bodies, err
 }

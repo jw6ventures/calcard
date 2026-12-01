@@ -183,9 +183,9 @@ func logPerReplicaLimits(sink logging.Sink, cfg *config.Config) {
 	}
 	logging.New(sink, "Main").Info("runServer",
 		"limits per replica (each replica enforces its own; multiply by the replica count for the fleet): "+
-			"database pool max open %s, max idle %d, conn max lifetime %s; "+
+			"database pool max open %s, max idle %d, conn max lifetime %s, DAV read snapshots %d; "+
 			"rate limits per client IP: auth %s, DAV and API %s",
-		maxOpen, cfg.DB.MaxIdleConns, cfg.DB.ConnMaxLifetime,
+		maxOpen, cfg.DB.MaxIdleConns, cfg.DB.ConnMaxLifetime, cfg.DB.MaxReadSnapshotConns,
 		describeRateLimit(cfg.RateLimit.AuthRPS, cfg.RateLimit.AuthBurst), describeRateLimit(cfg.RateLimit.DAVRPS, cfg.RateLimit.DAVBurst))
 }
 

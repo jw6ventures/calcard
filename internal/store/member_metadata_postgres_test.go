@@ -57,7 +57,7 @@ func TestPostgres_MetadataReadsLeaveTheBodyOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEvents("ListChangesAfter", changes.Members, "small", "large")
-	full, err := s.Events.ReadBodies(ctx, calendarID, []string{"large"}, 1)
+	full, err := s.Events.ReadBodies(ctx, calendarID, []int64{named[0].ID}, 1)
 	if err != nil || full.Read != 1 || len(full.Members) != 1 || full.Members[0].Row.RawICAL != bodies["large"] {
 		t.Fatalf("ReadBodies = %+v, %v; want the stored body", full, err)
 	}
@@ -109,7 +109,7 @@ func TestPostgres_ContactMetadataReadsLeaveTheBodyOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkContacts("ListChangesAfter", changes.Members, "small", "large")
-	full, err := f.s.Contacts.ReadBodies(ctx, f.bookID, []string{"large"}, 1)
+	full, err := f.s.Contacts.ReadBodies(ctx, f.bookID, []int64{named[0].ID}, 1)
 	if err != nil || full.Read != 1 || len(full.Members) != 1 || full.Members[0].Row.RawVCard != bodies["large"] {
 		t.Fatalf("ReadBodies = %+v, %v; want the stored body", full, err)
 	}

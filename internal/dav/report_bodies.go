@@ -15,8 +15,11 @@ import (
 // (store.Store.ReadSnapshot, opened by serveRequest), so the metadata read,
 // the ACL entries the decision reads and the body reads all see the same
 // database state: a concurrent MOVE, rewrite or ACL change is either wholly
-// visible to the request or not at all, and a body can only belong to the
-// row its decision was taken on. A member the metadata read found is
+// visible to the request or not at all. A body read addresses each member by
+// the row id its metadata read found, not by the name it is served under, so
+// a body can only belong to the row its decision was taken on -- including a
+// legacy row with no stored resource name, which is served and authorized
+// under its UID. A member the metadata read found is
 // therefore always present in the body read; one that is missing means the
 // snapshot did not hold, and the request fails rather than omitting it (an
 // omission would also let a sync-collection token advance past it, RFC 6578
@@ -32,19 +35,22 @@ type reportMember[T any] struct {
 // memberKind adapts one kind of stored member -- events of a calendar,
 // contacts of an address book -- to the reads a REPORT makes of it.
 type memberKind[T any] struct {
-	name func(T) string
+	// id is the row id a member's metadata read found it under, which its
+	// body read addresses it by: the row the access decision was taken on,
+	// whatever resource name it is served under.
+	id func(T) int64
 	// authorize decides read on rows from the ACL entries it reads for them,
 	// returning what it made of each row.
 	authorize func(ctx context.Context, rows []T) ([]memberAccess, error)
 	// readBodies is the collection's store ReadBodies.
-	readBodies func(ctx context.Context, names []string, maxBytes int) (store.MemberBodies[T], error)
+	readBodies func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[T], error)
 }
 
 // calendarMemberKind reads the events of cal as user sees them.
 func (h *DavServer) calendarMemberKind(user *store.User, cal *store.CalendarAccess) memberKind[store.Event] {
 	collectionPath := calendarCollectionResourcePath(cal.ID)
 	return memberKind[store.Event]{
-		name: eventResourceName,
+		id: func(ev store.Event) int64 { return ev.ID },
 		authorize: func(ctx context.Context, events []store.Event) ([]memberAccess, error) {
 			entries, err := h.prefetchCalendarACLEntries(ctx, user, cal.ID, events)
 			if err != nil {
@@ -55,8 +61,8 @@ func (h *DavServer) calendarMemberKind(user *store.User, cal *store.CalendarAcce
 				return calendarPrivilegeDecisionWithDecider(cal, name, "read", decider)
 			}), nil
 		},
-		readBodies: func(ctx context.Context, names []string, maxBytes int) (store.MemberBodies[store.Event], error) {
-			return h.store.Events.ReadBodies(ctx, cal.ID, names, maxBytes)
+		readBodies: func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
+			return h.store.Events.ReadBodies(ctx, cal.ID, ids, maxBytes)
 		},
 	}
 }
@@ -65,7 +71,7 @@ func (h *DavServer) calendarMemberKind(user *store.User, cal *store.CalendarAcce
 func (h *DavServer) addressBookMemberKind(user *store.User, book *store.AddressBook) memberKind[store.Contact] {
 	collectionPath := addressBookCollectionResourcePath(book.ID)
 	return memberKind[store.Contact]{
-		name: contactResourceName,
+		id: func(c store.Contact) int64 { return c.ID },
 		authorize: func(ctx context.Context, contacts []store.Contact) ([]memberAccess, error) {
 			names := make([]string, len(contacts))
 			for i := range contacts {
@@ -80,8 +86,8 @@ func (h *DavServer) addressBookMemberKind(user *store.User, book *store.AddressB
 				return addressBookMemberAccess(name, "read", decider)
 			}), nil
 		},
-		readBodies: func(ctx context.Context, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
-			return h.store.Contacts.ReadBodies(ctx, book.ID, names, maxBytes)
+		readBodies: func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Contact], error) {
+			return h.store.Contacts.ReadBodies(ctx, book.ID, ids, maxBytes)
 		},
 	}
 }
@@ -150,16 +156,16 @@ func (s *memberBodyStream[T]) read(ctx context.Context) ([]bodyOutcome[T], error
 		return nil, err
 	}
 	end := min(len(s.members), s.next+multistatusPageSize)
-	names := make([]string, end-s.next)
-	for i := range names {
-		names[i] = s.kind.name(s.members[s.next+i].row)
+	ids := make([]int64, end-s.next)
+	for i := range ids {
+		ids[i] = s.kind.id(s.members[s.next+i].row)
 	}
-	bodies, err := s.kind.readBodies(ctx, names, s.maxBytes)
+	bodies, err := s.kind.readBodies(ctx, ids, s.maxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read member bodies: %w", err)
 	}
-	if bodies.Read < 1 || bodies.Read > len(names) {
-		return nil, fmt.Errorf("member body read settled %d of %d members", bodies.Read, len(names))
+	if bodies.Read < 1 || bodies.Read > len(ids) {
+		return nil, fmt.Errorf("member body read settled %d of %d members", bodies.Read, len(ids))
 	}
 	if len(bodies.Members) != bodies.Read {
 		return nil, fmt.Errorf("member body read found %d of %d members its snapshot listed", len(bodies.Members), bodies.Read)
@@ -167,7 +173,7 @@ func (s *memberBodyStream[T]) read(ctx context.Context) ([]bodyOutcome[T], error
 	settled := make([]bodyOutcome[T], bodies.Read)
 	for i, member := range bodies.Members {
 		if member.Ref != i {
-			return nil, fmt.Errorf("member body read missing member %q its snapshot listed", names[i])
+			return nil, fmt.Errorf("member body read missing member %d its snapshot listed", ids[i])
 		}
 		settled[i] = bodyOutcome[T]{member: s.next + i, row: member.Row}
 	}

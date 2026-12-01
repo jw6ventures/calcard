@@ -22,6 +22,8 @@ type snapshotFixture struct {
 	toPath       string
 	memberPath   string
 	originalBody string
+	// ids are a's and b's row ids, in that order.
+	ids []int64
 }
 
 func newSnapshotFixture(t *testing.T) snapshotFixture {
@@ -38,10 +40,16 @@ func newSnapshotFixture(t *testing.T) snapshotFixture {
 		originalBody: postgresCalendarObject("b", "original"),
 	}
 	f.memberPath = MemberStatePath(f.fromPath, "a")
-	for uid, body := range map[string]string{"a": postgresCalendarObject("a", "a"), "b": f.originalBody} {
-		if _, err := s.PutCalendarObject(ctx, CalendarObjectWrite{CalendarID: from, UID: uid, ResourceName: uid, RawICAL: body, ETag: "etag-" + uid}); err != nil {
+	for _, uid := range []string{"a", "b"} {
+		body := postgresCalendarObject("a", "a")
+		if uid == "b" {
+			body = f.originalBody
+		}
+		written, err := s.PutCalendarObject(ctx, CalendarObjectWrite{CalendarID: from, UID: uid, ResourceName: uid, RawICAL: body, ETag: "etag-" + uid})
+		if err != nil {
 			t.Fatalf("put %s: %v", uid, err)
 		}
+		f.ids = append(f.ids, written.Event.ID)
 	}
 	if err := s.ACLEntries.SetACL(ctx, f.fromPath, []ACLEntry{{PrincipalHref: "/dav/principals/99/", IsGrant: true, Privilege: "read"}}); err != nil {
 		t.Fatal(err)
@@ -104,7 +112,7 @@ func TestPostgres_ReadSnapshotHidesConcurrentCommits(t *testing.T) {
 			t.Fatalf("ACL entry in the snapshot = %+v; want the entries as they were", entry)
 		}
 	}
-	bodies, err := f.s.Events.ReadBodies(ctx, f.from, []string{"a", "b"}, 1<<20)
+	bodies, err := f.s.Events.ReadBodies(ctx, f.from, f.ids, 1<<20)
 	if err != nil || len(bodies.Members) != 2 || bodies.Members[1].Row.RawICAL != f.originalBody || bodies.Members[1].Row.ETag != "etag-b" {
 		t.Fatalf("bodies in the snapshot = %+v, %v; want a and b's original body", bodies, err)
 	}
@@ -145,7 +153,7 @@ func TestPostgres_ReadSnapshotUsesOneConnectionAndRefusesWrites(t *testing.T) {
 			_, err := f.s.Events.ListForCalendarPageAfter(ctx, f.from, 0, 10, EventFilter{})
 			return err
 		},
-		"Events.ReadBodies":              func() error { _, err := f.s.Events.ReadBodies(ctx, f.from, []string{"a", "b"}, 1<<20); return err },
+		"Events.ReadBodies":              func() error { _, err := f.s.Events.ReadBodies(ctx, f.from, f.ids, 1<<20); return err },
 		"Events.ListChangesAfter":        func() error { _, err := f.s.Events.ListChangesAfter(ctx, f.from, SyncCursor{}, true, 10); return err },
 		"AddressBooks.ListAccessible":    func() error { _, err := f.s.AddressBooks.ListAccessible(ctx, f.userID); return err },
 		"Contacts.ListWithBirthdays":     func() error { _, err := f.s.Contacts.ListWithBirthdaysByUserLimit(ctx, f.userID, 10); return err },
@@ -156,7 +164,7 @@ func TestPostgres_ReadSnapshotUsesOneConnectionAndRefusesWrites(t *testing.T) {
 		"Locks.ListByResourcePrefix":     func() error { _, err := f.s.Locks.ListByResourcePrefix(ctx, f.fromPath); return err },
 		"DeadProperties.ListByResources": func() error { _, err := f.s.DeadProperties.ListByResources(ctx, []string{f.fromPath}); return err },
 		"DeadProperties.Selected": func() error {
-			_, _, err := f.s.DeadProperties.ListByResourcesSelected(ctx, []string{f.fromPath}, nil, 100)
+			_, err := f.s.DeadProperties.ListByResourcesSelected(ctx, []string{f.fromPath}, nil, nil, 100)
 			return err
 		},
 		"Store.CheckLocks": func() error { return f.s.CheckLocks(ctx, []LockPrecondition{NewLockPrecondition(f.memberPath)}) },
@@ -309,7 +317,7 @@ func TestPostgres_ReadSnapshotServesConcurrentReaders(t *testing.T) {
 			return err
 		},
 		func() error {
-			bodies, err := f.s.Events.ReadBodies(ctx, f.from, []string{"a", "b"}, 1<<20)
+			bodies, err := f.s.Events.ReadBodies(ctx, f.from, f.ids, 1<<20)
 			if err == nil && len(bodies.Members) != 2 {
 				err = errors.New(strconv.Itoa(len(bodies.Members)) + " bodies")
 			}

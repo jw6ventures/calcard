@@ -112,20 +112,28 @@ func (f *fakeContactRepo) ListByResourceNames(ctx context.Context, bookID int64,
 	return out, nil
 }
 
-// ReadBodies reads the named members with their bodies; the fake applies no
-// byte cap.
-func (f *fakeContactRepo) ReadBodies(ctx context.Context, collectionID int64, names []string, _ int) (store.MemberBodies[store.Contact], error) {
-	result := store.MemberBodies[store.Contact]{Read: len(names)}
-	for i, name := range names {
-		found, err := f.ListByResourceNames(ctx, collectionID, []string{name})
-		if err != nil {
-			return store.MemberBodies[store.Contact]{}, err
-		}
-		for _, row := range found {
-			result.Members = append(result.Members, store.BoundMember[store.Contact]{Ref: i, Row: row})
+// ReadBodies reads the members ids identify with their bodies; the fake
+// applies no byte cap.
+func (f *fakeContactRepo) ReadBodies(ctx context.Context, collectionID int64, ids []int64, _ int) (store.MemberBodies[store.Contact], error) {
+	rows, err := f.ListForBook(ctx, collectionID)
+	if err != nil {
+		return store.MemberBodies[store.Contact]{}, err
+	}
+	return fakeMemberBodies(rows, ids, func(c store.Contact) int64 { return c.ID }), nil
+}
+
+// fakeMemberBodies settles ids against a collection's rows, in id order.
+func fakeMemberBodies[T any](rows []T, ids []int64, id func(T) int64) store.MemberBodies[T] {
+	result := store.MemberBodies[T]{Read: len(ids)}
+	for i, want := range ids {
+		for _, row := range rows {
+			if id(row) == want {
+				result.Members = append(result.Members, store.BoundMember[T]{Ref: i, Row: row})
+				break
+			}
 		}
 	}
-	return result, nil
+	return result
 }
 
 // ListMetadataByResourceNames reads ListByResourceNames' contacts without

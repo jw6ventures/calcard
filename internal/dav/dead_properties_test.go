@@ -18,9 +18,10 @@ import (
 
 type fakeDeadPropertyRepo struct {
 	properties map[string]map[string]store.DeadProperty
-	// listCalls counts every read, ListByResources and
-	// ListByResourcesSelected alike.
-	listCalls int
+	// listCalls counts every read, ListByResources, ListNamesByResources and
+	// ListByResourcesSelected alike; namesCalls counts ListNamesByResources.
+	listCalls  int
+	namesCalls int
 	// selectedNames and selectedMaxBytes record, per ListByResourcesSelected
 	// call, the names and byte cap it was given; returnedBytes sums the value
 	// octets the calls returned.
@@ -31,10 +32,11 @@ type fakeDeadPropertyRepo struct {
 }
 
 // ListByResourcesSelected reads as the store does: the properties of paths
-// in path order, then by namespace and local name, only those names selects
-// (nil selects all), stopping before the first whose value would take the
-// summed octets past maxBytes (<= 0: no cap) and reporting truncated then.
-func (f *fakeDeadPropertyRepo) ListByResourcesSelected(_ context.Context, paths []string, names []store.QName, maxBytes int) (map[string][]store.DeadProperty, bool, error) {
+// in order of each path's first position, then by namespace and local name,
+// only those names selects (nil selects all), starting after after when set,
+// and stopping before the first whose value would take the summed octets past
+// maxBytes (<= 0: no cap), reporting it left out then.
+func (f *fakeDeadPropertyRepo) ListByResourcesSelected(_ context.Context, paths []string, names []store.QName, after *store.DeadProperty, maxBytes int) (store.DeadPropertyPage, error) {
 	f.listCalls++
 	f.selectedNames = append(f.selectedNames, names)
 	f.selectedMaxBytes = append(f.selectedMaxBytes, maxBytes)
@@ -49,9 +51,15 @@ func (f *fakeDeadPropertyRepo) ListByResourcesSelected(_ context.Context, paths 
 		}
 		return false
 	}
-	result := make(map[string][]store.DeadProperty)
+	page := store.DeadPropertyPage{NextSize: -1}
 	total := 0
+	seen := map[string]bool{}
+	started := after == nil
 	for _, resourcePath := range paths {
+		if seen[resourcePath] {
+			continue
+		}
+		seen[resourcePath] = true
 		var matched []store.DeadProperty
 		for _, property := range f.properties[resourcePath] {
 			if selected(property) {
@@ -65,15 +73,34 @@ func (f *fakeDeadPropertyRepo) ListByResourcesSelected(_ context.Context, paths 
 			return matched[i].LocalName < matched[j].LocalName
 		})
 		for _, property := range matched {
+			if !started {
+				started = property.ResourcePath == after.ResourcePath && property.NamespaceURI == after.NamespaceURI && property.LocalName == after.LocalName
+				continue
+			}
 			if maxBytes > 0 && total+len(property.InnerXML) > maxBytes {
-				return result, true, nil
+				page.Truncated, page.NextSize = true, len(property.InnerXML)
+				return page, nil
 			}
 			total += len(property.InnerXML)
 			f.returnedBytes += len(property.InnerXML)
+			page.Properties = append(page.Properties, property)
+		}
+	}
+	return page, nil
+}
+
+// ListNamesByResources returns the properties of paths without their values.
+func (f *fakeDeadPropertyRepo) ListNamesByResources(_ context.Context, paths []string) (map[string][]store.DeadProperty, error) {
+	f.listCalls++
+	f.namesCalls++
+	result := map[string][]store.DeadProperty{}
+	for _, resourcePath := range paths {
+		for _, property := range f.properties[resourcePath] {
+			property.InnerXML = ""
 			result[resourcePath] = append(result[resourcePath], property)
 		}
 	}
-	return result, false, nil
+	return result, nil
 }
 
 func TestMoveDeleteDeadPropertyLifecycle(t *testing.T) {

@@ -1,7 +1,10 @@
 package dav
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -88,5 +91,71 @@ func TestPrincipalMatchRefusesMalformedRequests(t *testing.T) {
 				t.Fatalf("REPORT = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
 			}
 		})
+	}
+}
+
+// delegateMembersServer is largeEventsServer with a urn:x delegate dead
+// property on every member, naming user 1's principal on the odd ones and
+// user 2's on the even ones, and a 4 KiB urn:x other no match compares.
+func delegateMembersServer(count, size int) (*DavServer, *store.User, *fakeEventRepo, *fakeDeadPropertyRepo) {
+	h, user, events := largeEventsServer(count, size)
+	dead := &fakeDeadPropertyRepo{properties: map[string]map[string]store.DeadProperty{}}
+	for i := 1; i <= count; i++ {
+		path := fmt.Sprintf("/dav/calendars/1/event-%03d", i)
+		principal := "/dav/principals/2/"
+		if i%2 == 1 {
+			principal = "/dav/principals/1/"
+		}
+		dead.properties[path] = map[string]store.DeadProperty{
+			"urn:x\x00delegate": {ResourcePath: path, NamespaceURI: "urn:x", LocalName: "delegate", InnerXML: `<D:href xmlns:D="DAV:">` + principal + `</D:href>`},
+			"urn:x\x00other":    {ResourcePath: path, NamespaceURI: "urn:x", LocalName: "other", InnerXML: strings.Repeat("o", 4096)},
+		}
+	}
+	h.store.DeadProperties = dead
+	return h, user, events, dead
+}
+
+const delegateMatchBody = `<D:principal-match xmlns:D="DAV:" xmlns:X="urn:x"><D:principal-property><X:delegate/></D:principal-property><D:prop><D:getetag/></D:prop></D:principal-match>`
+
+// principal-match (RFC 3744 §9.3) walks every member of the Request-URI at
+// any depth but answers only the matches. It reads what matching compares --
+// here the delegate property, and no member body or other dead property --
+// builds only the matches, with only the properties requested, and charges
+// them to the multistatus byte budget as it goes: past the ceiling it stops
+// with 507 rather than walking the rest of the collection first.
+func TestPrincipalMatchReadsOnlyWhatMatchingAndTheAnswerNeed(t *testing.T) {
+	h, user, events, dead := delegateMembersServer(40, 16<<10)
+	ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "0", delegateMatchBody))
+	var want []string
+	for i := 1; i <= 40; i += 2 {
+		want = append(want, fmt.Sprintf("/dav/calendars/1/event-%03d.ics", i))
+	}
+	ms.assertHrefs(t, want...)
+	match := ms.responseForHref(t, want[0])
+	match.assertPropStatus(t, davQN("getetag"), http.StatusOK)
+	if names := match.propNames(); len(names) != 1 {
+		t.Errorf("match carries %v, want the requested getetag alone", names)
+	}
+	if len(events.bodyBatchBytes) != 0 || events.bodyPageLookupCount != 0 {
+		t.Fatalf("member bodies read: %d body batches, %d pages with bodies; want metadata alone", len(events.bodyBatchBytes), events.bodyPageLookupCount)
+	}
+	delegate := []store.QName{{NamespaceURI: "urn:x", LocalName: "delegate"}}
+	for i, names := range dead.selectedNames {
+		if !slices.Equal(names, delegate) {
+			t.Fatalf("dead property read %d selected %v, want only %v", i, names, delegate)
+		}
+	}
+	if valueBytes := len(`<D:href xmlns:D="DAV:">/dav/principals/1/</D:href>`); dead.returnedBytes != 40*valueBytes {
+		t.Fatalf("dead property values read = %d octets, want the 40 delegates alone (%d)", dead.returnedBytes, 40*valueBytes)
+	}
+
+	// Matches past the ceiling stop the walk at the first page of members.
+	h, user, events, _ = delegateMembersServer(3*multistatusPageSize, 0)
+	h.cfg = byteBudgetConfig(8 << 10)
+	if rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "0", delegateMatchBody); rr.Code != http.StatusInsufficientStorage {
+		t.Fatalf("status = %d, want 507 past the ceiling: %.300s", rr.Code, rr.Body.String())
+	}
+	if events.metadataLookupCount != 1 {
+		t.Fatalf("member pages walked = %d, want the first alone", events.metadataLookupCount)
 	}
 }

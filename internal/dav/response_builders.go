@@ -417,17 +417,6 @@ func (b *reportResponseBuilder) add(ctx context.Context, batch []response) error
 	return nil
 }
 
-// keep finishes resp and keeps it uncharged: a response the answer may still
-// trim away, which the encoder's ceiling bounds if it stays.
-func (b *reportResponseBuilder) keep(ctx context.Context, resp response) error {
-	finished, err := b.finish(ctx, resp)
-	if err != nil {
-		return err
-	}
-	b.responses = append(b.responses, finished)
-	return nil
-}
-
 func addressBookResourceResponsesLimit(base string, contacts []store.Contact, limit int) []response {
 	baseHref := strings.TrimSuffix(base, "/") + "/"
 	if limit <= 0 {

@@ -11,25 +11,34 @@ import (
 )
 
 // vanishingEventRepo and vanishingContactRepo delete every member a body
-// read names just before reading it: a body read that no longer finds rows
-// the request's metadata read listed, which a store read snapshot never
+// read addresses just before reading it: a body read that no longer finds
+// rows the request's metadata read listed, which a store read snapshot never
 // gives and so can only mean the snapshot did not hold.
 type vanishingEventRepo struct{ *fakeEventRepo }
 
-func (r vanishingEventRepo) ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (store.MemberBodies[store.Event], error) {
-	for _, name := range names {
-		delete(r.events, r.key(calendarID, name))
-	}
-	return r.fakeEventRepo.ReadBodies(ctx, calendarID, names, maxBytes)
+func (r vanishingEventRepo) ReadBodies(ctx context.Context, calendarID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
+	deleteListed(r.events, ids, func(ev store.Event) int64 { return ev.ID })
+	return r.fakeEventRepo.ReadBodies(ctx, calendarID, ids, maxBytes)
 }
 
 type vanishingContactRepo struct{ *fakeContactRepo }
 
-func (r vanishingContactRepo) ReadBodies(ctx context.Context, bookID int64, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
-	for _, name := range names {
-		delete(r.contacts, r.key(bookID, name))
+func (r vanishingContactRepo) ReadBodies(ctx context.Context, bookID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Contact], error) {
+	deleteListed(r.contacts, ids, func(c store.Contact) int64 { return c.ID })
+	return r.fakeContactRepo.ReadBodies(ctx, bookID, ids, maxBytes)
+}
+
+// deleteListed deletes the rows whose ids are listed.
+func deleteListed[T any](rows map[string]*T, ids []int64, id func(T) int64) {
+	listed := make(map[int64]bool, len(ids))
+	for _, i := range ids {
+		listed[i] = true
 	}
-	return r.fakeContactRepo.ReadBodies(ctx, bookID, names, maxBytes)
+	for key, row := range rows {
+		if listed[id(*row)] {
+			delete(rows, key)
+		}
+	}
 }
 
 // A member the metadata read listed and the body read cannot find is a

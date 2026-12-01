@@ -193,9 +193,13 @@ func newRewritingEventRepo(inner *fakeEventRepo, afterMetadata bool) *rewritingE
 	return &rewritingEventRepo{fakeEventRepo: inner, afterMetadata: afterMetadata, bodyReads: map[string]int{}, metadataReads: map[string]int{}}
 }
 
-func (r *rewritingEventRepo) ReadBodies(ctx context.Context, calendarID int64, names []string, maxBytes int) (store.MemberBodies[store.Event], error) {
-	bodies, err := r.fakeEventRepo.ReadBodies(ctx, calendarID, names, maxBytes)
-	r.rewrite(calendarID, names[:bodies.Read], r.bodyReads, true)
+func (r *rewritingEventRepo) ReadBodies(ctx context.Context, calendarID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
+	bodies, err := r.fakeEventRepo.ReadBodies(ctx, calendarID, ids, maxBytes)
+	names := make([]string, len(bodies.Members))
+	for i, member := range bodies.Members {
+		names[i] = eventResourceName(member.Row)
+	}
+	r.rewrite(calendarID, names, r.bodyReads, true)
 	return bodies, err
 }
 
@@ -403,9 +407,13 @@ type rewritingContactRepo struct {
 	metadataReads map[string]int
 }
 
-func (r *rewritingContactRepo) ReadBodies(ctx context.Context, bookID int64, names []string, maxBytes int) (store.MemberBodies[store.Contact], error) {
-	bodies, err := r.fakeContactRepo.ReadBodies(ctx, bookID, names, maxBytes)
-	r.rewrite(bookID, names[:bodies.Read], r.bodyReads, true)
+func (r *rewritingContactRepo) ReadBodies(ctx context.Context, bookID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Contact], error) {
+	bodies, err := r.fakeContactRepo.ReadBodies(ctx, bookID, ids, maxBytes)
+	names := make([]string, len(bodies.Members))
+	for i, member := range bodies.Members {
+		names[i] = contactResourceName(member.Row)
+	}
+	r.rewrite(bookID, names, r.bodyReads, true)
 	return bodies, err
 }
 

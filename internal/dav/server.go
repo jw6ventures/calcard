@@ -36,6 +36,9 @@ type DavServer struct {
 	publishedOnce sync.Once
 	published     authority
 	publishedOK   bool
+
+	snapshotSlotsOnce sync.Once
+	snapshotSlots     chan struct{}
 }
 
 // NewDavServer creates a DAV server with the Community DAV modules and any
@@ -140,15 +143,16 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	// Every read an authenticated read request makes runs in one read-only
 	// snapshot, so its access decisions and the data it returns under them
 	// come from one database state: a concurrent MOVE or ACL change is seen
-	// by the whole request or by none of it. Writes are never wrapped.
+	// by the whole request or by none of it. Writes are never wrapped. The
+	// snapshot's connection is held only while the request reads the
+	// database (beginReadSnapshot).
 	if authenticated && readSnapshotMethod(r.Method) {
-		ctx, release, err := h.store.ReadSnapshot(r.Context())
-		if err != nil {
-			writeServerFailure(w, err, "failed to open read snapshot")
+		var done func()
+		var ok bool
+		if w, r, done, ok = h.beginReadSnapshot(w, r); !ok {
 			return
 		}
-		defer release()
-		r = r.WithContext(ctx)
+		defer done()
 	}
 	if err := h.resolvePrimaryMemberName(r); err != nil {
 		writeServerFailure(w, err, "failed to resolve resource")

@@ -359,60 +359,133 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 		writeDAVError(w, http.StatusForbidden, "supported-report")
 		return
 	}
-	candidates, err := h.buildPropfindResponses(r.Context(), nil, cleanPath, "infinity", user, nil)
+	responses, err := h.principalMatchResponses(r, user, cleanPath, request)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden):
 			http.Error(w, "not found", http.StatusNotFound)
-		case errors.Is(err, errTooManyCandidateRows):
+		case errors.Is(err, errTooManyCandidateRows) || errors.Is(err, errMultistatusTooLarge):
 			writeInsufficientStorage(w)
 		default:
-			writeServerFailure(w, err, "failed to enumerate collection")
+			writeServerFailure(w, err, "failed to build principal-match response")
 		}
-		return
-	}
-	requestHref := ensureCollectionHref(cleanDAVPath(cleanPath))
-	currentPrincipal := ensureCollectionHref(h.principalURL(user))
-	responses := make([]response, 0, len(candidates))
-	for _, candidate := range candidates {
-		if ensureCollectionHref(normalizeDAVHref(candidate.Href)) == requestHref {
-			continue
-		}
-		matched := false
-		if request.Self != nil {
-			matched = propfindKindOf(candidate) == kindPrincipal && ensureCollectionHref(normalizeDAVHref(candidate.Href)) == currentPrincipal
-		} else {
-			principalHrefs, err := h.principalPropertyHrefs(r.Context(), user, candidate, request.PrincipalProperty.Properties[0].XMLName)
-			if err != nil {
-				writeServerFailure(w, err, "failed to resolve principal property")
-				return
-			}
-			for _, principalHref := range principalHrefs {
-				matched = matched || ensureCollectionHref(normalizeDAVHref(principalHref)) == currentPrincipal
-			}
-		}
-		if !matched {
-			continue
-		}
-		if request.Prop == nil {
-			responses = append(responses, response{Href: candidate.Href, Status: httpStatusOK})
-		} else {
-			responses = append(responses, candidate)
-		}
-	}
-	responses, err = h.selectACLReportProperties(r, user, responses, request.Prop)
-	if err != nil {
-		writeServerFailure(w, err, "failed to build principal-match response")
 		return
 	}
 	h.writeReportMultiStatus(w, r, "principal-match", responses, "")
 }
 
+// principalMatchResponses answers principal-match (RFC 3744 §9.3) over the
+// members of cleanPath at any depth. The members are walked as metadata
+// (walkPropfindCandidates) and matched a batch at a time, reading for each
+// only what the match compares: nothing for DAV:self and DAV:principal-URL,
+// which the resource type and href decide, the owner for DAV:owner, and for a
+// dead property its value alone, capped at the multistatus ceiling in stored
+// octets across the report. Only a match is built into an answer, with only
+// the properties the request names, and charged to the multistatus byte
+// budget as it is, so the report holds one batch of candidates and the
+// answer, which stops at the ceiling with errMultistatusTooLarge.
+func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, cleanPath string, request principalMatchRequest) ([]response, error) {
+	requestHref := ensureCollectionHref(cleanDAVPath(cleanPath))
+	currentPrincipal := ensureCollectionHref(h.principalURL(user))
+	var property xml.Name
+	sourceMask := propDecorationMask{}
+	if request.PrincipalProperty != nil {
+		property = request.PrincipalProperty.Properties[0].XMLName
+		if property != davReportName("owner") && property != davReportName("principal-URL") {
+			_, maxBytes := h.multistatusLimits()
+			if maxBytes <= 0 {
+				maxBytes = defaultMaxMultistatusBytes
+			}
+			sourceMask = propDecorationMask{
+				deadProperties: true,
+				deadNames:      []store.QName{{NamespaceURI: property.Space, LocalName: property.Local}},
+				deadSelected:   true,
+				deadSources:    &multistatusByteBudget{remaining: maxBytes},
+			}
+		}
+	}
+	budget := h.newMultistatusByteBudget()
+	var selection *propfindRequest
+	mask := propDecorationMask{}
+	if request.Prop != nil {
+		selection = &propfindRequest{Prop: &propfindPropQuery{propertySelection: request.Prop.propertySelection}}
+		mask = decorationMaskFor(selection)
+		mask.deadBudget = budget
+	}
+	responses := []response{}
+	err := h.walkPropfindCandidates(r.Context(), cleanPath, "infinity", user, func(ctx context.Context, batch []response) error {
+		var dead map[string][]store.DeadProperty
+		if sourceMask.deadProperties {
+			var err error
+			dead, err = h.deadPropertiesForResponses(ctx, user, batch, sourceMask)
+			if err != nil {
+				return err
+			}
+		}
+		var matches []response
+		for _, candidate := range batch {
+			href := ensureCollectionHref(normalizeDAVHref(candidate.Href))
+			if href == requestHref || len(candidate.Propstat) == 0 {
+				continue
+			}
+			var principalHrefs []string
+			if request.Self != nil {
+				if propfindKindOf(candidate) == kindPrincipal {
+					principalHrefs = []string{candidate.Href}
+				}
+			} else {
+				var err error
+				principalHrefs, err = h.principalPropertyHrefs(ctx, user, candidate, property, dead)
+				if err != nil {
+					return err
+				}
+			}
+			matched := false
+			for _, principalHref := range principalHrefs {
+				matched = matched || ensureCollectionHref(normalizeDAVHref(principalHref)) == currentPrincipal
+			}
+			if !matched {
+				continue
+			}
+			if selection == nil {
+				matches = append(matches, response{Href: candidate.Href, Status: httpStatusOK})
+			} else {
+				matches = append(matches, candidate)
+			}
+		}
+		if len(matches) == 0 {
+			return nil
+		}
+		if selection != nil {
+			if err := h.decoratePropfindResponses(ctx, r, user, matches, mask); err != nil {
+				return err
+			}
+			for i := range matches {
+				filtered, err := filterPropfindResponse(ctx, matches[i], selection)
+				if err != nil {
+					return err
+				}
+				matches[i] = filtered
+			}
+		}
+		if err := budget.keep(matches, budget.mark()); err != nil {
+			return err
+		}
+		responses = append(responses, matches...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return responses, nil
+}
+
 // principalPropertyHrefs returns the hrefs the candidate's property holds,
 // which principal-match compares with the requester's principal: DAV:owner,
 // DAV:principal-URL on a principal, or the DAV:href children of a dead
-// property (RFC 3744 §9.3 names any property whose value is a principal href).
-func (h *DavServer) principalPropertyHrefs(ctx context.Context, user *store.User, candidate response, property xml.Name) ([]string, error) {
+// property (RFC 3744 §9.3 names any property whose value is a principal href),
+// read from dead, keyed by canonical resource path.
+func (h *DavServer) principalPropertyHrefs(ctx context.Context, user *store.User, candidate response, property xml.Name, dead map[string][]store.DeadProperty) ([]string, error) {
 	switch property {
 	case davReportName("owner"):
 		owner, err := h.ownerPrincipalForPath(ctx, user, candidate.Href)
@@ -423,12 +496,16 @@ func (h *DavServer) principalPropertyHrefs(ctx context.Context, user *store.User
 		}
 		return nil, nil
 	}
-	for _, stat := range candidate.Propstat {
-		if stat.Status != httpStatusOK {
-			continue
-		}
-		if dead, ok := stat.Prop.customXMLProperty(property); ok {
-			return xmlPropertyHrefs(dead)
+	if len(dead) == 0 {
+		return nil, nil
+	}
+	resourcePath := normalizeDAVHref(candidate.Href)
+	if canonicalPath, err := h.canonicalDAVPath(ctx, user, resourcePath); err == nil && canonicalPath != "" {
+		resourcePath = canonicalPath
+	}
+	for _, stored := range dead[resourcePath] {
+		if stored.NamespaceURI == property.Space && stored.LocalName == property.Local {
+			return xmlPropertyHrefs(XMLProperty{Name: property, Value: rawXMLValue(stored.InnerXML)})
 		}
 	}
 	return nil, nil
@@ -478,12 +555,18 @@ func (h *DavServer) reportPrincipalPropertySearch(w http.ResponseWriter, r *http
 		http.Error(w, "invalid principal-property-search test", http.StatusBadRequest)
 		return
 	}
-	targetResponses, err := h.buildPropfindResponses(r.Context(), r, cleanPath, "0", user, nil)
+	// The target is resolved as a Depth: 0 PROPFIND would, without decorating
+	// it: the search answers from the principals alone.
+	targetFound := false
+	err = h.walkPropfindCandidates(r.Context(), cleanPath, "0", user, func(_ context.Context, batch []response) error {
+		targetFound = targetFound || len(batch) > 0
+		return nil
+	})
 	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, errForbidden) {
 		writeServerFailure(w, err, "failed to resolve report target")
 		return
 	}
-	if err != nil || len(targetResponses) == 0 {
+	if err != nil || !targetFound {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}

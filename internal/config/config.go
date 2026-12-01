@@ -28,6 +28,14 @@ type Config struct {
 		// fails a new connection instead of holding it open for as long as the
 		// server stays hung. Zero leaves the DSN unbounded.
 		ConnectTimeout time.Duration
+		// MaxReadSnapshotConns is how many pool connections DAV read
+		// snapshots -- the one read-only transaction each authenticated GET,
+		// HEAD, OPTIONS, PROPFIND or REPORT reads in -- may hold at once.
+		// It stays below MaxOpenConns, so a burst of DAV reads leaves the
+		// rest of the pool to sign-in, writes, the UI and API, and the
+		// readiness check; a read past it waits for a slot under its own
+		// deadline and is answered 503 when none frees in time.
+		MaxReadSnapshotConns int
 	}
 
 	HTTP struct {
@@ -160,6 +168,10 @@ func Load() (*Config, error) {
 	cfg.DB.DSN = os.Getenv("APP_DB_DSN")
 	var err error
 	cfg.DB.MaxOpenConns, err = getenvIntDefault("APP_DB_MAX_OPEN_CONNS", 25)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DB.MaxReadSnapshotConns, err = getenvReadSnapshotConns(cfg.DB.MaxOpenConns)
 	if err != nil {
 		return nil, err
 	}
@@ -464,6 +476,47 @@ func getenvBurstDefault(key string, def int) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
 		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return n, nil
+}
+
+// DefaultReadSnapshotConnsUnboundedPool caps DAV read snapshots when
+// APP_DB_MAX_OPEN_CONNS is 0 (no pool limit): the cap the default pool of 25
+// gets, so an unbounded pool still never has every one of a burst of DAV
+// reads holding a PostgreSQL connection at once.
+const DefaultReadSnapshotConnsUnboundedPool = 20
+
+// defaultReadSnapshotConns leaves a fifth of a bounded pool, and at least one
+// connection, to everything that is not a DAV read: 20 of the default 25.
+func defaultReadSnapshotConns(maxOpenConns int) int {
+	if maxOpenConns <= 0 {
+		return DefaultReadSnapshotConnsUnboundedPool
+	}
+	return maxOpenConns - max(1, maxOpenConns/5)
+}
+
+// getenvReadSnapshotConns reads APP_DB_MAX_READ_SNAPSHOT_CONNS, the number of
+// pool connections DAV read snapshots may hold at once. It must be positive
+// and, for a bounded pool, below APP_DB_MAX_OPEN_CONNS: a snapshot holds its
+// connection while the request reads, so a cap at the pool size would let a
+// burst of DAV reads leave sign-in, writes and the readiness check waiting
+// for a connection. A pool of one connection has no room for both and is
+// refused.
+func getenvReadSnapshotConns(maxOpenConns int) (int, error) {
+	const key = "APP_DB_MAX_READ_SNAPSHOT_CONNS"
+	if maxOpenConns == 1 {
+		return 0, errors.New("APP_DB_MAX_OPEN_CONNS must be 0 (no limit) or at least 2: DAV reads may hold all but one connection, and one must stay free for sign-in, writes and readiness checks")
+	}
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return defaultReadSnapshotConns(maxOpenConns), nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	if maxOpenConns > 0 && n >= maxOpenConns {
+		return 0, fmt.Errorf("%s (%d) must be below APP_DB_MAX_OPEN_CONNS (%d), so DAV reads never hold every database connection", key, n, maxOpenConns)
 	}
 	return n, nil
 }
