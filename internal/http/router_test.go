@@ -142,8 +142,8 @@ func TestAPIDoesNotHonourAFormMethodOverride(t *testing.T) {
 			defer db.Close()
 			now := time.Now()
 			mock.ExpectQuery("FROM users WHERE primary_email").WithArgs(email).WillReturnRows(
-				sqlmock.NewRows([]string{"id", "oauth_subject", "primary_email", "full_name", "first_name", "created_at", "last_login_at", "onboarding_completed_at"}).
-					AddRow(int64(1), "subject", email, "", "", now, now, now))
+				sqlmock.NewRows([]string{"id", "oauth_subject", "primary_email", "full_name", "first_name", "created_at", "last_login_at", "onboarding_completed_at", "week_start"}).
+					AddRow(int64(1), "subject", email, "", "", now, now, now, 0))
 			mock.ExpectQuery("FROM app_passwords").WithArgs(int64(1)).WillReturnRows(
 				sqlmock.NewRows([]string{"id", "user_id", "label", "token_hash", "digest_md5_ha1", "digest_sha256_ha1", "created_at", "expires_at", "revoked_at", "last_used_at"}).
 					AddRow(int64(1), int64(1), "client", string(hash), nil, nil, now, nil, nil, now))
@@ -285,8 +285,8 @@ func TestUIFormMethodOverrideReachesTheHandlerItNames(t *testing.T) {
 			sqlmock.NewRows([]string{"id", "user_id", "user_agent", "ip_address", "created_at", "expires_at", "last_seen_at"}).
 				AddRow("session-1", int64(1), nil, nil, now, now.Add(time.Hour), now))
 		mock.ExpectQuery("FROM users WHERE id").WithArgs(int64(1)).WillReturnRows(
-			sqlmock.NewRows([]string{"id", "oauth_subject", "primary_email", "full_name", "first_name", "created_at", "last_login_at", "onboarding_completed_at"}).
-				AddRow(int64(1), "subject", "user@example.com", "", "", now, now, now))
+			sqlmock.NewRows([]string{"id", "oauth_subject", "primary_email", "full_name", "first_name", "created_at", "last_login_at", "onboarding_completed_at", "week_start"}).
+				AddRow(int64(1), "subject", "user@example.com", "", "", now, now, now, 0))
 	}
 	postForm := func(target, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader("_csrf=csrf-token&"+body))
