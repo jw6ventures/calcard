@@ -86,16 +86,32 @@ func readDAVBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte
 	if r.ContentLength > maxBytes {
 		return nil, errRequestTooLarge
 	}
-	// A read's body is already in memory (bufferRequestBody), charged to the
-	// server's buffered-body budget; it is handed over as it is rather than
-	// copied, so the request holds it once.
-	if buffered, ok := r.Body.(*bufferedBody); ok {
-		body := buffered.take()
-		if int64(len(body)) > maxBytes {
-			return nil, errRequestTooLarge
+	// An authenticated request's body is read into memory under the body
+	// admission: a read's before its handler runs (admitRequestBody), a
+	// built-in write's here, at its first read (admittingBody). It is handed
+	// over as it is rather than copied, so the request holds it once. Only a
+	// request the server did not admit -- one without a user, or a handler
+	// called directly -- reads its body through the limit below.
+	var body []byte
+	switch b := r.Body.(type) {
+	case *bufferedBody:
+		body = b.take()
+	case *admittingBody:
+		var err error
+		if body, err = b.take(); err != nil {
+			return nil, err
 		}
-		return body, nil
+	default:
+		return readLimitedBody(w, r, maxBytes)
 	}
+	if int64(len(body)) > maxBytes {
+		return nil, errRequestTooLarge
+	}
+	return body, nil
+}
+
+// readLimitedBody reads a body the admission did not, up to maxBytes.
+func readLimitedBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
 	limitedBody := http.MaxBytesReader(w, r.Body, maxBytes)
 	body, err := io.ReadAll(limitedBody)
 	if err != nil {

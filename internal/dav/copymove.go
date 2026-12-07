@@ -513,6 +513,11 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 			http.Error(w, "resource state changed", http.StatusPreconditionFailed)
 			return
 		}
+		if errors.Is(err, store.ErrDeadPropertyQuota) {
+			// RFC 4918 §11.5, as for a calendar object's copy.
+			writeInsufficientStorage(w)
+			return
+		}
 		writeServerFailure(w, err, "failed to copy contact")
 		return
 	}
@@ -785,6 +790,11 @@ func (h *DavServer) writeCalendarTransferError(w http.ResponseWriter, r *http.Re
 		return true
 	case errors.Is(err, store.ErrConflict):
 		h.writeCalendarCopyMoveConflict(w, r, calendarID, resourceName, uid)
+		return true
+	case errors.Is(err, store.ErrDeadPropertyQuota):
+		// RFC 4918 §11.5: the copy's dead properties would pass the
+		// per-resource quotas, which the server lacks the space to record.
+		writeInsufficientStorage(w)
 		return true
 	default:
 		return false

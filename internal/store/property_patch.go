@@ -25,7 +25,7 @@ func (s *Store) PatchCalendarProperties(ctx context.Context, calendarID int64, p
 		return nil
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func (s *Store) PatchAddressBookProperties(ctx context.Context, addressBookID in
 		return nil
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (s *Store) PatchObjectDeadProperties(ctx context.Context, kind string, coll
 		}
 		return s.DeadProperties.Apply(ctx, resourcePath, dead)
 	}
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return err
 	}

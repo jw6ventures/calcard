@@ -1146,7 +1146,6 @@ func TestStoreCreateCalendarAndStateRunsInSingleTransaction(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
 		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	expectDeadPropertyUsage(mock, "/dav/calendars/12", 1, int64(len("urn:example:custom")+len("note")+len("keep")))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
 		WithArgs("/dav/calendars/12").
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -1293,7 +1292,6 @@ func TestStoreCreateCalendarAndStateRollsBackDeadPropertiesWhenLockRebindFails(t
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
 		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	expectDeadPropertyUsage(mock, "/dav/calendars/12", 1, int64(len("urn:example:custom")+len("note")+len("keep")))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
 		WithArgs("/dav/calendars/12").
 		WillReturnError(errors.New("lock rebind failed"))
@@ -2615,7 +2613,7 @@ func TestTransferContactMissingSourceState(t *testing.T) {
 			t.Errorf("missing source panicked: %v", value)
 		}
 	}()
-	_, _, err = transferContactTx(context.Background(), tx, contactTransferMove, 7, 8, "missing", "missing", "", ContactTransferExpectation{})
+	_, _, err = transferContactTx(context.Background(), tx, contactTransferMove, 7, 8, "missing", "missing", "", "", ContactTransferExpectation{})
 	if !errors.Is(err, ErrResourceStateChanged) {
 		t.Fatalf("error = %v, want ErrResourceStateChanged", err)
 	}

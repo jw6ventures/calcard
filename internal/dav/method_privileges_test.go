@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
+	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -1486,7 +1487,10 @@ func TestLockOfAnExistingObjectNeedsWriteContentWhateverItsExtensionCase(t *test
 
 // A refused PUT is refused before its body is read or checked, so neither the
 // body's size nor its content can make a refusal differ by whether the object
-// exists; a principal that may write meets the lock before the body.
+// exists; a principal that may write meets the lock before the body. The body
+// is not even admitted first: a body whose read would fail never is read, so
+// a client that may not write is never invited to send it, and holds none of
+// the buffered-body budget.
 func TestPutIsAuthorizedAndLockCheckedBeforeItsBody(t *testing.T) {
 	const ownerToken = "opaquelocktoken:owner"
 	stranger := &store.User{ID: 2}
@@ -1508,6 +1512,10 @@ func TestPutIsAuthorizedAndLockCheckedBeforeItsBody(t *testing.T) {
 				{name: "invalid body", configure: func(r *http.Request) {
 					r.Body = io.NopCloser(strings.NewReader("not an object"))
 					r.ContentLength = int64(len("not an object"))
+				}},
+				{name: "never read", configure: func(r *http.Request) {
+					r.Body = panickingBody{}
+					r.ContentLength = 100
 				}},
 			} {
 				t.Run(d.name+"/"+name+"/"+body.name+"/stranger", func(t *testing.T) {
@@ -1538,6 +1546,77 @@ func TestPutIsAuthorizedAndLockCheckedBeforeItsBody(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// An authorized PUT whose body finds no room in the buffered-body budget
+// before its admission deadline is answered 503 with Retry-After, and with
+// Connection: close, its body unread.
+func TestAuthorizedPutWaitingForBodyMemoryIsRefused503(t *testing.T) {
+	editor := &store.User{ID: 3}
+	for _, d := range objectWriteDomains {
+		t.Run(d.name, func(t *testing.T) {
+			grants := []store.ACLEntry{
+				{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "read"},
+				{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "bind"},
+			}
+			h := objectWriteServer(&fakeLockRepo{}, grants)
+			if err := h.bufferedBodyBudget().Acquire(t.Context(), config.DefaultDAVMaxBufferedBodyBytes); err != nil {
+				t.Fatal(err)
+			}
+			req := objectWriteRequest(d, http.MethodPut, d.collectionPath+"/missing"+d.extension, editor)
+			ctx, cancel := context.WithTimeout(req.Context(), 200*time.Millisecond)
+			defer cancel()
+			rr := httptest.NewRecorder()
+
+			h.ServeHTTP(rr, req.WithContext(ctx))
+
+			if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" || rr.Header().Get("Connection") != "close" {
+				t.Fatalf("status = %d (Retry-After %q, Connection %q), want 503 with Retry-After and Connection: close: %s", rr.Code, rr.Header().Get("Retry-After"), rr.Header().Get("Connection"), rr.Body.String())
+			}
+		})
+	}
+}
+
+// A PROPPATCH is refused for want of DAV:write-properties, or for a lock its
+// client does not hold, before its body is read, so a client that may not
+// change the properties is never invited to send them and holds none of the
+// buffered-body budget.
+func TestProppatchIsAuthorizedAndLockCheckedBeforeItsBody(t *testing.T) {
+	const ownerToken = "opaquelocktoken:owner"
+	reader := &store.User{ID: 2}
+	editor := &store.User{ID: 3}
+	for _, d := range objectWriteDomains {
+		for _, requestURI := range []string{d.collectionPath + "/", d.collectionPath + "/event" + d.extension} {
+			proppatch := func(user *store.User) *http.Request {
+				req := httptest.NewRequest("PROPPATCH", requestURI, panickingBody{})
+				req.ContentLength = 100
+				return req.WithContext(auth.WithUser(req.Context(), user))
+			}
+			t.Run(requestURI+"/without write-properties", func(t *testing.T) {
+				grants := []store.ACLEntry{{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"}}
+				rr := httptest.NewRecorder()
+				objectWriteServer(&fakeLockRepo{}, grants).ServeHTTP(rr, proppatch(reader))
+				if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "write-properties") {
+					t.Fatalf("status = %d, want 403 naming DAV:write-properties: %s", rr.Code, rr.Body.String())
+				}
+			})
+			t.Run(requestURI+"/authorized on a locked resource", func(t *testing.T) {
+				grants := []store.ACLEntry{
+					{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "read"},
+					{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "write-properties"},
+				}
+				locks := &fakeLockRepo{locks: map[string]*store.Lock{ownerToken: {
+					Token: ownerToken, ResourcePath: strings.TrimSuffix(strings.TrimSuffix(requestURI, d.extension), "/"), UserID: 1,
+					LockScope: "exclusive", LockType: "write", Depth: "0", ExpiresAt: time.Now().Add(time.Hour),
+				}}}
+				rr := httptest.NewRecorder()
+				objectWriteServer(locks, grants).ServeHTTP(rr, proppatch(editor))
+				if rr.Code != http.StatusLocked {
+					t.Fatalf("status = %d, want 423: %s", rr.Code, rr.Body.String())
+				}
+			})
 		}
 	}
 }

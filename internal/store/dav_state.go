@@ -241,7 +241,7 @@ func (s *Store) CreateCalendarAndState(ctx context.Context, cal Calendar, dead [
 		return s.Calendars.Create(ctx, cal)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -918,6 +918,7 @@ type execContext interface {
 type queryExecContext interface {
 	execContext
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 // MoveEventAndState moves an event between calendars and, in the same
@@ -1191,7 +1192,7 @@ func (s *Store) MoveContactAndState(ctx context.Context, fromAddressBookID, toAd
 	if err := lockCollectionRowsTx(ctx, tx, "address_books", fromAddressBookID, toAddressBookID); err != nil {
 		return err
 	}
-	if _, _, err := transferContactTx(ctx, tx, contactTransferMove, fromAddressBookID, toAddressBookID, uid, destResourceName, "", expected); err != nil {
+	if _, _, err := transferContactTx(ctx, tx, contactTransferMove, fromAddressBookID, toAddressBookID, uid, destResourceName, "", "", expected); err != nil {
 		return err
 	}
 	if err := moveDAVStateTx(ctx, tx, fromStatePath, toStatePath); err != nil {
@@ -1332,7 +1333,7 @@ func (s *Store) CopyContactAndState(ctx context.Context, fromAddressBookID, toAd
 		return contact, nil
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -1350,7 +1351,13 @@ func (s *Store) CopyContactAndState(ctx context.Context, fromAddressBookID, toAd
 	if err := lockCollectionRowsTx(ctx, tx, "address_books", fromAddressBookID, toAddressBookID); err != nil {
 		return nil, err
 	}
-	contact, _, err := transferContactTx(ctx, tx, contactTransferCopy, fromAddressBookID, toAddressBookID, uid, destResourceName, newETag, expected)
+	// The source is held to the quotas only when its state is copied
+	// (copyDAVStateTx).
+	quotaSource := ""
+	if toStatePath != "" && fromStatePath != toStatePath {
+		quotaSource = fromStatePath
+	}
+	contact, _, err := transferContactTx(ctx, tx, contactTransferCopy, fromAddressBookID, toAddressBookID, uid, destResourceName, newETag, quotaSource, expected)
 	if err != nil {
 		return nil, err
 	}
@@ -1419,7 +1426,11 @@ func acquireContactTransferIdentityLocks(ctx context.Context, tx execContext, fr
 	return nil
 }
 
-func transferContactTx(ctx context.Context, tx *sql.Tx, operation contactTransferOperation, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string, expected ContactTransferExpectation) (*Contact, bool, error) {
+// transferContactTx copies or moves a contact. A copy is held to the
+// per-resource dead-property quotas at fromStatePath, the source's state
+// path, once the identity and overwrite checks pass and before the
+// destination is deleted or written (checkCopySourceDeadPropertiesTx).
+func transferContactTx(ctx context.Context, tx *sql.Tx, operation contactTransferOperation, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag, fromStatePath string, expected ContactTransferExpectation) (*Contact, bool, error) {
 	source, err := selectContactTx(ctx, tx, `resource_name`, fromAddressBookID, expected.Source.ResourceName)
 	if err != nil {
 		return nil, false, err
@@ -1457,6 +1468,11 @@ func transferContactTx(ctx context.Context, tx *sql.Tx, operation contactTransfe
 		return nil, false, ErrConflict
 	}
 
+	if operation == contactTransferCopy && fromStatePath != "" {
+		if err := checkCopySourceDeadPropertiesTx(ctx, tx, []string{fromStatePath}); err != nil {
+			return nil, false, err
+		}
+	}
 	created := destination == nil
 	if destination != nil {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM contacts WHERE id=$1`, destination.ID); err != nil {
@@ -1515,8 +1531,10 @@ func contactID(contact *Contact) int64 {
 
 // copyDAVStateTx gives the copy at toPath the dead properties stored at
 // fromPath and no ACL entries, replacing whatever the destination held, so
-// the copy's collection decides its access.
-func copyDAVStateTx(ctx context.Context, tx execContext, fromPath, toPath string) error {
+// the copy's collection decides its access. The caller has held the source to
+// the per-resource quotas (checkCopySourceDeadPropertiesTx) before writing
+// the copy.
+func copyDAVStateTx(ctx context.Context, tx queryExecContext, fromPath, toPath string) error {
 	if toPath == "" {
 		return nil
 	}

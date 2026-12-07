@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -219,7 +220,7 @@ func (r *deadPropertyRepo) Apply(ctx context.Context, resourcePath string, mutat
 	if len(mutations) == 0 {
 		return nil
 	}
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return err
 	}
@@ -241,31 +242,108 @@ type DeadPropertyUsage struct {
 	Bytes int64
 }
 
-// CheckDeadPropertyNames refuses with ErrDeadPropertyQuota a mutation that
-// sets a property named past MaxDeadPropertyNameBytes. A removal is never
-// refused: it frees what a property stored before the bound held.
-func CheckDeadPropertyNames(mutations []DeadPropertyMutation) error {
-	for _, mutation := range mutations {
-		if !mutation.Remove && len(mutation.NamespaceURI)+len(mutation.LocalName) > MaxDeadPropertyNameBytes {
-			return fmt.Errorf("%w: property name is %d octets, past %d", ErrDeadPropertyQuota, len(mutation.NamespaceURI)+len(mutation.LocalName), MaxDeadPropertyNameBytes)
-		}
-	}
-	return nil
+// DeadPropertyQuotaError is the ErrDeadPropertyQuota a write that sets dead
+// properties is refused with. Names are the properties it set that are
+// responsible, in request order: each one named past
+// MaxDeadPropertyNameBytes or, when the write would take the resource past
+// MaxDeadPropertiesPerResource, each one it adds, or past
+// MaxDeadPropertyBytesPerResource, each one it grows. RFC 4918 §9.2.1 gives
+// those 507 (Insufficient Storage) and every other instruction of the atomic
+// update 424 (Failed Dependency).
+type DeadPropertyQuotaError struct {
+	Names  []QName
+	reason string
 }
 
-// CheckDeadPropertyUsage refuses with ErrDeadPropertyQuota a write that left
-// a resource's dead properties at after, from before, when after is past a
-// per-resource quota the write grew towards. A write that shrinks, or keeps,
-// what a resource stored past a quota before it existed is let through, so
-// such a resource can always be brought back within it.
-func CheckDeadPropertyUsage(before, after DeadPropertyUsage) error {
-	if after.Count > MaxDeadPropertiesPerResource && after.Count > before.Count {
-		return fmt.Errorf("%w: %d properties, past %d", ErrDeadPropertyQuota, after.Count, MaxDeadPropertiesPerResource)
+func (e *DeadPropertyQuotaError) Error() string {
+	return ErrDeadPropertyQuota.Error() + ": " + e.reason
+}
+
+func (e *DeadPropertyQuotaError) Unwrap() error { return ErrDeadPropertyQuota }
+
+// CheckDeadPropertyMutations refuses with a *DeadPropertyQuotaError
+// mutations that, applied in order to a resource whose dead properties are at
+// usage, would set a property named past MaxDeadPropertyNameBytes or take the
+// resource past a per-resource quota the write grows towards. existing holds
+// the DeadPropertyStoredSize of each property the mutations name that the
+// resource stores; a name absent from it is not stored. A removal is never
+// refused, and a write that shrinks, or keeps, what a resource stored past a
+// quota before it existed is let through, so such a resource can always be
+// brought back within it.
+func CheckDeadPropertyMutations(usage DeadPropertyUsage, existing map[QName]int64, mutations []DeadPropertyMutation) error {
+	final := make(map[QName]int64, len(existing))
+	for name, size := range existing {
+		final[name] = size
 	}
-	if after.Bytes > MaxDeadPropertyBytesPerResource && after.Bytes > before.Bytes {
-		return fmt.Errorf("%w: %d octets stored, past %d", ErrDeadPropertyQuota, after.Bytes, MaxDeadPropertyBytesPerResource)
+	// Membership in longNames and blamed is kept in sets, the slices
+	// keeping request order, so the checks stay linear in the mutations a
+	// request submits, which the quotas do not bound.
+	var longNames []QName
+	isLong := make(map[QName]struct{})
+	for _, mutation := range mutations {
+		name := QName{NamespaceURI: mutation.NamespaceURI, LocalName: mutation.LocalName}
+		if mutation.Remove {
+			delete(final, name)
+			continue
+		}
+		if len(name.NamespaceURI)+len(name.LocalName) > MaxDeadPropertyNameBytes {
+			if _, seen := isLong[name]; !seen {
+				isLong[name] = struct{}{}
+				longNames = append(longNames, name)
+			}
+		}
+		final[name] = int64(DeadPropertyStoredSize(mutation.NamespaceURI, mutation.LocalName, mutation.InnerXML))
 	}
-	return nil
+	if len(longNames) != 0 {
+		return &DeadPropertyQuotaError{Names: longNames, reason: fmt.Sprintf("%d property names past %d octets", len(longNames), MaxDeadPropertyNameBytes)}
+	}
+	after := usage
+	for _, size := range existing {
+		after.Count--
+		after.Bytes -= size
+	}
+	for _, size := range final {
+		after.Count++
+		after.Bytes += size
+	}
+	countOver := after.Count > MaxDeadPropertiesPerResource && after.Count > usage.Count
+	bytesOver := after.Bytes > MaxDeadPropertyBytesPerResource && after.Bytes > usage.Bytes
+	if !countOver && !bytesOver {
+		return nil
+	}
+	var blamed []QName
+	isBlamed := make(map[QName]struct{})
+	for _, mutation := range mutations {
+		name := QName{NamespaceURI: mutation.NamespaceURI, LocalName: mutation.LocalName}
+		size, kept := final[name]
+		if !kept {
+			continue
+		}
+		if _, seen := isBlamed[name]; seen {
+			continue
+		}
+		before, had := existing[name]
+		if countOver && !had || bytesOver && size > before {
+			isBlamed[name] = struct{}{}
+			blamed = append(blamed, name)
+		}
+	}
+	if countOver {
+		return &DeadPropertyQuotaError{Names: blamed, reason: fmt.Sprintf("%d properties, past %d", after.Count, MaxDeadPropertiesPerResource)}
+	}
+	return &DeadPropertyQuotaError{Names: blamed, reason: fmt.Sprintf("%d octets stored, past %d", after.Bytes, MaxDeadPropertyBytesPerResource)}
+}
+
+// DeadPropertyQuotaTxOptions are the options of every transaction that holds
+// a resource's dead properties to the per-resource quotas. The check reads the
+// resource's rows once its path lock (acquireDAVPathLocks) is held, and only
+// under READ COMMITTED does each statement see what a writer that held the
+// lock before it committed. Under a session default of REPEATABLE READ or
+// SERIALIZABLE the snapshot is taken by the transaction's first statement,
+// ahead of the lock, so two writes adding a property each to a resource one
+// short of a quota would both count from the same total and both pass.
+func DeadPropertyQuotaTxOptions() *sql.TxOptions {
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 }
 
 func deadPropertyUsageTx(ctx context.Context, tx queryExecContext, resourcePath string) (DeadPropertyUsage, error) {
@@ -277,31 +355,90 @@ WHERE resource_path = $1`, resourcePath).Scan(&usage.Count, &usage.Bytes)
 	return usage, err
 }
 
+// existingDeadPropertySizesTx reads the DeadPropertyStoredSize of each
+// property mutations name that resourcePath stores. Each property is asked
+// for once, and each namespace sent once, the properties naming theirs by
+// ordinal: a request may repeat a property, or name many under one long
+// namespace, far more often than the quotas let it store, and the query's
+// arguments stay within the size of the request that named them. The
+// namespaces are joined by ordinal rather than subscripted, since a
+// subscript into an array of text walks the elements before it.
+func existingDeadPropertySizesTx(ctx context.Context, tx queryExecContext, resourcePath string, mutations []DeadPropertyMutation) (map[QName]int64, error) {
+	var namespaces, locals []string
+	var namespaceIndexes []int64
+	namespaceIndex := make(map[string]int64)
+	asked := make(map[QName]struct{}, len(mutations))
+	for _, mutation := range mutations {
+		name := QName{NamespaceURI: mutation.NamespaceURI, LocalName: mutation.LocalName}
+		if _, seen := asked[name]; seen {
+			continue
+		}
+		asked[name] = struct{}{}
+		index, known := namespaceIndex[name.NamespaceURI]
+		if !known {
+			namespaces = append(namespaces, name.NamespaceURI)
+			index = int64(len(namespaces)) // WITH ORDINALITY counts from 1
+			namespaceIndex[name.NamespaceURI] = index
+		}
+		namespaceIndexes = append(namespaceIndexes, index)
+		locals = append(locals, name.LocalName)
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT d.namespace_uri, d.local_name, octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint + octet_length(d.inner_xml)::bigint
+FROM unnest($2::bigint[], $3::text[]) AS m(namespace_index, local_name)
+JOIN unnest($4::text[]) WITH ORDINALITY AS n(namespace_uri, namespace_index)
+  ON n.namespace_index = m.namespace_index
+JOIN dav_dead_properties d
+  ON d.resource_path = $1
+ AND d.namespace_uri = n.namespace_uri
+ AND d.local_name = m.local_name`,
+		resourcePath, pq.Array(namespaceIndexes), pq.Array(locals), pq.Array(namespaces))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	existing := make(map[QName]int64)
+	for rows.Next() {
+		var name QName
+		var size int64
+		if err := rows.Scan(&name.NamespaceURI, &name.LocalName, &size); err != nil {
+			return nil, err
+		}
+		existing[name] = size
+	}
+	return existing, rows.Err()
+}
+
 // applyDeadPropertyMutationsTx applies mutations to the dead properties of
 // resourcePath in order, within the caller's transaction, which holds the
-// resource's path lock. A write that sets a property is held to the
-// per-resource quotas (CheckDeadPropertyNames, CheckDeadPropertyUsage) and
-// refused with ErrDeadPropertyQuota, for the caller to roll back whole.
+// resource's path lock and was begun with DeadPropertyQuotaTxOptions. A write
+// that sets a property is held to the per-resource quotas
+// (CheckDeadPropertyMutations) before anything is written, and refused with a
+// *DeadPropertyQuotaError for the caller to roll back whole.
 func applyDeadPropertyMutationsTx(ctx context.Context, tx queryExecContext, resourcePath string, mutations []DeadPropertyMutation) error {
 	resourcePath = strings.TrimSpace(resourcePath)
 	if resourcePath == "" {
 		return ErrNotFound
 	}
-	if err := CheckDeadPropertyNames(mutations); err != nil {
-		return err
-	}
-	sets := slices.ContainsFunc(mutations, func(mutation DeadPropertyMutation) bool { return !mutation.Remove })
-	var before DeadPropertyUsage
-	if sets {
-		var err error
-		if before, err = deadPropertyUsageTx(ctx, tx, resourcePath); err != nil {
-			return err
-		}
-	}
 	for _, mutation := range mutations {
 		if mutation.LocalName == "" {
 			return ErrConflict
 		}
+	}
+	if slices.ContainsFunc(mutations, func(mutation DeadPropertyMutation) bool { return !mutation.Remove }) {
+		usage, err := deadPropertyUsageTx(ctx, tx, resourcePath)
+		if err != nil {
+			return err
+		}
+		existing, err := existingDeadPropertySizesTx(ctx, tx, resourcePath, mutations)
+		if err != nil {
+			return err
+		}
+		if err := CheckDeadPropertyMutations(usage, existing, mutations); err != nil {
+			return err
+		}
+	}
+	for _, mutation := range mutations {
 		if mutation.Remove {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM dav_dead_properties WHERE resource_path=$1 AND namespace_uri=$2 AND local_name=$3`, resourcePath, mutation.NamespaceURI, mutation.LocalName); err != nil {
 				return err
@@ -317,12 +454,70 @@ ON CONFLICT (resource_path, namespace_uri, local_name) DO UPDATE SET
 			return err
 		}
 	}
-	if !sets {
+	return nil
+}
+
+// DeadPropertyCopyQuotaError is the ErrDeadPropertyQuota a COPY is refused
+// with when a resource it would duplicate carries dead properties its copy
+// could not store: more than MaxDeadPropertiesPerResource, more than
+// MaxDeadPropertyBytesPerResource together, or one named past
+// MaxDeadPropertyNameBytes. A source stored past a quota before the quota
+// existed is refused too: the copy is a new resource, and RFC 4918 §11.5 has
+// the server answer 507 (Insufficient Storage) for what it cannot record.
+// SourcePaths are the state paths of the refused sources, in the order the
+// COPY named them.
+type DeadPropertyCopyQuotaError struct {
+	SourcePaths []string
+}
+
+func (e *DeadPropertyCopyQuotaError) Error() string {
+	return fmt.Sprintf("%s: copying %d resources", ErrDeadPropertyQuota, len(e.SourcePaths))
+}
+
+func (e *DeadPropertyCopyQuotaError) Unwrap() error { return ErrDeadPropertyQuota }
+
+// checkCopySourceDeadPropertiesTx refuses with a *DeadPropertyCopyQuotaError
+// a COPY of the resources at fromPaths when any carries dead properties past
+// a per-resource quota, which its copy would carry too. It runs before any
+// row is copied, in the transaction that copies them and holds the sources'
+// collection path locks, so the rows it reads are the ones the copy takes;
+// checking them first means a legacy row the destination could not even
+// index -- a name past the bound joined with a longer destination path --
+// is refused 507 rather than failing the insert.
+func checkCopySourceDeadPropertiesTx(ctx context.Context, tx queryExecContext, fromPaths []string) error {
+	if len(fromPaths) == 0 {
 		return nil
 	}
-	after, err := deadPropertyUsageTx(ctx, tx, resourcePath)
+	rows, err := tx.QueryContext(ctx, `
+SELECT m.from_path
+FROM unnest($1::text[]) WITH ORDINALITY AS m(from_path, position)
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS properties,
+           COALESCE(SUM(octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint + octet_length(d.inner_xml)::bigint), 0) AS octets,
+           COALESCE(MAX(octet_length(d.namespace_uri) + octet_length(d.local_name)), 0) AS longest_name
+    FROM dav_dead_properties d
+    WHERE d.resource_path = m.from_path
+) u
+WHERE u.properties > $2 OR u.octets > $3 OR u.longest_name > $4
+ORDER BY m.position`,
+		pq.Array(fromPaths), MaxDeadPropertiesPerResource, MaxDeadPropertyBytesPerResource, MaxDeadPropertyNameBytes)
 	if err != nil {
 		return err
 	}
-	return CheckDeadPropertyUsage(before, after)
+	defer rows.Close()
+	var refused []string
+	for rows.Next() {
+		var fromPath string
+		if err := rows.Scan(&fromPath); err != nil {
+			return err
+		}
+		refused = append(refused, fromPath)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(refused) != 0 {
+		return &DeadPropertyCopyQuotaError{SourcePaths: refused}
+	}
+	return nil
 }

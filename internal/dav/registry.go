@@ -252,6 +252,17 @@ func (r *Registry) validatePut(v PutValidation) error {
 	return nil
 }
 
+// hasPutValidator reports whether a validator would see a PUT to requestPath.
+func (r *Registry) hasPutValidator(requestPath string) bool {
+	cleanPath := normalizeRegistryPrefix(requestPath)
+	for _, candidate := range r.putValidators {
+		if registryPrefixMatch(cleanPath, candidate.prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Registry) contributeCollections(ctx RequestContext) ([]Collection, error) {
 	cleanPath := normalizeRegistryPrefix(ctx.Path)
 	collections := r.staticChildCollections(cleanPath)

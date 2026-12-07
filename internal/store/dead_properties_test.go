@@ -65,7 +65,6 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
 		WithArgs(resourcePath, "urn:test", "note", "last").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	expectDeadPropertyUsage(mock, resourcePath, 1, int64(len("urn:test")+len("note")+len("last")))
 	mock.ExpectCommit()
 
 	err = (&deadPropertyRepo{pool: dbPool{db: db}}).Apply(context.Background(), resourcePath, []DeadPropertyMutation{
@@ -81,12 +80,48 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 	}
 }
 
-// expectDeadPropertyUsage expects the per-resource quota read of path's dead
-// properties (applyDeadPropertyMutationsTx), answering count and bytes.
+// expectDeadPropertyUsage expects the per-resource quota reads of path's
+// dead properties (applyDeadPropertyMutationsTx), answering count and bytes
+// and storing none of the properties the write names.
 func expectDeadPropertyUsage(mock sqlmock.Sqlmock, path string, count, bytes int64) {
 	mock.ExpectQuery(`SELECT COUNT\(\*\), COALESCE\(SUM\(octet_length`).
 		WithArgs(path).
 		WillReturnRows(sqlmock.NewRows([]string{"count", "bytes"}).AddRow(count, bytes))
+	mock.ExpectQuery(`SELECT d\.namespace_uri, d\.local_name, octet_length`).
+		WillReturnRows(sqlmock.NewRows([]string{"namespace_uri", "local_name", "size"}))
+}
+
+// A request may repeat a property, and name many under one long namespace,
+// far more often than a resource may store them; the size lookup asks for
+// each property once and sends each namespace once, so its arguments stay
+// within the size of the request instead of multiplying the namespace by
+// every mention.
+func TestExistingDeadPropertySizesAsksForEachPropertyOnce(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+	ns := strings.Repeat("n", 1000)
+	var mutations []DeadPropertyMutation
+	for range 1000 {
+		mutations = append(mutations, DeadPropertyMutation{NamespaceURI: ns, LocalName: "p", InnerXML: "v"})
+	}
+	mutations = append(mutations, DeadPropertyMutation{NamespaceURI: ns, LocalName: "q"}, DeadPropertyMutation{NamespaceURI: "urn:x", LocalName: "p"})
+	mock.ExpectQuery(`SELECT d\.namespace_uri, d\.local_name, octet_length`).
+		WithArgs("/dav/calendars/1", "{1,1,2}", `{"p","q","p"}`, `{"`+ns+`","urn:x"}`).
+		WillReturnRows(sqlmock.NewRows([]string{"namespace_uri", "local_name", "size"}).AddRow(ns, "p", int64(len(ns)+2)))
+
+	existing, err := existingDeadPropertySizesTx(context.Background(), db, "/dav/calendars/1", mutations)
+	if err != nil {
+		t.Fatalf("existingDeadPropertySizesTx() error = %v", err)
+	}
+	if len(existing) != 1 || existing[QName{NamespaceURI: ns, LocalName: "p"}] != int64(len(ns)+2) {
+		t.Fatalf("existing = %v, want the one stored property", existing)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPatchCalendarPropertiesRollsBackLiveChangeWhenDeadPropertyFails(t *testing.T) {
@@ -295,6 +330,9 @@ func TestStoreCopyContactAndStateCopiesDeadPropertiesAndClearsDestinationState(t
 	mock.ExpectQuery(`SELECT .* FROM contacts WHERE address_book_id=\$1 AND uid=\$2 FOR UPDATE`).
 		WithArgs(int64(3), "alice").
 		WillReturnRows(sqlmock.NewRows(contactColumns).AddRow(int64(12), int64(3), "alice", "copied", raw, "destination-etag", "Alice", "alice@example.com", nil, now))
+	mock.ExpectQuery(`SELECT m.from_path`).
+		WithArgs(`{"/dav/addressbooks/2/alice"}`, MaxDeadPropertiesPerResource, MaxDeadPropertyBytesPerResource, MaxDeadPropertyNameBytes).
+		WillReturnRows(sqlmock.NewRows([]string{"from_path"}))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM contacts WHERE id=$1`)).WithArgs(int64(12)).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`INSERT INTO contacts`).
 		WithArgs(int64(3), "alice", "copied", raw, "new-etag", "Alice", "alice@example.com", nil).

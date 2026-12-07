@@ -73,13 +73,21 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
+	// The privilege and the locks a PROPPATCH needs do not depend on its
+	// body, so they are checked before the body is read: a client that may
+	// not write is refused before it is invited (100 Continue) to send it,
+	// and before it holds any of the buffered-body budget. The update
+	// checks both again as it writes.
+	if err := h.authorizeProppatch(r.Context(), user, cleanPath, target); err != nil {
+		h.writeProppatchError(w, cleanPath, err)
+		return
+	}
+	if !h.requireLock(w, r, cleanPath, "resource is locked") {
+		return
+	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
-		if errors.Is(err, errRequestTooLarge) {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "failed to read body", http.StatusBadRequest)
-		}
+		writeBodyReadError(w, err)
 		return
 	}
 	var request proppatchRequest
@@ -87,13 +95,21 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid PROPPATCH body", http.StatusBadRequest)
 		return
 	}
+	// The checks above read the collection before the body was uploaded;
+	// another client may have changed it meanwhile -- renamed it, or bound
+	// its name to another collection. Each attempt re-reads it, rather than
+	// the request's cached copy, and builds the lock preconditions the
+	// transaction checks from that same reading, so the update neither
+	// writes back the properties held before nor checks the locks of a
+	// collection other than the one it writes.
+	invalidateDAVRequestState(r.Context())
 
 	var responses []response
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, cleanPath)
-	if !ok {
-		return
-	}
 	for attempt := 0; ; attempt++ {
+		lockPreconditions, ok := h.writeLockPreconditions(w, r, cleanPath)
+		if !ok {
+			return
+		}
 		switch target.Domain {
 		case davPathCalendar:
 			responses, err = h.proppatchCalendar(r.Context(), user, cleanPath, target, &request, lockPreconditions)
@@ -108,33 +124,7 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		invalidateDAVRequestState(r.Context())
 	}
 	if err != nil {
-		if errors.Is(err, store.ErrLockConflict) {
-			http.Error(w, "resource is locked", http.StatusLocked)
-			return
-		}
-		if errors.Is(err, store.ErrResourceStateChanged) {
-			http.Error(w, "resource changed while writing; retry the request", http.StatusConflict)
-			return
-		}
-		if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
-			writeNeedPrivileges(w, cleanPath, "write-properties")
-			return
-		}
-		status := serverFailureStatus(err)
-		switch {
-		case errors.Is(err, errInvalidPath):
-			status = http.StatusBadRequest
-		case errors.Is(err, store.ErrNotFound):
-			status = http.StatusNotFound
-		case errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
-			status = http.StatusConflict
-		}
-		if status >= http.StatusInternalServerError {
-			h.logger().Error("Proppatch", "failed to patch %s (status %d): %v", cleanPath, status, err)
-			writeStatusText(w, status)
-			return
-		}
-		http.Error(w, err.Error(), status)
+		h.writeProppatchError(w, cleanPath, err)
 		return
 	}
 	// RFC 4918 §9.2.1: the response names the resource the Request-URI names,
@@ -144,6 +134,90 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	}
 	setCollectionContentLocation(w, r)
 	writeMultiStatus(w, newMultistatus(responses, ""))
+}
+
+// authorizeProppatch checks, before a PROPPATCH body is read, that user holds
+// DAV:write-properties on the resource href names, as proppatchCalendar and
+// proppatchAddressBook check it again when they write. The birthday
+// calendar is let through: its refusal names the properties the body sets.
+func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, href string, target davTarget) error {
+	switch target.Domain {
+	case davPathCalendar:
+		calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
+		if err != nil {
+			return err
+		}
+		if calendarID == birthdayCalendarID {
+			return nil
+		}
+		if !ok {
+			return store.ErrNotFound
+		}
+		canonicalPath, err := h.canonicalDAVPath(ctx, user, href)
+		if err != nil {
+			return err
+		}
+		if _, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, requestPathForCanonical(canonicalPath), "write-properties"); err != nil {
+			if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+				return errForbidden
+			}
+			return err
+		}
+	case davPathAddressBook:
+		bookID, ok, err := h.resolveAddressBookID(ctx, user, target.CollectionSegment)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return store.ErrNotFound
+		}
+		canonicalPath, err := h.canonicalDAVPath(ctx, user, href)
+		if err != nil {
+			return err
+		}
+		book, err := h.getAddressBook(ctx, bookID)
+		if err != nil {
+			return err
+		}
+		if err := h.requireAddressBookPrivilege(ctx, user, book, requestPathForCanonical(canonicalPath), "write-properties"); err != nil {
+			if errors.Is(err, errForbidden) || errors.Is(err, store.ErrNotFound) {
+				return errForbidden
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// writeProppatchError answers a PROPPATCH that failed with err.
+func (h *DavServer) writeProppatchError(w http.ResponseWriter, cleanPath string, err error) {
+	if errors.Is(err, store.ErrLockConflict) {
+		http.Error(w, "resource is locked", http.StatusLocked)
+		return
+	}
+	if errors.Is(err, store.ErrResourceStateChanged) {
+		http.Error(w, "resource changed while writing; retry the request", http.StatusConflict)
+		return
+	}
+	if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+		writeNeedPrivileges(w, cleanPath, "write-properties")
+		return
+	}
+	status := serverFailureStatus(err)
+	switch {
+	case errors.Is(err, errInvalidPath):
+		status = http.StatusBadRequest
+	case errors.Is(err, store.ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
+		status = http.StatusConflict
+	}
+	if status >= http.StatusInternalServerError {
+		h.logger().Error("Proppatch", "failed to patch %s (status %d): %v", cleanPath, status, err)
+		writeStatusText(w, status)
+		return
+	}
+	http.Error(w, err.Error(), status)
 }
 
 type calendarPatchState struct {
@@ -254,7 +328,7 @@ func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, hre
 			return failedProppatchResponse(href, failed), nil
 		}
 		if errors.Is(err, store.ErrDeadPropertyQuota) {
-			return quotaFailedProppatchResponse(href, preflight), nil
+			return quotaFailedProppatchResponse(href, preflight, err), nil
 		}
 		return nil, err
 	}
@@ -526,7 +600,7 @@ func (h *DavServer) proppatchAddressBook(ctx context.Context, user *store.User, 
 			return failedProppatchResponse(href, failed), nil
 		}
 		if errors.Is(err, store.ErrDeadPropertyQuota) {
-			return quotaFailedProppatchResponse(href, preflight), nil
+			return quotaFailedProppatchResponse(href, preflight, err), nil
 		}
 		return nil, err
 	}
@@ -601,15 +675,26 @@ func deadPropertyNameStatus(property proppatchProperty, remove bool) int {
 
 // quotaFailedProppatchResponse answers a property update the store refused
 // with store.ErrDeadPropertyQuota: it would have taken the resource's dead
-// properties past their count or stored-octet quota. RFC 4918 §9.2.1 gives
-// such a property 507 (Insufficient Storage), so every dead property the
-// update set fails with it, and, the update being atomic, every other
-// instruction with 424 (Failed Dependency).
-func quotaFailedProppatchResponse(href string, preflight proppatchPreflight) []response {
+// properties past their count or stored-octet quota, or set one named past
+// the name bound. RFC 4918 §9.2.1 gives a property the server lacks the space
+// to record 507 (Insufficient Storage) and, the update being atomic, every
+// other instruction 424 (Failed Dependency). The store names the properties
+// responsible (store.DeadPropertyQuotaError): the ones the update adds or
+// grows past the quota it would break. Setting a property to what it
+// already holds does not take more space, so it fails with 424 alone. A
+// refusal that names none is charged to every dead property the update set.
+func quotaFailedProppatchResponse(href string, preflight proppatchPreflight, err error) []response {
 	var set []xml.Name
-	for _, mutation := range preflight.dead {
-		if !mutation.Remove {
-			set = append(set, xml.Name{Space: mutation.NamespaceURI, Local: mutation.LocalName})
+	var quota *store.DeadPropertyQuotaError
+	if errors.As(err, &quota) && len(quota.Names) != 0 {
+		for _, name := range quota.Names {
+			set = append(set, xml.Name{Space: name.NamespaceURI, Local: name.LocalName})
+		}
+	} else {
+		for _, mutation := range preflight.dead {
+			if !mutation.Remove {
+				set = append(set, xml.Name{Space: mutation.NamespaceURI, Local: mutation.LocalName})
+			}
 		}
 	}
 	return failedProppatchResponse(href, proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusInsufficientStorage: set}})

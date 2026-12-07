@@ -35,11 +35,7 @@ func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
 	target := parsedDAVTarget(r.Context(), cleanPath)
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
-		if errors.Is(err, errRequestTooLarge) {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "failed to read body", http.StatusBadRequest)
-		}
+		writeBodyReadError(w, err)
 		return
 	}
 	if fault := h.checkReportBodyLimits(body); fault != nil {
@@ -103,6 +99,11 @@ func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handler, ok := h.davRegistry().reportHandler(cleanPath, report.XMLName.Local); ok {
+		// The callback may change the bytes in place; traffic capture
+		// records the same bytes after this returns, so it gets a copy then.
+		if bodySharedWithCapture(r) {
+			body = bytes.Clone(body)
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if handler(w, r, RequestContext{
 			Context:    r.Context(),

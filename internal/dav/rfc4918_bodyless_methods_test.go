@@ -142,8 +142,8 @@ func TestClientTrafficSendsNoBodyWithBodylessMethods(t *testing.T) {
 				continue
 			}
 			req := captured.httpRequest(t, credentials)
-			if requestCarriesBody(req) {
-				t.Errorf("%s request %d: %s %s carries a body the gate would refuse", file, i+1, captured.Method, captured.Path)
+			if carries, err := requestCarriesBody(req); carries || err != nil {
+				t.Errorf("%s request %d: %s %s carries a body the gate would refuse (%v)", file, i+1, captured.Method, captured.Path, err)
 			}
 			if captured.Method != http.MethodOptions {
 				continue

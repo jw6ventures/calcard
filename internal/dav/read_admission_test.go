@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,28 +18,10 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-// heldBodyBytes counts the request-body bytes handlers have read and not yet
-// finished with, and the most it reached.
-type heldBodyBytes struct {
-	now, peak atomic.Int64
-}
-
-func (h *heldBodyBytes) add(n int64) {
-	now := h.now.Add(n)
-	for {
-		peak := h.peak.Load()
-		if now <= peak || h.peak.CompareAndSwap(peak, now) {
-			return
-		}
-	}
-}
-
-// countingBody is a request body of size bytes that counts what is read of
-// it, into its own total and into held.
+// countingBody is a request body of size bytes that counts what is read of it.
 type countingBody struct {
 	remaining int64
 	read      atomic.Int64
-	held      *heldBodyBytes
 }
 
 func (b *countingBody) Read(p []byte) (int, error) {
@@ -53,9 +34,6 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	}
 	b.remaining -= int64(n)
 	b.read.Add(int64(n))
-	if b.held != nil {
-		b.held.add(int64(n))
-	}
 	return n, nil
 }
 
@@ -63,71 +41,6 @@ func (b *countingBody) Close() error { return nil }
 
 func davUser(r *http.Request) *http.Request {
 	return r.WithContext(auth.WithUser(r.Context(), &store.User{ID: 1}))
-}
-
-// A burst of reads queued for snapshot slots holds no more request-body memory
-// than the buffered-body budget, however many arrive: each reserves its body
-// before reading it, and one that finds no room by its deadline is refused 503
-// without reading its body at all.
-func TestReadBodyMemoryBoundedWhileReadsQueueForSlots(t *testing.T) {
-	const (
-		budget   = 1 << 20
-		bodySize = 256 << 10
-		readers  = 12
-	)
-	cfg := &config.Config{}
-	cfg.DB.MaxReadSnapshotConns = 1
-	cfg.DAV.MaxBufferedBodyBytes = budget
-	h := NewDavServer(Options{Config: cfg, Store: &store.Store{}})
-	// Every slot is taken, so no read gets past the wait.
-	h.readSnapshotSlots() <- struct{}{}
-
-	const deadline = 500 * time.Millisecond
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
-	defer cancel()
-	held := &heldBodyBytes{}
-	bodies := make([]*countingBody, readers)
-	codes := make([]*httptest.ResponseRecorder, readers)
-	start := time.Now()
-	var wg sync.WaitGroup
-	for i := range readers {
-		body := &countingBody{remaining: bodySize, held: held}
-		bodies[i] = body
-		req := davUser(httptest.NewRequestWithContext(ctx, "PROPFIND", "/dav/calendars/", body))
-		req.Header.Set("Depth", "1")
-		if i%2 == 0 {
-			req.ContentLength = bodySize
-		} else {
-			req.ContentLength = -1 // chunked
-		}
-		wg.Go(func() {
-			rr := httptest.NewRecorder()
-			h.ServeHTTP(rr, req)
-			codes[i] = rr
-			held.add(-body.read.Load())
-		})
-	}
-	wg.Wait()
-	elapsed := time.Since(start)
-
-	if peak := held.peak.Load(); peak > budget {
-		t.Errorf("reads queued for a slot held %d request-body bytes at once, want at most the %d budget", peak, budget)
-	}
-	unread := 0
-	for i, rr := range codes {
-		if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
-			t.Errorf("read %d = %d (Retry-After %q), want 503 with Retry-After", i, rr.Code, rr.Header().Get("Retry-After"))
-		}
-		if bodies[i].read.Load() == 0 {
-			unread++
-		}
-	}
-	if unread == 0 {
-		t.Errorf("every read's body was read, want those past the budget refused unread")
-	}
-	if elapsed > deadline+time.Second {
-		t.Errorf("reads were refused after %s, want within their %s deadline", elapsed, deadline)
-	}
 }
 
 // admissionServer serves h over a real connection with the production
@@ -146,10 +59,10 @@ func admissionServer(t *testing.T, h *DavServer, writeTimeout time.Duration) *ht
 	return srv
 }
 
-// net/http stops accepting a response's bytes at the write timeout, so a read
-// refused for want of a slot or of body memory is refused before it: the
-// client receives the 503 and its Retry-After rather than a closed
-// connection.
+// net/http stops accepting a response's bytes at the write timeout, so a
+// request refused for want of a snapshot slot or of body memory is refused
+// before it: the client receives the 503 and its Retry-After rather than a
+// closed connection.
 func TestReadRefusalIsDeliveredBeforeTheWriteTimeout(t *testing.T) {
 	const writeTimeout = time.Second
 	propfind := `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`
@@ -202,6 +115,7 @@ func holdSnapshotSlots(h *DavServer) {
 	}
 }
 
+// holdBodyBudget takes the whole buffered-body budget, so no body is admitted.
 func holdBodyBudget(h *DavServer) {
 	if err := h.bufferedBodyBudget().Acquire(context.Background(), h.cfg.DAV.MaxBufferedBodyBytes); err != nil {
 		panic(err)
@@ -325,19 +239,21 @@ func TestReadSnapshotOpenFailureIsAServerError(t *testing.T) {
 	}
 }
 
-// A read's buffered body is held once: the handler's readDAVBody takes the
-// bytes bufferRequestBody reserved and read, rather than reading them into a
-// second buffer.
+// An admitted body is held once: the handler's readDAVBody takes the bytes
+// admitRequestBody read, rather than reading them into a second buffer.
 func TestReadDAVBodyTakesTheBufferedBody(t *testing.T) {
-	h := NewDavServer(Options{Config: &config.Config{}, Store: &store.Store{}})
 	const runs = 20
+	cfg := &config.Config{}
+	cfg.DAV.MaxBufferedBodyBytes = (runs + 1) * config.MaxDAVRequestBodyBytes
+	h := NewDavServer(Options{Config: cfg, Store: &store.Store{}})
 	requests := make([]*http.Request, 0, runs+1)
 	for range runs + 1 {
-		req := httptest.NewRequest("PROPFIND", "/dav/calendars/", strings.NewReader(strings.Repeat("x", 64<<10)))
-		buffered, _, err := h.bufferRequestBody(t.Context(), httptest.NewRecorder(), req)
-		if err != nil {
-			t.Fatal(err)
+		req := httptest.NewRequest(http.MethodPut, "/dav/calendars/1/a.ics", strings.NewReader(strings.Repeat("x", 64<<10)))
+		buffered, release, ok := h.admitRequestBody(t.Context(), httptest.NewRecorder(), req, false)
+		if !ok {
+			t.Fatal("body not admitted")
 		}
+		t.Cleanup(release)
 		requests = append(requests, buffered)
 	}
 	rr := httptest.NewRecorder()

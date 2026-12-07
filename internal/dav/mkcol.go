@@ -67,11 +67,7 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && r.Body != http.NoBody {
 		body, err := readDAVBody(w, r, maxDAVBodyBytes)
 		if err != nil {
-			if errors.Is(err, errRequestTooLarge) {
-				http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-			} else {
-				http.Error(w, "failed to read body", http.StatusBadRequest)
-			}
+			writeBodyReadError(w, err)
 			return
 		}
 		var mkReq mkcolRequest
@@ -227,7 +223,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 			// RFC 4918 §9.2.1's 507 for the dead properties the body set
 			// past the per-resource quotas, 424 for the rest, as a
 			// preflight failure answers; the collection was not created.
-			writeMultiStatus(w, newMultistatus(quotaFailedProppatchResponse(cleanPath, preflight), ""))
+			writeMultiStatus(w, newMultistatus(quotaFailedProppatchResponse(cleanPath, preflight, err), ""))
 			return
 		}
 		var pqErr *pq.Error
@@ -338,11 +334,7 @@ func (h *DavServer) readMkcalendarRequest(w http.ResponseWriter, r *http.Request
 	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
-		if errors.Is(err, errRequestTooLarge) {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "failed to read body", http.StatusBadRequest)
-		}
+		writeBodyReadError(w, err)
 		return nil, false
 	}
 	if len(bytes.TrimSpace(body)) == 0 {

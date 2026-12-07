@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	appauth "github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	httpserver "github.com/jw6ventures/calcard/internal/http"
+	"github.com/jw6ventures/calcard/internal/http/readdeadline"
 	"github.com/jw6ventures/calcard/internal/logging"
 	"github.com/jw6ventures/calcard/internal/store"
 	jw6_utils "github.com/jw6ventures/jw6-go-utils"
@@ -129,6 +131,12 @@ func runServer(ctx context.Context, opts ServerOptions) error {
 		ReadTimeout:  cfg.HTTP.ReadTimeout,
 		WriteTimeout: cfg.HTTP.WriteTimeout,
 		IdleTimeout:  cfg.HTTP.IdleTimeout,
+		// The DAV server shortens a connection's read deadline while it
+		// waits for a request body, and must not lengthen the one
+		// ReadTimeout set, nor touch a connection a handler hijacked:
+		// readdeadline lets it see both.
+		ConnContext: readdeadline.ConnContext,
+		ConnState:   readdeadline.ConnState,
 	}
 
 	if cfg.PprofEnabled {
@@ -142,7 +150,7 @@ func runServer(ctx context.Context, opts ServerOptions) error {
 
 	go func() {
 		jw6utils.Log("Main", "runServer-mainLoop", jw6_utils.Info, fmt.Sprintf("server listening on %s", cfg.ListenAddr))
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := serve(srv); err != nil && err != http.ErrServerClosed {
 			// jw6_utils Fatal does not exit the process, so do it explicitly:
 			// a dead listener must surface as a non-zero exit for restart logic.
 			jw6utils.Log("Main", "runServer-mainLoop", jw6_utils.Fatal, fmt.Sprintf("server error: %v", err))
@@ -162,6 +170,20 @@ func runServer(ctx context.Context, opts ServerOptions) error {
 	return nil
 }
 
+// serve listens on srv.Addr as ListenAndServe does, with each connection
+// recording its read deadline (readdeadline.Listener).
+func serve(srv *http.Server) error {
+	addr := srv.Addr
+	if addr == "" {
+		addr = ":http"
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return srv.Serve(readdeadline.Listener(ln))
+}
+
 // logInsecureBasicWarning reports on every start that Basic is accepted over
 // plain HTTP, which RFC 4791 Section 11 forbids: the app password and all
 // calendar and contact data then cross the network in cleartext.
@@ -172,9 +194,9 @@ func logInsecureBasicWarning(sink logging.Sink, cfg *config.Config) {
 	logging.New(sink, "Main").Warn("runServer", "APP_DAV_INSECURE_BASIC_ENABLED is set: HTTP Basic is accepted on /dav and /api over plain HTTP, so app passwords and all calendar and contact data cross the network in cleartext. RFC 4791 Section 11 forbids Basic without TLS; terminate TLS in front of CalCard and unset it where you can")
 }
 
-// logPerReplicaLimits states the database pool, DAV read admission and rate
-// limits this process enforces. None is shared between replicas, so a fleet's
-// connection count, the request-body memory its DAV reads may hold and the
+// logPerReplicaLimits states the database pool, DAV admission and rate limits
+// this process enforces. None is shared between replicas, so a fleet's
+// connection count, the request-body memory its DAV requests may hold and the
 // rate it admits from one client are these figures times the replica count.
 func logPerReplicaLimits(sink logging.Sink, cfg *config.Config) {
 	maxOpen := "unlimited"

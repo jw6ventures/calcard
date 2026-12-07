@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// DAV reads hold their request bodies in memory while they wait for a read
-// snapshot, so the bytes they may hold at once default to a bound that admits
-// several bodies of the largest size.
+// DAV requests hold their bodies in memory from before they wait for
+// admission until their handlers return, so the memory they may hold at once
+// defaults to a bound that admits several bodies of the largest size.
 func TestLoadDefaultsBufferedBodyBytes(t *testing.T) {
 	setReadSnapshotRequired(t)
 	t.Setenv("APP_DAV_MAX_BUFFERED_BODY_BYTES", "")
@@ -35,7 +35,7 @@ func TestLoadParsesBufferedBodyBytes(t *testing.T) {
 	}
 }
 
-// A budget below one request's 10 MiB could never admit the largest body the
+// A bound below one request's 10 MiB could never hold the largest body the
 // server accepts, and there is no unlimited setting, so both are refused at
 // start along with anything that is not a byte count.
 func TestLoadRejectsBufferedBodyBytesBelowOneRequest(t *testing.T) {

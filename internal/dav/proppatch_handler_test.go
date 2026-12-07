@@ -59,6 +59,9 @@ func TestProppatchCalendarUpdatesProperties(t *testing.T) {
 	}
 }
 
+// A slug that names no calendar the user can reach is refused 404 before the
+// body is read, as the privilege check before the body resolves the
+// collection first.
 func TestProppatchCalendarRejectsSlugPath(t *testing.T) {
 	h := &DavServer{store: &store.Store{Calendars: &fakeCalendarRepo{}}}
 	u := &store.User{ID: 1}
@@ -69,8 +72,8 @@ func TestProppatchCalendarRejectsSlugPath(t *testing.T) {
 
 	h.Proppatch(rr, req)
 
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for slug calendar path, got %d", rr.Code)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for an unresolved slug calendar path, got %d", rr.Code)
 	}
 }
 

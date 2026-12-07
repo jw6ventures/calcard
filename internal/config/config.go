@@ -139,13 +139,13 @@ type Config struct {
 		// limits.
 		ReportTimeout time.Duration
 		// MaxBufferedBodyBytes bounds the request-body bytes the DAV server
-		// holds in memory at once, across every authenticated read. A read's
-		// body is read into memory before the read waits for a snapshot slot
-		// (DB.MaxReadSnapshotConns), so without this a burst of reads queued
-		// for slots would each hold up to MaxDAVRequestBodyBytes. A read
-		// reserves its body's size before reading it and waits under its
-		// admission deadline for room, answered 503 when none frees in time.
-		// It is at least MaxDAVRequestBodyBytes, so any one body fits.
+		// holds in memory at once, across every authenticated request that
+		// sends a body, read or write. A request reserves the buffer its body
+		// is read into before allocating it -- its declared Content-Length,
+		// or for a body of unknown length 64 KiB and, once it outgrows that,
+		// MaxDAVRequestBodyBytes -- and keeps it until its handler returns;
+		// one that finds no room before its admission deadline is answered
+		// 503. It is at least MaxDAVRequestBodyBytes, so any one body fits.
 		MaxBufferedBodyBytes int64
 	}
 
@@ -504,11 +504,10 @@ const MaxDAVRequestBodyBytes int64 = 10 << 20
 const DefaultDAVMaxBufferedBodyBytes int64 = 64 << 20
 
 // getenvBufferedBodyBytes reads APP_DAV_MAX_BUFFERED_BODY_BYTES, the request
-// body bytes DAV reads may hold in memory at once. It must be at least
-// MaxDAVRequestBodyBytes: a smaller budget could never admit a body the server
-// otherwise accepts, so a read carrying one would wait out its deadline and be
-// refused 503 every time. There is no unlimited setting, since the budget is
-// what keeps a burst of queued reads from exhausting memory.
+// body bytes DAV requests may hold in memory at once. It must be at least
+// MaxDAVRequestBodyBytes: a smaller budget could not hold one body the server
+// otherwise accepts. There is no unlimited setting, since the bound is what
+// keeps a burst of requests from exhausting memory.
 func getenvBufferedBodyBytes() (int64, error) {
 	const key = "APP_DAV_MAX_BUFFERED_BODY_BYTES"
 	v := strings.TrimSpace(os.Getenv(key))

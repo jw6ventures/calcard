@@ -50,11 +50,7 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		var err error
 		body, err = readDAVBody(w, r, maxDAVBodyBytes)
 		if err != nil {
-			if errors.Is(err, errRequestTooLarge) {
-				http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-			} else {
-				http.Error(w, "failed to read body", http.StatusBadRequest)
-			}
+			writeBodyReadError(w, err)
 			return
 		}
 	}

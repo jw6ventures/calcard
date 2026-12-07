@@ -1,11 +1,16 @@
 package dav
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -96,6 +101,24 @@ func TestLongNamedDeadPropertiesAreChargedTheirNames(t *testing.T) {
 	}
 }
 
+// DAV:propname renders a dead property in a namespace the answer abbreviates
+// -- here CalendarServer's -- under its short prefix, and the read charges it
+// the same: a store.MaxDeadPropertiesPerResource of short names whose
+// propname answer fits a 32 KiB ceiling is answered whole, not refused on
+// what the names would cost each carrying its own namespace declaration.
+func TestPropnameChargesAbbreviatedNamespacesAsRendered(t *testing.T) {
+	const ns, maxBytes = "http://calendarserver.org/ns/", 32 << 10
+	h, user, _ := storedDeadPropertyServer(ns, numberedNames(store.MaxDeadPropertiesPerResource))
+	h.cfg = byteBudgetConfig(maxBytes)
+	rr := serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", propnameBody)
+	if rr.Code != http.StatusMultiStatus || rr.Body.Len() > maxBytes {
+		t.Fatalf("status = %d with %d octets, want a 207 within the %d-octet ceiling: %.300s", rr.Code, rr.Body.Len(), maxBytes, rr.Body.String())
+	}
+	member := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
+	member.assertPropStatus(t, qn(ns, "p00000"), http.StatusOK)
+	member.assertPropStatus(t, qn(ns, fmt.Sprintf("p%05d", store.MaxDeadPropertiesPerResource-1)), http.StatusOK)
+}
+
 // proppatchDeadPropertyServer serves user 1's calendar 1 holding one event,
 // "event", for PROPPATCH; dead is the dead property store.
 func proppatchDeadPropertyServer(dead *fakeDeadPropertyRepo) (*DavServer, *store.User) {
@@ -114,6 +137,9 @@ func proppatchDeadPropertyServer(dead *fakeDeadPropertyRepo) (*DavServer, *store
 // update with 424 (Failed Dependency). A dead property named in more than
 // store.MaxDeadPropertyNameBytes, or one that would take the resource past
 // store.MaxDeadPropertiesPerResource, is refused so, and nothing is stored.
+// Only the properties that add to what the resource stores past the quota
+// are the ones refused for space: replacing a value it already holds, at
+// the count quota, adds no property and fails with 424 alone.
 func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 	long := strings.Repeat("l", store.MaxDeadPropertyNameBytes)
 	patch := func(props string) string {
@@ -145,8 +171,8 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 		rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><X:p00000>replaced</X:p00000><X:extra/></D:prop></D:set><D:remove><D:prop><X:p00001/></D:prop></D:remove><D:set><D:prop><X:another/></D:prop></D:set></D:propertyupdate>`)
 		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
-		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "p00000"), qn("urn:x", "extra"), qn("urn:x", "another"))
-		response.assertPropstatNames(t, http.StatusFailedDependency, qn("urn:x", "p00001"))
+		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "extra"), qn("urn:x", "another"))
+		response.assertPropstatNames(t, http.StatusFailedDependency, qn("urn:x", "p00000"), qn("urn:x", "p00001"))
 		after := dead.properties["/dav/calendars/1/event"]
 		if len(after) != store.MaxDeadPropertiesPerResource || after["urn:x\x00p00000"].InnerXML != "" {
 			t.Fatalf("refused PROPPATCH changed the stored properties: %d stored, p00000 = %q", len(after), after["urn:x\x00p00000"].InnerXML)
@@ -156,6 +182,22 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 		rr = serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><X:p00000>replaced</X:p00000></D:prop></D:set><D:remove><D:prop><X:p00001/></D:prop></D:remove><D:set><D:prop><X:extra/></D:prop></D:set></D:propertyupdate>`)
 		decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics").assertNoPropstatWithStatus(t, http.StatusInsufficientStorage)
+	})
+
+	t.Run("count, existing set to its value", func(t *testing.T) {
+		stored := map[string]store.DeadProperty{}
+		for _, local := range numberedNames(store.MaxDeadPropertiesPerResource) {
+			stored["urn:x\x00"+local] = store.DeadProperty{ResourcePath: "/dav/calendars/1/event", NamespaceURI: "urn:x", LocalName: local, InnerXML: "same"}
+		}
+		dead := &fakeDeadPropertyRepo{properties: map[string]map[string]store.DeadProperty{"/dav/calendars/1/event": stored}}
+		h, user := proppatchDeadPropertyServer(dead)
+		rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:p00000>same</X:p00000><X:extra/>`))
+		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
+		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "extra"))
+		response.assertPropstatNames(t, http.StatusFailedDependency, qn("urn:x", "p00000"))
+		if len(dead.properties["/dav/calendars/1/event"]) != store.MaxDeadPropertiesPerResource {
+			t.Fatalf("refused PROPPATCH changed the stored properties: %d stored", len(dead.properties["/dav/calendars/1/event"]))
+		}
 	})
 }
 
@@ -174,5 +216,99 @@ func TestMkcalendarRefusesADeadPropertyNamedPastTheQuota(t *testing.T) {
 	response.assertPropstatNames(t, http.StatusFailedDependency, qn("DAV:", "displayname"))
 	if len(calendars.calendars) != 0 {
 		t.Fatalf("refused MKCALENDAR created %v", calendars.calendars)
+	}
+}
+
+// A collection COPY refused for a member's dead properties names that member
+// under the collection as the request named it, not under the numeric path
+// the store keys its state by, so a client can tell which member it was.
+func TestCollectionCopyQuotaFailureNamesMembersAsRequested(t *testing.T) {
+	rr := httptest.NewRecorder()
+	writeCalendarCollectionCopyQuotaFailure(rr, "/dav/calendars/17", "/dav/calendars/work/", &store.DeadPropertyCopyQuotaError{
+		SourcePaths: []string{"/dav/calendars/17/crowded"},
+	})
+	if rr.Code != http.StatusMultiStatus {
+		t.Fatalf("status = %d, want 207: %s", rr.Code, rr.Body.String())
+	}
+	if got := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/work/crowded.ics").Status; !strings.Contains(got, "507") {
+		t.Fatalf("crowded member status = %q, want 507: %s", got, rr.Body.String())
+	}
+	// RFC 4918 §14.5: a DAV:error names at least one condition, and a 507
+	// for space has none.
+	if strings.Contains(rr.Body.String(), "D:error") {
+		t.Fatalf("207 = %s, want no DAV:error for a failure without a condition", rr.Body.String())
+	}
+}
+
+// renamingBody is a PROPPATCH body during whose upload another client changes
+// the collection: rename runs at the first read.
+type renamingBody struct {
+	io.Reader
+	rename func()
+}
+
+func (b *renamingBody) Read(p []byte) (int, error) {
+	if b.rename != nil {
+		b.rename()
+		b.rename = nil
+	}
+	return b.Reader.Read(p)
+}
+
+// A PROPPATCH is authorized before its body is uploaded, but writes from the
+// collection as it stands after the upload: a rename another client made
+// meanwhile is kept, not overwritten with the name read before the body.
+func TestProppatchKeepsAChangeMadeDuringItsUpload(t *testing.T) {
+	h, user := proppatchDeadPropertyServer(&fakeDeadPropertyRepo{})
+	calendars := h.store.Calendars.(*fakeCalendarRepo)
+	const patch = `<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><X:note>n</X:note></D:prop></D:set></D:propertyupdate>`
+	body := &renamingBody{Reader: strings.NewReader(patch), rename: func() {
+		if err := calendars.UpdateProperties(context.Background(), 1, store.CalendarProperties{Name: "Renamed"}); err != nil {
+			t.Errorf("rename: %v", err)
+		}
+	}}
+	req := httptest.NewRequest("PROPPATCH", "/dav/calendars/1/", body)
+	req.ContentLength = int64(len(patch))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), user)))
+	if rr.Code != http.StatusMultiStatus {
+		t.Fatalf("PROPPATCH = %d, want 207: %s", rr.Code, rr.Body.String())
+	}
+	if got := calendars.calendars[1].Name; got != "Renamed" {
+		t.Fatalf("calendar name = %q, want the rename made during the upload kept", got)
+	}
+}
+
+// A PROPPATCH names an address book by name, and while its body uploads the
+// name passes to another book, one locked by a lock the request does not
+// submit. The update writes the book the name now names, so it must check
+// that book's lock, not the lock of the book the name named before.
+func TestProppatchChecksTheLockOfTheBookItWrites(t *testing.T) {
+	user := &store.User{ID: 1}
+	books := &fakeAddressBookRepo{books: map[int64]*store.AddressBook{
+		5: {ID: 5, UserID: 1, Name: "Contacts"},
+		6: {ID: 6, UserID: 1, Name: "Work"},
+	}}
+	locks := &fakeLockRepo{locks: map[string]*store.Lock{
+		"opaquelocktoken:held": {
+			Token: "opaquelocktoken:held", ResourcePath: "/dav/addressbooks/6", UserID: user.ID,
+			LockScope: "exclusive", LockType: "write", Depth: "0", ExpiresAt: time.Now().Add(time.Hour),
+		},
+	}}
+	h := &DavServer{store: &store.Store{AddressBooks: books, Locks: locks}}
+	const patch = `<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:set><D:prop><C:addressbook-description>changed</C:addressbook-description></D:prop></D:set></D:propertyupdate>`
+	body := &renamingBody{Reader: strings.NewReader(patch), rename: func() {
+		books.books[5].Name = "Old"
+		books.books[6].Name = "Contacts"
+	}}
+	req := httptest.NewRequest("PROPPATCH", "/dav/addressbooks/Contacts/", body)
+	req.ContentLength = int64(len(patch))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), user)))
+	if rr.Code != http.StatusLocked {
+		t.Fatalf("PROPPATCH = %d, want 423 for the locked book the name now names: %s", rr.Code, rr.Body.String())
+	}
+	if got := books.books[6].Description; got != nil {
+		t.Fatalf("locked book's description = %q, want it unchanged", *got)
 	}
 }

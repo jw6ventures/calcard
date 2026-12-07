@@ -586,8 +586,10 @@ func TestNewRouterWithOptionsCapturesPublicDiscoveryTraffic(t *testing.T) {
 	if rec.Code != http.StatusMovedPermanently {
 		t.Fatalf("discovery status = %d, want %d", rec.Code, http.StatusMovedPermanently)
 	}
+	// The redirect never reads the request body; capture reads it after the
+	// handler, as net/http would before answering, so the record holds it.
 	if got := capture.String(); !strings.Contains(got, `"path":"/.well-known/caldav"`) ||
-		!strings.Contains(got, `"body":"<propfind/>"`) ||
+		!strings.Contains(got, `"body":"<propfind/>"`) || strings.Contains(got, `"body_unread"`) ||
 		!strings.Contains(got, `"Authorization":"Basic ${CALCARD_DAV_BASIC_AUTH}"`) {
 		t.Fatalf("traffic capture = %q", got)
 	}

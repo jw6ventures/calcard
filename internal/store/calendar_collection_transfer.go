@@ -134,7 +134,7 @@ func (s *Store) TransferCalendarCollection(ctx context.Context, transfer Calenda
 		return s.CalendarCollections.TransferCalendarCollection(ctx, transfer)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +218,21 @@ func transferCalendarCollectionTx(ctx context.Context, tx *sql.Tx, transfer Cale
 	}
 	if destination != nil && !transfer.Overwrite {
 		return nil, ErrPreconditionFailed
+	}
+	if transfer.Operation == CalendarCollectionCopy {
+		// Each resource the COPY duplicates -- the collection and, at depth
+		// infinity, every member -- is held to the per-resource
+		// dead-property quotas before anything is written, the destination
+		// it would replace included.
+		fromPaths := []string{transfer.SourceStatePath}
+		if transfer.Depth == "infinity" {
+			for _, member := range transfer.Members {
+				fromPaths = append(fromPaths, MemberStatePath(transfer.SourceStatePath, member.ResourceName))
+			}
+		}
+		if err := checkCopySourceDeadPropertiesTx(ctx, tx, fromPaths); err != nil {
+			return nil, err
+		}
 	}
 	created := destination == nil
 	if destination != nil {

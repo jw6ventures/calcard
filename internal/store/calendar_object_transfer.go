@@ -110,7 +110,7 @@ func (s *Store) TransferCalendarObject(ctx context.Context, transfer CalendarObj
 		return s.CalendarTransfers.TransferCalendarObject(ctx, transfer)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,13 @@ func transferCalendarObjectTx(ctx context.Context, tx *sql.Tx, transfer Calendar
 	if transfer.Operation == CalendarObjectCopy && transfer.SourceCalendarID == transfer.DestinationCalendarID {
 		return &CalendarObjectTransferResult{Conflict: source}, ErrUIDConflict
 	}
-
+	if transfer.Operation == CalendarObjectCopy && transfer.SourceStatePath != "" && transfer.DestinationStatePath != "" && transfer.SourceStatePath != transfer.DestinationStatePath {
+		// The copy is held to the per-resource dead-property quotas before
+		// the destination is deleted or written.
+		if err := checkCopySourceDeadPropertiesTx(ctx, tx, []string{transfer.SourceStatePath}); err != nil {
+			return nil, err
+		}
+	}
 	created := destination == nil
 	if destination != nil {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE id=$1`, destination.ID); err != nil {

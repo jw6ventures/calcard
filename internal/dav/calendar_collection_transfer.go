@@ -199,6 +199,11 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 		writeCalendarCollectionMemberFailures(w, memberFailures)
 		return
 	}
+	var quotaFailure *store.DeadPropertyCopyQuotaError
+	if errors.As(err, &quotaFailure) {
+		writeCalendarCollectionCopyQuotaFailure(w, transfer.SourceStatePath, requestCollectionHref(sourcePath), quotaFailure)
+		return
+	}
 	if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
 		// The collection, its members or the ACL the request was authorized
 		// against changed; the next attempt re-reads all of them.
@@ -214,6 +219,8 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 			http.Error(w, "resource is locked", http.StatusLocked)
 		case errors.Is(err, store.ErrConflict):
 			http.Error(w, "destination conflict", http.StatusConflict)
+		case errors.Is(err, store.ErrDeadPropertyQuota):
+			writeInsufficientStorage(w)
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "source calendar not found", http.StatusNotFound)
 		default:
@@ -231,6 +238,32 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	} else {
 		w.WriteHeader(http.StatusCreated)
 	}
+}
+
+// writeCalendarCollectionCopyQuotaFailure answers a collection COPY the store
+// refused because a copied resource's dead properties would pass the
+// per-resource quotas: RFC 4918 §11.5's 507 (Insufficient Storage). When the
+// collection itself is one, that is the answer to the request. Otherwise
+// RFC 4918 §9.8.5 makes it a 207 naming each refused member at the source,
+// as writeCalendarCollectionMemberFailures names members the preflight
+// refused; nothing was written either way. stateRoot is the collection's
+// state path, which the store names the refused resources by; sourceHref is
+// the collection as the request named it, which their hrefs are rooted at, so
+// a client matches each to the member it copied.
+func writeCalendarCollectionCopyQuotaFailure(w http.ResponseWriter, stateRoot, sourceHref string, quota *store.DeadPropertyCopyQuotaError) {
+	var failures []calendarCollectionMemberFailure
+	for _, sourcePath := range quota.SourcePaths {
+		resourceName, member := strings.CutPrefix(sourcePath, strings.TrimSuffix(stateRoot, "/")+"/")
+		if !member || resourceName == "" {
+			writeInsufficientStorage(w)
+			return
+		}
+		failures = append(failures, calendarCollectionMemberFailure{
+			href:  calendarObjectHref(sourceHref, resourceName),
+			fault: &calendarObjectFault{status: http.StatusInsufficientStorage},
+		})
+	}
+	writeCalendarCollectionMemberFailures(w, failures)
 }
 
 func (h *DavServer) calendarCollectionTransferDestination(r *http.Request, user *store.User, destinationPath string) (string, int, error) {
@@ -407,11 +440,17 @@ func writeCalendarCollectionMemberFailures(w http.ResponseWriter, failures []cal
 	for _, failure := range failures {
 		var href strings.Builder
 		_ = xml.EscapeText(&href, []byte(failure.href))
-		_, _ = fmt.Fprintf(w, `<D:response><D:href>%s</D:href><D:status>HTTP/1.1 %d %s</D:status><D:error>`, href.String(), failure.fault.status, http.StatusText(failure.fault.status))
-		for _, condition := range failure.fault.conditions {
-			_, _ = fmt.Fprintf(w, `<C:%s/>`, condition)
+		_, _ = fmt.Fprintf(w, `<D:response><D:href>%s</D:href><D:status>HTTP/1.1 %d %s</D:status>`, href.String(), failure.fault.status, http.StatusText(failure.fault.status))
+		// RFC 4918 §14.5: DAV:error carries at least one condition, so a
+		// failure that names none, as a 507 does, has none.
+		if len(failure.fault.conditions) != 0 {
+			_, _ = fmt.Fprint(w, `<D:error>`)
+			for _, condition := range failure.fault.conditions {
+				_, _ = fmt.Fprintf(w, `<C:%s/>`, condition)
+			}
+			_, _ = fmt.Fprint(w, `</D:error>`)
 		}
-		_, _ = fmt.Fprint(w, `</D:error></D:response>`)
+		_, _ = fmt.Fprint(w, `</D:response>`)
 	}
 	_, _ = fmt.Fprint(w, `</D:multistatus>`)
 }

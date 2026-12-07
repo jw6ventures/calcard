@@ -21,7 +21,9 @@ func TestPostgres_EarlyHintsKeepTheReadSnapshotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var afterHints, afterFinal error
+	// The handler runs on the server's goroutine, so its reads' errors come
+	// back over a channel rather than through shared variables.
+	results := make(chan [2]error, 1)
 	h := NewDavServer(Options{
 		Store: f.database,
 		Extensions: []Extension{extensionFunc(func(reg *Registry) {
@@ -29,9 +31,10 @@ func TestPostgres_EarlyHintsKeepTheReadSnapshotOpen(t *testing.T) {
 			reg.RegisterMethod(http.MethodGet, "/dav/hints", MethodOptions{Auth: MethodAuthRequired}, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Link", "</style.css>; rel=preload; as=style")
 				w.WriteHeader(http.StatusEarlyHints)
-				_, afterHints = f.database.Calendars.GetByID(r.Context(), calendarID)
+				_, afterHints := f.database.Calendars.GetByID(r.Context(), calendarID)
 				w.WriteHeader(http.StatusOK)
-				_, afterFinal = f.database.Calendars.GetByID(r.Context(), calendarID)
+				_, afterFinal := f.database.Calendars.GetByID(r.Context(), calendarID)
+				results <- [2]error{afterHints, afterFinal}
 			})
 		})},
 	})
@@ -57,10 +60,16 @@ func TestPostgres_EarlyHintsKeepTheReadSnapshotOpen(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || len(hints) != 1 || hints[0] != http.StatusEarlyHints {
 		t.Fatalf("GET = %d after informational %v, want 200 after one 103", resp.StatusCode, hints)
 	}
-	if afterHints != nil {
-		t.Errorf("read after 103 Early Hints: %v, want the snapshot still open", afterHints)
+	var got [2]error
+	select {
+	case got = <-results:
+	case <-t.Context().Done():
+		t.Fatal("handler did not report its reads")
 	}
-	if afterFinal == nil {
+	if got[0] != nil {
+		t.Errorf("read after 103 Early Hints: %v, want the snapshot still open", got[0])
+	}
+	if got[1] == nil {
 		t.Errorf("read after the final status succeeded, want the snapshot ended")
 	}
 }

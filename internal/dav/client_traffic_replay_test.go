@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,8 +48,11 @@ type capturedRequest struct {
 	Headers       map[string]string `json:"headers"`
 	Body          string            `json:"body"`
 	BodyTruncated bool              `json:"body_truncated"`
-	BodyReadError string            `json:"body_read_error"`
-	IP            string            `json:"ip"`
+	// BodyUnread marks a request whose body neither the server nor capture
+	// read to its end, so Body holds only a prefix of it, or nothing.
+	BodyUnread    bool   `json:"body_unread"`
+	BodyReadError string `json:"body_read_error"`
+	IP            string `json:"ip"`
 
 	ExpectStatus int `json:"expect_status"`
 	// ExpectBody is nil when the capture did not annotate the response body,
@@ -60,8 +64,7 @@ type capturedRequest struct {
 }
 
 // loadClientTraffic reads the named capture from the testdata directory at the
-// repository root and rejects fields the type does not know, so a new capture
-// field is noticed rather than dropped.
+// repository root (decodeClientTraffic).
 func loadClientTraffic(t *testing.T, file string) []capturedRequest {
 	t.Helper()
 	f, err := os.Open(filepath.Join("..", "..", "testdata", file))
@@ -69,22 +72,37 @@ func loadClientTraffic(t *testing.T, file string) []capturedRequest {
 		t.Fatalf("open capture: %v", err)
 	}
 	defer f.Close()
+	requests, err := decodeClientTraffic(f)
+	if err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	return requests
+}
 
-	decoder := json.NewDecoder(f)
+// decodeClientTraffic decodes a capture, rejecting fields the type does not
+// know, so a new capture field is noticed rather than dropped.
+func decodeClientTraffic(r io.Reader) ([]capturedRequest, error) {
+	decoder := json.NewDecoder(r)
 	decoder.DisallowUnknownFields()
 	var requests []capturedRequest
 	for {
 		var request capturedRequest
 		err := decoder.Decode(&request)
 		if errors.Is(err, io.EOF) {
-			break
+			return requests, nil
 		}
 		if err != nil {
-			t.Fatalf("%s: request %d: %v", file, len(requests)+1, err)
+			return nil, fmt.Errorf("request %d: %w", len(requests)+1, err)
 		}
 		requests = append(requests, request)
 	}
-	return requests
+}
+
+// bodyIncomplete reports whether the capture holds less than the whole body
+// the client sent: truncated to the capture limit, broken off by a read
+// error, or left unread.
+func (c capturedRequest) bodyIncomplete() bool {
+	return c.BodyTruncated || c.BodyUnread || c.BodyReadError != ""
 }
 
 // encodeBasicCredentials returns the base64 token an HTTP Basic Authorization
@@ -98,6 +116,9 @@ func encodeBasicCredentials(user, password string) string {
 // Authorization are set as recorded; the capture holds one value per header.
 func (c capturedRequest) httpRequest(t *testing.T, basicCredentials string) *http.Request {
 	t.Helper()
+	if c.bodyIncomplete() {
+		t.Fatalf("%s %s: the captured body is incomplete (truncated=%v, unread=%v, read error %q); replaying its prefix as the whole body would send a different request", c.Method, c.Path, c.BodyTruncated, c.BodyUnread, c.BodyReadError)
+	}
 	req := httptest.NewRequest(c.Method, c.Path, strings.NewReader(c.Body))
 	for name, value := range c.Headers {
 		req.Header.Set(name, strings.ReplaceAll(value, capturedBasicAuthPlaceholder, basicCredentials))
@@ -128,8 +149,9 @@ func TestClientTrafficCapturesParseAndBuildRequests(t *testing.T) {
 					t.Errorf("request %d: offset_ms %d precedes the previous request's %d", i+1, captured.OffsetMS, previousOffset)
 				}
 				previousOffset = captured.OffsetMS
-				if captured.BodyTruncated || captured.BodyReadError != "" {
-					t.Errorf("request %d: capture is incomplete (truncated=%v, read error %q)", i+1, captured.BodyTruncated, captured.BodyReadError)
+				if captured.bodyIncomplete() {
+					t.Errorf("request %d: capture is incomplete (truncated=%v, unread=%v, read error %q)", i+1, captured.BodyTruncated, captured.BodyUnread, captured.BodyReadError)
+					continue
 				}
 				if captured.ExpectStatus < 100 || captured.ExpectStatus > 599 {
 					t.Errorf("request %d: expect_status %d is not an HTTP status", i+1, captured.ExpectStatus)
@@ -164,6 +186,19 @@ func TestClientTrafficCapturesParseAndBuildRequests(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A capture that marks a body unread, as trafficcapture does for a request it
+// refused before reading its body, loads, and its record is known to be
+// incomplete rather than replayed with its prefix as the whole body.
+func TestCapturedRequestWithAnUnreadBodyLoadsAsIncomplete(t *testing.T) {
+	requests, err := decodeClientTraffic(strings.NewReader(`{"offset_ms":0,"method":"PUT","path":"/dav/calendars/1/a.ics","body_unread":true,"expect_status":503}` + "\n"))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(requests) != 1 || !requests[0].BodyUnread || !requests[0].bodyIncomplete() {
+		t.Fatalf("requests = %+v, want one marked unread and incomplete", requests)
 	}
 }
 

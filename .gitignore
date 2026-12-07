@@ -34,6 +34,8 @@ go.work.sum
 .claude/
 .codex
 CLAUDE.md
+.repowise
+.github/copilot-instructions.md
 
 # License generation artifacts
 third_party_licenses/

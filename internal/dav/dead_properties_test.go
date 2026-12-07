@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -287,25 +288,30 @@ func (f *fakeDeadPropertyRepo) ListByResources(_ context.Context, paths []string
 }
 
 // Apply applies mutations as the store does: all of them or, when they break
-// a per-resource quota (store.CheckDeadPropertyNames,
-// store.CheckDeadPropertyUsage), none.
+// a per-resource quota (store.CheckDeadPropertyMutations), none.
 func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mutations []store.DeadPropertyMutation) error {
 	if f.applyErr != nil {
 		return f.applyErr
-	}
-	if err := store.CheckDeadPropertyNames(mutations); err != nil {
-		return err
 	}
 	if f.properties == nil {
 		f.properties = make(map[string]map[string]store.DeadProperty)
 	}
 	current := f.properties[resourcePath]
+	var usage store.DeadPropertyUsage
+	for _, property := range current {
+		usage.Count++
+		usage.Bytes += int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML))
+	}
+	existing := make(map[store.QName]int64)
 	next := make(map[string]store.DeadProperty, len(current))
 	for key, property := range current {
 		next[key] = property
 	}
 	for _, mutation := range mutations {
 		key := mutation.NamespaceURI + "\x00" + mutation.LocalName
+		if property, ok := current[key]; ok {
+			existing[store.QName{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName}] = int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML))
+		}
 		if mutation.Remove {
 			delete(next, key)
 			continue
@@ -317,16 +323,10 @@ func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mut
 			InnerXML:     mutation.InnerXML,
 		}
 	}
-	usage := func(properties map[string]store.DeadProperty) store.DeadPropertyUsage {
-		var usage store.DeadPropertyUsage
-		for _, property := range properties {
-			usage.Count++
-			usage.Bytes += int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML))
+	if slices.ContainsFunc(mutations, func(mutation store.DeadPropertyMutation) bool { return !mutation.Remove }) {
+		if err := store.CheckDeadPropertyMutations(usage, existing, mutations); err != nil {
+			return err
 		}
-		return usage
-	}
-	if err := store.CheckDeadPropertyUsage(usage(current), usage(next)); err != nil {
-		return err
 	}
 	f.properties[resourcePath] = next
 	return nil

@@ -345,7 +345,7 @@ func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.
 			return nil, nil
 		}
 		if mask.deadBudget != nil && (mask.deadValuesSent || mask.deadNamesOnly) {
-			return readSentDeadProperties(ctx, pager(names), mask.deadBudget)
+			return readSentDeadProperties(ctx, pager(names), mask.deadBudget, mask.deadNamesOnly)
 		}
 		return readAllDeadProperties(ctx, pager(names))
 	}
@@ -454,9 +454,13 @@ func deadPropertyStoredReadLimit(left int) int {
 // first property that renders past the budget, or that would take the
 // octets read past deadPropertyStoredReadLimit.
 //
+// namesOnly reads for DAV:propname: each property is charged the empty
+// element the propname propstat renders it as (renderedDeadPropertyNameSize),
+// under the same abbreviated prefix, not the element a value would carry.
+//
 // Nothing is charged to budget itself: the responses the properties are set
 // on are charged as a whole once they are finished.
-func readSentDeadProperties(ctx context.Context, list deadPropertyPager, budget *multistatusByteBudget) ([]store.DeadProperty, error) {
+func readSentDeadProperties(ctx context.Context, list deadPropertyPager, budget *multistatusByteBudget, namesOnly bool) ([]store.DeadProperty, error) {
 	if budget.remaining < 0 {
 		return nil, errMultistatusTooLarge
 	}
@@ -477,7 +481,12 @@ func readSentDeadProperties(ctx context.Context, list deadPropertyPager, budget 
 		}
 		for _, property := range page.Properties {
 			storedLeft -= store.DeadPropertyReadSize(property)
-			rendered, err := renderedDeadPropertySize(property, left)
+			var rendered int
+			if namesOnly {
+				rendered, err = renderedDeadPropertyNameSize(property, left)
+			} else {
+				rendered, err = renderedDeadPropertySize(property, left)
+			}
 			if errors.Is(err, errMultistatusTooLarge) {
 				return refuse()
 			}
@@ -511,6 +520,26 @@ func renderedDeadPropertySize(property store.DeadProperty, limit int) (int, erro
 		Name:  xml.Name{Space: property.NamespaceURI, Local: property.LocalName},
 		Value: rawXMLValue(property.InnerXML),
 	})
+	if err == nil {
+		err = encoder.Flush()
+	}
+	return counter.n, err
+}
+
+// renderedDeadPropertyNameSize is the octets property's name encodes to in a
+// DAV:propname answer, an empty element under its wire name
+// (propstat.MarshalXML, wirePropertyName), or errMultistatusTooLarge once
+// that passes limit. A property in a namespace the answer abbreviates is
+// charged its short prefix, not the xmlns declaration it would otherwise
+// carry.
+func renderedDeadPropertyNameSize(property store.DeadProperty, limit int) (int, error) {
+	counter := &budgetCounter{limit: limit}
+	encoder := xml.NewEncoder(counter)
+	element := xml.StartElement{Name: wirePropertyName(xml.Name{Space: property.NamespaceURI, Local: property.LocalName})}
+	err := encoder.EncodeToken(element)
+	if err == nil {
+		err = encoder.EncodeToken(element.End())
+	}
 	if err == nil {
 		err = encoder.Flush()
 	}

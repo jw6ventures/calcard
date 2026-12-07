@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"path"
@@ -151,28 +152,51 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 		if rejectBirthdayCalendarMutation(w, r) || h.refuseUnsupportedMethod(w, r) {
 			return
 		}
-	}
-	// Every read an authenticated read request makes runs in one read-only
-	// snapshot, so its access decisions and the data it returns under them
-	// come from one database state: a concurrent MOVE or ACL change is seen
-	// by the whole request or by none of it. Writes are never wrapped. The
-	// snapshot's connection is held only while the request reads the
-	// database (beginReadSnapshot).
-	if authenticated && readSnapshotMethod(r.Method) {
-		// A built-in method that defines no body (GET, HEAD, OPTIONS) is
-		// refused 415 before its body is read, buffered or admitted: a
-		// declared length is refused unread, so no 100 Continue invites it
-		// (RFC 9110 §10.1.1), and a chunked body after at most one byte. An
-		// extension route for the method decides for itself.
-		if _, registered := h.registeredRoute(r); !registered && rejectUnexpectedBody(w, r) {
+		// A built-in method that defines no body (GET, HEAD, OPTIONS, DELETE,
+		// COPY, MOVE, UNLOCK) is refused 415 before its body is read or
+		// admitted (rejectUnexpectedBody). An extension route for the method
+		// decides for itself.
+		_, registered := h.registeredRoute(r)
+		if !registered && rejectUnexpectedBody(w, r) {
 			return
 		}
-		var done func()
-		var ok bool
-		if w, r, done, ok = h.beginReadSnapshot(w, r); !ok {
-			return
+		// Every read an authenticated read request makes runs in one
+		// read-only snapshot, so its access decisions and the data it
+		// returns under them come from one database state: a concurrent MOVE
+		// or ACL change is seen by the whole request or by none of it. Writes
+		// are never wrapped. A read's body, and an extension route's, is
+		// admitted and read into memory before its handler runs
+		// (admitRequestBody), and the snapshot's connection is held only
+		// while the request reads the database (beginReadSnapshot). A
+		// built-in write's body is admitted when its handler first reads it,
+		// after the checks that may refuse it (deferBodyAdmission).
+		readOnly := readSnapshotMethod(r.Method)
+		switch {
+		case readOnly || registered && requestBodyToAdmit(r, true):
+			ctx, cancel := h.admissionContext(r)
+			defer cancel()
+			var releaseBody func()
+			var ok bool
+			if r, releaseBody, ok = h.admitRequestBody(ctx, w, r, registered); !ok {
+				return
+			}
+			defer releaseBody()
+			if !readOnly {
+				cancel()
+			} else {
+				var done func()
+				if w, r, done, ok = h.beginReadSnapshot(ctx, cancel, w, r); !ok {
+					return
+				}
+				defer done()
+			}
+		case requestBodyToAdmit(r, false):
+			ctx, cancel := h.admissionContext(r)
+			defer cancel()
+			var finishBody func()
+			r, finishBody = h.deferBodyAdmission(ctx, w, r)
+			defer finishBody()
 		}
-		defer done()
 	}
 	if err := h.resolvePrimaryMemberName(r); err != nil {
 		writeServerFailure(w, err, "failed to resolve resource")
@@ -305,28 +329,69 @@ var methodsWithoutBody = map[string]struct{}{
 // rejectUnexpectedBody answers 415 to a request that sends a body with a method
 // that defines none, which RFC 4918 §8.4 requires of a server that would
 // otherwise ignore it. A client that meant the body to change the request's
-// meaning must not have it dropped silently.
+// meaning must not have it dropped silently. The body is left unread, so the
+// refusal closes the connection (closeAfterRefusal). A body whose first read
+// fails is answered as the read of any other body that fails is
+// (writeBodyReadError): 408 when it did not arrive in time, 400 when its
+// chunked framing was broken off or malformed. It is neither a body nor none,
+// and such a request is not served as if it carried none.
 func rejectUnexpectedBody(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := methodsWithoutBody[r.Method]; !ok || !requestCarriesBody(r) {
+	if _, ok := methodsWithoutBody[r.Method]; !ok {
 		return false
 	}
-	http.Error(w, "request body not supported for "+r.Method, http.StatusUnsupportedMediaType)
-	return true
-}
-
-// requestCarriesBody reports whether the request has a non-empty body. A body
-// of unknown length, as a chunked request has, counts only once a byte of it
-// arrives.
-func requestCarriesBody(r *http.Request) bool {
-	if r.Body == nil || r.Body == http.NoBody {
-		return false
-	}
-	if r.ContentLength > 0 {
+	carries, err := requestCarriesBody(r)
+	switch {
+	case err != nil:
+		closeAfterRefusal(w, r)
+		writeBodyReadError(w, err)
+		return true
+	case carries:
+		closeAfterRefusal(w, r)
+		http.Error(w, "request body not supported for "+r.Method, http.StatusUnsupportedMediaType)
 		return true
 	}
+	return false
+}
+
+// requestCarriesBody reports whether the request has a non-empty body. A
+// declared length counts unread, and a declared length of zero, as an HTTP/2
+// request without a body has, does not count. A body of unknown length, as a
+// chunked request has, counts once a byte of it arrives -- unless reading
+// that byte could make net/http invite the client to send it with a 100
+// Continue (RFC 9110 §10.1.1): over HTTP/1.x when the client sent
+// Expect: 100-continue, which announces a body and waits for the
+// invitation; and over HTTP/2 always, since net/http drops the Expect field
+// from the request yet sends 100 Continue at the first read. Such a body
+// counts unread: over HTTP/2 a stream that announced data frames carries a
+// body. A read that fails before a byte arrives, other than at the body's
+// clean end, is returned.
+func requestCarriesBody(r *http.Request) (bool, error) {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return false, nil
+	}
+	if r.ContentLength > 0 || r.ProtoMajor >= 2 || headerHasToken(r.Header.Get("Expect"), "100-continue") {
+		return true, nil
+	}
 	var first [1]byte
-	n, _ := io.ReadFull(r.Body, first[:])
-	return n > 0
+	n, err := io.ReadFull(r.Body, first[:])
+	switch {
+	case n > 0:
+		return true, nil
+	case errors.Is(err, io.EOF):
+		return false, nil
+	}
+	return false, err
+}
+
+// headerHasToken reports whether the comma-separated header value carries
+// token, compared case-insensitively (RFC 9110 §5.6.1).
+func headerHasToken(value, token string) bool {
+	for field := range strings.SplitSeq(value, ",") {
+		if strings.EqualFold(strings.TrimSpace(field), token) {
+			return true
+		}
+	}
+	return false
 }
 
 // The named method entry points are retained for callers that mount or test a

@@ -364,11 +364,7 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
-		if errors.Is(err, errRequestTooLarge) {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "failed to read body", http.StatusBadRequest)
-		}
+		writeBodyReadError(w, err)
 		return
 	}
 	// RFC 4918 §9.10.2 makes a LOCK without a body a refresh of the lock its If

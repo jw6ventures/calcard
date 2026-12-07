@@ -1,11 +1,11 @@
 package dav
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"path"
@@ -153,6 +153,9 @@ func refusedPutContentHeaders(w http.ResponseWriter, r *http.Request) bool {
 
 // readPutBody reads a PUT body up to the resource size limit, answering the
 // request itself when it cannot. domain picks how an oversized body is refused.
+// The body is admitted and read into memory here, at this first read, after
+// the checks the caller made before it (admittingBody), and taken without a
+// copy.
 func readPutBody(w http.ResponseWriter, r *http.Request, domain davPathDomain) ([]byte, bool) {
 	writeTooLarge := func() {
 		switch domain {
@@ -165,17 +168,12 @@ func readPutBody(w http.ResponseWriter, r *http.Request, domain davPathDomain) (
 			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		}
 	}
-	if r.ContentLength > maxDAVBodyBytes {
-		writeTooLarge()
-		return nil, false
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDAVBodyBytes))
+	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if errors.Is(err, errRequestTooLarge) {
 			writeTooLarge()
 		} else {
-			http.Error(w, "failed to read body", http.StatusBadRequest)
+			writeBodyReadError(w, err)
 		}
 		return nil, false
 	}
@@ -253,6 +251,13 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	}
 	if existingByResource == nil && !h.requireLock(w, r, path.Dir(cleanPath), "resource is locked") {
 		return
+	}
+	// A validator may change the bytes it is handed in place; when traffic
+	// capture records these same bytes, after the request, the PUT goes on
+	// with a copy, so what is stored is as without capture and what capture
+	// records is what the client sent.
+	if bodySharedWithCapture(r) && h.davRegistry().hasPutValidator(cleanPath) {
+		body = bytes.Clone(body)
 	}
 
 	if err := h.davRegistry().validatePut(PutValidation{
