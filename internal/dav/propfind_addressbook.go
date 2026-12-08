@@ -14,44 +14,54 @@ import (
 // addressBookResponses appends to res the address book hierarchy at cleanPath
 // down to depth.
 func (b *propfindBuild) addressBookResponses(ctx context.Context, cleanPath, depth string, res []response) ([]response, error) {
-	h, user := b.h, b.user
 	relPath := strings.Trim(strings.TrimPrefix(cleanPath, addressBookPrefix), "/")
 	if relPath == "" {
-		base := ensureCollectionHref(addressBookPrefix)
-		res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Address Books")})
-		if depthIncludesChildren(depth) {
-			books, err := h.accessibleAddressBooks(ctx, user)
+		return b.addressBookHomeResponses(ctx, depth, res)
+	}
+	return b.addressBookMemberResponses(ctx, cleanPath, relPath, depth, res)
+}
+
+// addressBookHomeResponses appends to res the address-book home and, below depth 0, its collections.
+func (b *propfindBuild) addressBookHomeResponses(ctx context.Context, depth string, res []response) ([]response, error) {
+	h, user := b.h, b.user
+	base := ensureCollectionHref(addressBookPrefix)
+	res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Address Books")})
+	if depthIncludesChildren(depth) {
+		books, err := h.accessibleAddressBooks(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		principalHref := aclutil.PrincipalHref(user.ID)
+		for i := range books {
+			if h.multistatusBuildComplete(res) {
+				break
+			}
+			book := &books[i]
+			readable, err := h.canReadAddressBookCollection(ctx, user, book)
 			if err != nil {
 				return nil, err
 			}
-			principalHref := aclutil.PrincipalHref(user.ID)
-			for i := range books {
-				if h.multistatusBuildComplete(res) {
-					break
-				}
-				book := &books[i]
-				readable, err := h.canReadAddressBookCollection(ctx, user, book)
+			if !readable {
+				continue
+			}
+			href := ensureCollectionHref(addressBookCollectionResourcePath(book.ID))
+			ctag := strconv.FormatInt(book.CTag, 10)
+			syncToken := buildSyncToken(syncKindAddressBook, book.ID, book.UpdatedAt)
+			res = h.appendMultistatusResponses(res, []response{addressBookCollectionResponse(href, book.Name, book.Description, principalHref, syncToken, ctag)})
+			if depth == depthInfinity && !h.multistatusBuildComplete(res) {
+				res, err = b.appendAddressBookMembers(ctx, book, href, res)
 				if err != nil {
 					return nil, err
 				}
-				if !readable {
-					continue
-				}
-				href := ensureCollectionHref(collectionResourcePath(addressBookPrefix, book.ID))
-				ctag := strconv.FormatInt(book.CTag, 10)
-				syncToken := buildSyncToken(syncKindAddressBook, book.ID, book.UpdatedAt)
-				res = h.appendMultistatusResponses(res, []response{addressBookCollectionResponse(href, book.Name, book.Description, principalHref, syncToken, ctag)})
-				if depth == depthInfinity && !h.multistatusBuildComplete(res) {
-					res, err = b.appendAddressBookMembers(ctx, book, href, res)
-					if err != nil {
-						return nil, err
-					}
-				}
 			}
 		}
-		return res, nil
 	}
+	return res, nil
+}
 
+// addressBookMemberResponses appends to res the collection or member at cleanPath, relPath below the home.
+func (b *propfindBuild) addressBookMemberResponses(ctx context.Context, cleanPath, relPath, depth string, res []response) ([]response, error) {
+	h, user := b.h, b.user
 	segments, ok := propfindPathSegments(ctx, cleanPath, relPath)
 	if !ok {
 		return nil, http.ErrNotSupported
@@ -120,11 +130,11 @@ func (h *DavServer) canReadAddressBookCollection(ctx context.Context, user *stor
 	if book == nil {
 		return false, nil
 	}
-	allowed, denied, err := h.addressBookPrivilegeDecision(ctx, user, book, addressBookCollectionResourcePath(book.ID), "read")
-	if err != nil || allowed || denied {
-		return allowed, err
+	access, err := h.addressBookPrivilegeDecision(ctx, user, book, addressBookCollectionResourcePath(book.ID), "read")
+	if err != nil || access != memberAccessUndecided {
+		return access == memberAccessGranted, err
 	}
-	return h == nil || h.store == nil || h.store.ACLEntries == nil, nil
+	return h == nil || !h.hasACLStore(), nil
 }
 
 // appendAddressBookMembers is appendCalendarMembers for the contacts of book.

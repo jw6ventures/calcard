@@ -7,18 +7,17 @@ import (
 	"fmt"
 	"net/http"
 	"path"
-	"strings"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
 var settableLiveProperties = map[xml.Name]string{
-	{Space: "DAV:", Local: "displayname"}:                                       "displayname",
-	{Space: "urn:ietf:params:xml:ns:caldav", Local: "calendar-description"}:     "calendar-description",
-	{Space: "urn:ietf:params:xml:ns:caldav", Local: "calendar-timezone"}:        "calendar-timezone",
-	{Space: "http://apple.com/ns/ical/", Local: "calendar-color"}:               "calendar-color",
-	{Space: "urn:ietf:params:xml:ns:carddav", Local: "addressbook-description"}: "addressbook-description",
+	{Space: namespaceDAV, Local: "displayname"}:                   "displayname",
+	{Space: namespaceCalDAV, Local: "calendar-description"}:       "calendar-description",
+	{Space: namespaceCalDAV, Local: "calendar-timezone"}:          "calendar-timezone",
+	{Space: "http://apple.com/ns/ical/", Local: "calendar-color"}: "calendar-color",
+	{Space: namespaceCardDAV, Local: "addressbook-description"}:   "addressbook-description",
 }
 
 var protectedLiveProperties = func() map[xml.Name]struct{} {
@@ -28,29 +27,11 @@ var protectedLiveProperties = func() map[xml.Name]struct{} {
 		{Space: "DAV:", Local: "getcontentlength"}:   {},
 		{Space: "DAV:", Local: "getlastmodified"}:    {},
 	}
-	for _, spec := range propfindPropertyTable {
-		name := expandedPropertyName(spec.emptyName.Local)
-		if name.Local != "" {
-			properties[name] = struct{}{}
-		}
+	for i := range propfindPropertyTable {
+		properties[propfindPropertyTable[i].qname()] = struct{}{}
 	}
 	return properties
 }()
-
-func expandedPropertyName(prefixed string) xml.Name {
-	prefix, local, ok := strings.Cut(prefixed, ":")
-	if !ok {
-		return xml.Name{Local: prefixed}
-	}
-	spaces := map[string]string{
-		"d":    "DAV:",
-		"cal":  "urn:ietf:params:xml:ns:caldav",
-		"card": "urn:ietf:params:xml:ns:carddav",
-		"cs":   "http://calendarserver.org/ns/",
-		"ical": "http://apple.com/ns/ical/",
-	}
-	return xml.Name{Space: spaces[prefix], Local: local}
-}
 
 func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	h.logger().Trace("Proppatch", "PROPPATCH %s", r.URL.Path)
@@ -671,6 +652,7 @@ func uniqueXMLNames(names []xml.Name) []xml.Name {
 	seen := make(map[xml.Name]struct{}, len(names))
 	result := make([]xml.Name, 0, len(names))
 	for _, name := range names {
+		// a name with no local part names nothing the table or dead properties can answer
 		if name.Local == "" {
 			continue
 		}

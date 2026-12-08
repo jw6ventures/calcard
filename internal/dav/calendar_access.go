@@ -13,10 +13,9 @@ func (h *DavServer) getCalendar(ctx context.Context, id int64) (*store.Calendar,
 	if h == nil || h.store == nil || h.store.Calendars == nil {
 		return nil, store.ErrNotFound
 	}
-	if state := davRequestStateFromContext(ctx); state != nil {
-		if calendar, ok := state.calendar(id); ok {
-			return calendar, nil
-		}
+	state := davRequestStateFromContext(ctx)
+	if calendar, ok := state.calendar(id); ok {
+		return calendar, nil
 	}
 	cal, err := h.store.Calendars.GetByID(ctx, id)
 	if err != nil {
@@ -25,9 +24,7 @@ func (h *DavServer) getCalendar(ctx context.Context, id int64) (*store.Calendar,
 	if cal == nil {
 		return nil, store.ErrNotFound
 	}
-	if state := davRequestStateFromContext(ctx); state != nil {
-		state.putCalendar(cal)
-	}
+	state.putCalendar(cal)
 	return cal, nil
 }
 
@@ -46,131 +43,6 @@ func (h *DavServer) accessibleCalendars(ctx context.Context, user *store.User) (
 		}
 	}
 	return calendars, nil
-}
-
-// calendarPrivilegeNames is every privilege a calendar access decision can
-// resolve, in DAV:acl document order.
-var calendarPrivilegeNames = acl.CalendarPrivilegeNames
-
-var calendarCurrentPrivilegeNames = []string{
-	"all", "read", "read-free-busy", "read-acl", "read-current-user-privilege-set",
-	"write", "write-content", "write-properties", "bind", "unbind", "write-acl", "unlock",
-}
-
-// calendarPrivilegeContext carries what a calendar privilege decision depends
-// on once the canonical path is resolved — ownership, the applicable
-// principals, and the ACL entries for the resource and its collection — so
-// callers evaluating several privileges (privilege sets, any-privilege probes)
-// resolve the path and read the entries once instead of once per privilege.
-type calendarPrivilegeContext struct {
-	owner                bool
-	principals           map[string]struct{}
-	resourceEntries      []store.ACLEntry
-	collectionEntries    []store.ACLEntry
-	sameCollection       bool
-	hasApplicable        bool
-	collectionApplicable bool
-}
-
-func (h *DavServer) calendarPrivilegeContextFor(ctx context.Context, user *store.User, cal *store.Calendar, cleanPath string) (*calendarPrivilegeContext, error) {
-	if cal == nil {
-		return nil, nil
-	}
-	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
-	if err != nil {
-		return nil, err
-	}
-	return h.calendarPrivilegeContextAt(ctx, user, cal, decisionPath)
-}
-
-// calendarPrivilegeContextAt is the privilege context of cal's resource at
-// the canonical decisionPath: the calendar's own path or one of its members'.
-func (h *DavServer) calendarPrivilegeContextAt(ctx context.Context, user *store.User, cal *store.Calendar, decisionPath string) (*calendarPrivilegeContext, error) {
-	if cal == nil {
-		return nil, nil
-	}
-	// A calendar is never a principal resource, so DAV:self cannot resolve here;
-	// its owner is the row's user, which costs nothing to name.
-	pc := &calendarPrivilegeContext{principals: acl.ApplicablePrincipalsFor(user, acl.ResourcePrincipals{
-		OwnerHref: acl.PrincipalHref(cal.UserID),
-	})}
-	if user != nil && cal.UserID == user.ID {
-		pc.owner = true
-		return pc, nil
-	}
-
-	hasACLStore := h != nil && h.store != nil && h.store.ACLEntries != nil
-	if hasACLStore {
-		entries, err := h.aclEntriesForResource(ctx, decisionPath)
-		if err != nil {
-			return nil, err
-		}
-		pc.resourceEntries = entries
-		pc.hasApplicable = acl.HasApplicablePrincipal(entries, pc.principals)
-	}
-
-	collectionPath := calendarCollectionPath(decisionPath)
-	pc.sameCollection = collectionPath == decisionPath
-	if !pc.sameCollection && hasACLStore {
-		entries, err := h.aclEntriesForResource(ctx, collectionPath)
-		if err != nil {
-			return nil, err
-		}
-		pc.collectionEntries = entries
-		pc.collectionApplicable = acl.HasApplicablePrincipal(entries, pc.principals)
-	}
-	return pc, nil
-}
-
-// decide evaluates one privilege against the resolved context. The second
-// result reports an applicable deny: object entries win over collection
-// entries, and with no applicable decision the caller's fallback sees denied
-// only when some entry named an applicable principal without granting.
-func (pc *calendarPrivilegeContext) decide(privilege string) (allowed, denied bool) {
-	if granted, decided := pc.decision(privilege); decided {
-		return granted, !granted
-	}
-	return false, pc.hasApplicable || pc.collectionApplicable
-}
-
-// decision is what the entries decide of privilege: whether it is granted,
-// and whether they decide it at all, object entries ahead of collection
-// entries. The owner holds every privilege.
-func (pc *calendarPrivilegeContext) decision(privilege string) (granted, decided bool) {
-	if pc.owner {
-		return true, true
-	}
-	return acl.DecisionThroughLayers(pc.principals, privilege, pc.resourceEntries, pc.collectionEntries)
-}
-
-// reports is whether current-user-privilege-set lists privilege, as
-// acl.HeldThroughLayers decides it.
-func (pc *calendarPrivilegeContext) reports(privilege string) bool {
-	return pc.owner || acl.HeldThroughLayers(pc.principals, privilege, pc.resourceEntries, pc.collectionEntries)
-}
-
-// removalHolding is what the context's principal holds of
-// calendarPrivilegeNames, as acl.DecideRemoval reads it. An entry that names
-// the principal but decides none of them, such as a grant of DAV:write-acl
-// alone, refuses nothing, as it refuses nothing on an address book. The
-// privileges stored resolves count only where the entries decide none.
-func (pc *calendarPrivilegeContext) removalHolding(stored *store.CalendarAccess) acl.Holding {
-	refused := false
-	for _, privilege := range calendarPrivilegeNames {
-		granted, decided := pc.decision(privilege)
-		if granted {
-			return acl.HoldsSome
-		}
-		refused = refused || decided
-	}
-	switch {
-	case refused:
-		return acl.HoldsDenied
-	case stored != nil && stored.EffectivePrivileges().HasAny():
-		return acl.HoldsSome
-	default:
-		return acl.HoldsNothing
-	}
 }
 
 // calendarRemovalHolding is what user holds at decisionPath, a member of
@@ -197,13 +69,9 @@ func (h *DavServer) calendarRemovalHolding(ctx context.Context, user *store.User
 	return pc.removalHolding(stored), cal, nil
 }
 
-func (h *DavServer) calendarPrivilegeDecision(ctx context.Context, user *store.User, cal *store.Calendar, cleanPath, privilege string) (bool, bool, error) {
+func (h *DavServer) calendarPrivilegeDecision(ctx context.Context, user *store.User, cal *store.Calendar, cleanPath, privilege string) (memberAccess, error) {
 	pc, err := h.calendarPrivilegeContextFor(ctx, user, cal, cleanPath)
-	if err != nil || pc == nil {
-		return false, false, err
-	}
-	allowed, denied := pc.decide(privilege)
-	return allowed, denied, nil
+	return pc.decide(privilege), err
 }
 
 func (h *DavServer) requireCalendarPrivilege(ctx context.Context, user *store.User, cal *store.Calendar, cleanPath, privilege string) error {
@@ -214,11 +82,7 @@ func (h *DavServer) requireCalendarPrivilege(ctx context.Context, user *store.Us
 // decisionPath.
 func (h *DavServer) requireCalendarPrivilegeAt(ctx context.Context, user *store.User, cal *store.Calendar, decisionPath, privilege string) error {
 	pc, err := h.calendarPrivilegeContextAt(ctx, user, cal, decisionPath)
-	if err != nil || pc == nil {
-		return requirePrivilegeDecision(false, false, err)
-	}
-	allowed, denied := pc.decide(privilege)
-	return requirePrivilegeDecision(allowed, denied, nil)
+	return requirePrivilegeDecision(pc.decide(privilege), err)
 }
 
 func setCalendarPrivilege(privileges *store.CalendarPrivileges, name string) {
@@ -250,13 +114,11 @@ func (h *DavServer) calendarAccessForPath(ctx context.Context, user *store.User,
 
 // calendarAccessFromContext is user's access to cal as pc, the privilege
 // context of one of its resources, decides it.
-func calendarAccessFromContext(user *store.User, cal *store.Calendar, pc *calendarPrivilegeContext) *store.CalendarAccess {
+func calendarAccessFromContext(user *store.User, cal *store.Calendar, pc *privilegeContext) *store.CalendarAccess {
 	privileges := store.CalendarPrivileges{}
-	if pc != nil {
-		for _, name := range calendarPrivilegeNames {
-			if allowed, _ := pc.decide(name); allowed {
-				setCalendarPrivilege(&privileges, name)
-			}
+	for _, name := range acl.CalendarPrivilegeNames {
+		if pc.decide(name) == memberAccessGranted {
+			setCalendarPrivilege(&privileges, name)
 		}
 	}
 	privileges = privileges.Normalized()
@@ -327,11 +189,7 @@ func (h *DavServer) calendarAccessAt(ctx context.Context, user *store.User, lega
 	if err != nil {
 		return nil, err
 	}
-	allowed, denied := false, false
-	if pc != nil {
-		allowed, denied = pc.decide(privilege)
-	}
-	if err := requirePrivilegeDecision(allowed, denied, nil); err != nil {
+	if err := requirePrivilegeDecision(pc.decide(privilege), nil); err != nil {
 		if !errors.Is(err, store.ErrNotFound) || legacy == nil || !legacy.EffectivePrivileges().Allows(privilege) {
 			return nil, err
 		}
@@ -382,47 +240,11 @@ func (h *DavServer) loadCalendarForObjectRead(ctx context.Context, user *store.U
 	return cal, nil
 }
 
-func (h *DavServer) prefetchCalendarACLEntries(ctx context.Context, user *store.User, calendarID int64, events []store.Event) (map[string][]store.ACLEntry, error) {
-	collectionPath := calendarCollectionResourcePath(calendarID)
-	relevantPaths := make([]string, 0, 1+len(events))
-	relevantPaths = append(relevantPaths, collectionPath)
-	for _, event := range events {
-		relevantPaths = append(relevantPaths, objectStatePath(collectionPath, eventResourceName(event)))
-	}
-	return h.prefetchACLEntries(ctx, user, relevantPaths)
-}
-
-// filterCalendarEventsByPrivilege keeps the events user holds privilege on.
-// An unaddressable member is held by no one (memberAccessUnaddressable).
-func (h *DavServer) filterCalendarEventsByPrivilege(ctx context.Context, user *store.User, cal *store.CalendarAccess, events []store.Event, privilege string) ([]store.Event, error) {
-	prefetchedACLEntries, err := h.prefetchCalendarACLEntries(ctx, user, cal.ID, events)
-	if err != nil {
-		return nil, err
-	}
-	decider := newBatchedObjectACLDecider(user, cal.UserID, calendarCollectionResourcePath(cal.ID), prefetchedACLEntries)
-	visible := make([]store.Event, 0, len(events))
-	for _, event := range events {
-		if calendarPrivilegeDecisionWithDecider(cal, eventResourceName(event), privilege, decider) == memberAccessGranted {
-			visible = append(visible, event)
-		}
-	}
-	return visible, nil
-}
-
 func (h *DavServer) loadCalendarWithAnyPrivilege(ctx context.Context, user *store.User, id int64, cleanPath string) (*store.CalendarAccess, error) {
-	legacy, err := h.storedCalendarAccess(ctx, user, id)
+	legacy, cal, err := h.calendarForPrivilegeDecision(ctx, user, id)
 	if err != nil {
 		return nil, err
 	}
-
-	cal, err := h.getCalendar(ctx, id)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) || legacy == nil {
-			return nil, err
-		}
-		cal = &legacy.Calendar
-	}
-
 	if err := h.requireAnyCalendarPrivilege(ctx, user, cal, cleanPath); err != nil {
 		if !errors.Is(err, store.ErrNotFound) || legacy == nil || !legacy.EffectivePrivileges().HasAny() {
 			return nil, err
@@ -441,27 +263,7 @@ func (h *DavServer) loadCalendarWithAnyPrivilege(ctx context.Context, user *stor
 }
 
 func (h *DavServer) requireAnyCalendarPrivilege(ctx context.Context, user *store.User, cal *store.Calendar, cleanPath string) error {
-	pc, err := h.calendarPrivilegeContextFor(ctx, user, cal, cleanPath)
-	if err != nil {
-		return err
-	}
-	if pc == nil {
-		return store.ErrNotFound
-	}
-	sawForbidden := false
-	for _, privilege := range calendarPrivilegeNames {
-		allowed, denied := pc.decide(privilege)
-		if allowed {
-			return nil
-		}
-		if denied {
-			sawForbidden = true
-		}
-	}
-	if sawForbidden {
-		return errForbidden
-	}
-	return store.ErrNotFound
+	return requireAnyPrivilege(h.calendarPrivilegeContextFor(ctx, user, cal, cleanPath))
 }
 
 func mergeCalendarAccessWithLegacy(access, legacy *store.CalendarAccess) {
@@ -484,51 +286,20 @@ func mergeCalendarAccessWithLegacy(access, legacy *store.CalendarAccess) {
 	access.Editor = access.Privileges.AllowsEventEditing()
 }
 
-// calendarPrivilegeDecisionWithDecider is what decider makes of privilege on
-// cal's member resourceName: granted, denied, or unaddressable. Where no entry
-// decides it and none names the requester, the stored share decides, as it
-// does for a request naming the member (calendarAccessAt).
-func calendarPrivilegeDecisionWithDecider(cal *store.CalendarAccess, resourceName, privilege string, decider *batchedObjectACLDecider) memberAccess {
-	if cal == nil {
-		return memberAccessDenied
-	}
-	access := decider.decide(resourceName, privilege)
-	if access == memberAccessUndecided && decider.hasApplicable(resourceName) {
-		return memberAccessDenied
-	}
-	return calendarAccessWithStoredShare(cal, privilege, access)
-}
-
-// calendarCollectionTransferDecision is what decider makes of privilege on
-// cal's member resourceName as a member a collection COPY carries along. A
-// member with a path of its own is decided as any request naming it is
-// (calendarPrivilegeDecisionWithDecider). An unaddressable one is served at no
-// URL, but it is still part of the collection's state: RFC 4918 §9.8.3 makes
-// a Depth: infinity COPY duplicate every member, so it goes wherever the
-// collection does, decided by the collection's entries and stored share, the
-// only ones that can name it.
-func calendarCollectionTransferDecision(cal *store.CalendarAccess, resourceName, privilege string, decider *batchedObjectACLDecider) memberAccess {
-	access := calendarPrivilegeDecisionWithDecider(cal, resourceName, privilege, decider)
+// calendarCollectionTransferDecision is what decider makes of privilege on a
+// calendar member resourceName as a member a collection COPY carries along,
+// p being the calendar's memberPolicy. A member with a path of its own is
+// decided as any request naming it is (batchedObjectACLDecider.member). An
+// unaddressable one is served at no URL, but it is still part of the
+// collection's state: RFC 4918 §9.8.3 makes a Depth: infinity COPY duplicate
+// every member, so it goes wherever the collection does, decided by the
+// collection's entries and stored share, the only ones that can name it.
+func calendarCollectionTransferDecision(p memberPolicy, resourceName, privilege string, decider *batchedObjectACLDecider) memberAccess {
+	access := decider.member(p, resourceName, privilege)
 	if access != memberAccessUnaddressable {
 		return access
 	}
-	access = decider.decideByCollection(privilege)
-	if access == memberAccessUndecided && decider.collectionNamesRequester() {
-		return memberAccessDenied
-	}
-	return calendarAccessWithStoredShare(cal, privilege, access)
-}
-
-// calendarAccessWithStoredShare settles an undecided access by what cal's
-// stored share allows.
-func calendarAccessWithStoredShare(cal *store.CalendarAccess, privilege string, access memberAccess) memberAccess {
-	if access != memberAccessUndecided {
-		return access
-	}
-	if cal.EffectivePrivileges().Allows(privilege) {
-		return memberAccessGranted
-	}
-	return memberAccessDenied
+	return decider.collectionMember(p, privilege)
 }
 
 func (h *DavServer) loadCalendar(ctx context.Context, user *store.User, id int64) (*store.CalendarAccess, error) {

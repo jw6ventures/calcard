@@ -199,8 +199,8 @@ func TestCurrentUserPrivilegeSetForOwnedGenericPathsReportsEffectivePrivileges(t
 		if privs == nil {
 			t.Fatalf("%s: expected a privilege set, got nil", path)
 		}
-		if len(privs.Privileges) != len(calendarCurrentPrivilegeNames) {
-			t.Fatalf("%s: got %d privileges, want %d: %#v", path, len(privs.Privileges), len(calendarCurrentPrivilegeNames), privs.Privileges)
+		if len(privs.Privileges) != len(currentUserPrivilegeNames) {
+			t.Fatalf("%s: got %d privileges, want %d: %#v", path, len(privs.Privileges), len(currentUserPrivilegeNames), privs.Privileges)
 		}
 	}
 }

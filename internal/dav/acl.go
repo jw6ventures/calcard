@@ -39,32 +39,16 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 	}
 	expected, err := h.aclResourceExpectation(r.Context(), user, cleanPath)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-		} else {
-			writeServerFailure(w, err, "failed to resolve resource")
-		}
+		writeResourceLookupFailure(w, err)
 		return
 	}
 
-	allowed, err := h.checkACLPrivilege(r.Context(), user, requestPathForCanonical(canonicalPath), "write-acl")
+	refusal, err := h.aclWriteRefusal(r.Context(), user, cleanPath, canonicalPath, expected)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
 	}
-	if !allowed {
-		refusal := requirePrivilegeAt(errPrivilegeNotGranted, canonicalPath, "write-acl")
-		if expected.ResourceState != nil {
-			refusal = h.existingObjectWriteRefusal(r.Context(), user, cleanPath, refusal, func() error {
-				return requirePrivilegeAt(store.ErrNotFound, cleanPath, "write-acl")
-			})
-		} else if readable, err := h.canReadACLTarget(r.Context(), user, cleanPath, expected); err != nil {
-			writeServerFailure(w, err, "failed to evaluate ACL")
-			return
-		} else if !readable {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
+	if refusal != nil {
 		_ = writePrivilegeRequirementError(w, refusal)
 		return
 	}
@@ -107,20 +91,49 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.SetACLAndState(r.Context(), canonicalPath, entries, expected, lockPreconditions); err != nil {
-		if errors.Is(err, store.ErrLockConflict) {
-			writeLocked(w)
-			return
-		}
-		if errors.Is(err, store.ErrResourceStateChanged) || errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "resource state changed", http.StatusPreconditionFailed)
-			return
-		}
-		writeServerFailure(w, err, "failed to set ACL")
+		writeACLStoreError(w, err)
 		return
 	}
 	invalidateDAVRequestState(r.Context())
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// aclWriteRefusal is nil when user holds DAV:write-acl on canonicalPath, and
+// otherwise the refusal to answer with: need-privileges for a target the
+// requester may read, and requirePrivilegeAt(store.ErrNotFound, …), which
+// answers 404 "not found", for one it may not.
+func (h *DavServer) aclWriteRefusal(ctx context.Context, user *store.User, cleanPath, canonicalPath string, expected store.ACLResourceExpectation) (refusal error, err error) {
+	allowed, err := h.checkACLPrivilege(ctx, user, requestPathForCanonical(canonicalPath), "write-acl")
+	if err != nil || allowed {
+		return nil, err
+	}
+	refusal = requirePrivilegeAt(errPrivilegeNotGranted, canonicalPath, "write-acl")
+	if expected.ResourceState != nil {
+		return h.existingObjectWriteRefusal(ctx, user, cleanPath, refusal, func() error {
+			return requirePrivilegeAt(store.ErrNotFound, cleanPath, "write-acl")
+		}), nil
+	}
+	readable, err := h.canReadACLTarget(ctx, user, cleanPath, expected)
+	if err != nil {
+		return nil, err
+	}
+	if !readable {
+		return requirePrivilegeAt(store.ErrNotFound, cleanPath, "write-acl"), nil
+	}
+	return refusal, nil
+}
+
+// writeACLStoreError answers the store's refusal to replace an ACL.
+func writeACLStoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrLockConflict):
+		writeLocked(w)
+	case errors.Is(err, store.ErrResourceStateChanged), errors.Is(err, store.ErrNotFound):
+		http.Error(w, "resource state changed", http.StatusPreconditionFailed)
+	default:
+		writeServerFailure(w, err, "failed to set ACL")
+	}
 }
 
 // aclFault is an ACL request refused for its body: a 403 naming the RFC 3744
@@ -142,6 +155,12 @@ func aclCondition(condition string) *aclFault { return &aclFault{condition: cond
 
 var errInvalidACLRequest = &aclFault{message: "invalid ACL request"}
 
+// The principal faults are shared and read-only.
+var (
+	errAllowedPrincipal    = aclCondition(conditionAllowedPrincipal)
+	errRecognizedPrincipal = aclCondition(conditionRecognizedPrincipal)
+)
+
 // aclRequestEntries turns the ACEs of an ACL request on canonicalPath into the
 // entries that replace its ACL, in ACE order, or the fault that refuses the
 // whole request: an ACL either applies entirely or not at all.
@@ -153,8 +172,11 @@ func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonical
 		}
 		if len(a.Protected) != 0 {
 			unchanged, err := h.isUnchangedProtectedOwnerACE(r, a, ownerPrincipal)
-			if err != nil || !unchanged {
-				return nil, aclCondition(conditionNoProtectedACEConflict), err
+			if err != nil {
+				return nil, nil, err
+			}
+			if !unchanged {
+				return nil, aclCondition(conditionNoProtectedACEConflict), nil
 			}
 			// A read-modify-write client sends the protected ACE back as it
 			// read it, which modifies nothing (RFC 3744 section 8.1.1).
@@ -166,9 +188,12 @@ func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonical
 		if len(a.Invert) != 0 {
 			return nil, aclCondition("no-invert"), nil
 		}
-		principalHref, condition, err := h.resolveACLPrincipal(r, a.Principal[0])
-		if err != nil || condition != "" {
-			return nil, aclCondition(condition), err
+		principalHref, fault, err := h.resolveACLPrincipal(r, a.Principal[0])
+		if err != nil {
+			return nil, nil, err
+		}
+		if fault != nil {
+			return nil, fault, nil
 		}
 		if len(a.Deny) != 0 && aclPrincipalMatchesProtectedOwner(principalHref, ownerPrincipal, canonicalPath) {
 			return nil, aclCondition(conditionNoProtectedACEConflict), nil
@@ -183,7 +208,7 @@ func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonical
 			return nil, fault, nil
 		}
 		if isGrant && grantsACLReadToEveryone(principalHref, names) {
-			return nil, aclCondition(conditionAllowedPrincipal), nil
+			return nil, errAllowedPrincipal, nil
 		}
 		for _, name := range names {
 			entries = append(entries, store.ACLEntry{
@@ -247,8 +272,8 @@ func (h *DavServer) isUnchangedProtectedOwnerACE(r *http.Request, a ace, ownerPr
 	if fault != nil || !slices.Equal(names, []string{"all"}) {
 		return false, nil
 	}
-	principalHref, condition, err := h.resolveACLPrincipalHref(r, a.Principal[0].Href[0])
-	if err != nil || condition != "" {
+	principalHref, fault, err := h.resolveACLPrincipalHref(r, a.Principal[0].Href[0])
+	if err != nil || fault != nil {
 		return false, err
 	}
 	return acl.NormalizePrincipalHref(principalHref) == acl.NormalizePrincipalHref(ownerPrincipal), nil
@@ -261,72 +286,80 @@ func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User
 	}
 	switch target.Domain {
 	case davPathCalendar:
-		calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
-		if err != nil {
-			return store.ACLResourceExpectation{}, err
-		}
-		if !ok || calendarID == birthdayCalendarID {
-			return store.ACLResourceExpectation{}, store.ErrNotFound
-		}
-		_, err = h.getCalendar(ctx, calendarID)
-		if errors.Is(err, store.ErrNotFound) && h.store != nil && h.store.Calendars != nil && user != nil {
-			if access, accessErr := h.store.Calendars.GetAccessible(ctx, calendarID, user.ID); accessErr != nil {
-				return store.ACLResourceExpectation{}, accessErr
-			} else if access != nil {
-				err = nil
-			}
-		}
-		if err != nil {
-			return store.ACLResourceExpectation{}, err
-		}
-		guard, err := h.aclGuard(ctx, user, cleanPath)
-		if err != nil {
-			return store.ACLResourceExpectation{}, err
-		}
-		expected := store.ACLResourceExpectation{CollectionKind: store.CollectionKindCalendar, CollectionID: calendarID, ACL: guard}
-		if target.Resource {
-			event, err := h.store.Events.GetByResourceName(ctx, calendarID, target.ResourceName)
-			if err != nil {
-				return store.ACLResourceExpectation{}, err
-			}
-			if event == nil {
-				return store.ACLResourceExpectation{}, store.ErrNotFound
-			}
-			state := store.EventDAVResourceState(event)
-			expected.ResourceState = &state
-		}
-		return expected, nil
+		return h.calendarACLExpectation(ctx, user, cleanPath, target)
 	case davPathAddressBook:
-		addressBookID, ok, err := h.resolveAddressBookID(ctx, user, target.CollectionSegment)
-		if err != nil {
-			return store.ACLResourceExpectation{}, err
-		}
-		if !ok {
-			return store.ACLResourceExpectation{}, store.ErrNotFound
-		}
-		if _, err := h.getAddressBook(ctx, addressBookID); err != nil {
-			return store.ACLResourceExpectation{}, err
-		}
-		guard, err := h.aclGuard(ctx, user, cleanPath)
-		if err != nil {
-			return store.ACLResourceExpectation{}, err
-		}
-		expected := store.ACLResourceExpectation{CollectionKind: store.CollectionKindAddressBook, CollectionID: addressBookID, ACL: guard}
-		if target.Resource {
-			contact, err := h.store.Contacts.GetByResourceName(ctx, addressBookID, target.ResourceName)
-			if err != nil {
-				return store.ACLResourceExpectation{}, err
-			}
-			if contact == nil {
-				return store.ACLResourceExpectation{}, store.ErrNotFound
-			}
-			state := store.ContactDAVResourceState(contact)
-			expected.ResourceState = &state
-		}
-		return expected, nil
+		return h.addressBookACLExpectation(ctx, user, cleanPath, target)
 	default:
 		return store.ACLResourceExpectation{}, nil
 	}
+}
+
+func (h *DavServer) calendarACLExpectation(ctx context.Context, user *store.User, cleanPath string, target davTarget) (store.ACLResourceExpectation, error) {
+	calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
+	if err != nil {
+		return store.ACLResourceExpectation{}, err
+	}
+	if !ok || calendarID == birthdayCalendarID {
+		return store.ACLResourceExpectation{}, store.ErrNotFound
+	}
+	_, err = h.getCalendar(ctx, calendarID)
+	if errors.Is(err, store.ErrNotFound) && h.store != nil && h.store.Calendars != nil && user != nil {
+		if access, accessErr := h.store.Calendars.GetAccessible(ctx, calendarID, user.ID); accessErr != nil {
+			return store.ACLResourceExpectation{}, accessErr
+		} else if access != nil {
+			err = nil
+		}
+	}
+	if err != nil {
+		return store.ACLResourceExpectation{}, err
+	}
+	guard, err := h.aclGuard(ctx, user, cleanPath)
+	if err != nil {
+		return store.ACLResourceExpectation{}, err
+	}
+	expected := store.ACLResourceExpectation{CollectionKind: store.CollectionKindCalendar, CollectionID: calendarID, ACL: guard}
+	if target.Resource {
+		event, err := h.store.Events.GetByResourceName(ctx, calendarID, target.ResourceName)
+		if err != nil {
+			return store.ACLResourceExpectation{}, err
+		}
+		if event == nil {
+			return store.ACLResourceExpectation{}, store.ErrNotFound
+		}
+		state := store.EventDAVResourceState(event)
+		expected.ResourceState = &state
+	}
+	return expected, nil
+}
+
+func (h *DavServer) addressBookACLExpectation(ctx context.Context, user *store.User, cleanPath string, target davTarget) (store.ACLResourceExpectation, error) {
+	addressBookID, ok, err := h.resolveAddressBookID(ctx, user, target.CollectionSegment)
+	if err != nil {
+		return store.ACLResourceExpectation{}, err
+	}
+	if !ok {
+		return store.ACLResourceExpectation{}, store.ErrNotFound
+	}
+	if _, err := h.getAddressBook(ctx, addressBookID); err != nil {
+		return store.ACLResourceExpectation{}, err
+	}
+	guard, err := h.aclGuard(ctx, user, cleanPath)
+	if err != nil {
+		return store.ACLResourceExpectation{}, err
+	}
+	expected := store.ACLResourceExpectation{CollectionKind: store.CollectionKindAddressBook, CollectionID: addressBookID, ACL: guard}
+	if target.Resource {
+		contact, err := h.store.Contacts.GetByResourceName(ctx, addressBookID, target.ResourceName)
+		if err != nil {
+			return store.ACLResourceExpectation{}, err
+		}
+		if contact == nil {
+			return store.ACLResourceExpectation{}, store.ErrNotFound
+		}
+		state := store.ContactDAVResourceState(contact)
+		expected.ResourceState = &state
+	}
+	return expected, nil
 }
 
 // canReadACLTarget reports whether user may read the calendar or address-book
@@ -344,15 +377,10 @@ func (h *DavServer) canReadACLTarget(ctx context.Context, user *store.User, clea
 		_, err = h.loadCalendarWithPrivilege(ctx, user, expected.CollectionID, cleanPath, "read")
 	case expected.CollectionKind == store.CollectionKindAddressBook:
 		_, err = h.loadAddressBookWithPrivilege(ctx, user, expected.CollectionID, cleanPath, "read")
-	}
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, errForbidden):
-		return false, nil
 	default:
-		return false, err
+		return true, nil
 	}
+	return privilegeHeld(err)
 }
 
 // validateACE checks an ACE against the RFC 3744 section 5.5 content model.
@@ -438,23 +466,30 @@ func validateACEPrincipal(principal acePrincipal) error {
 
 var errUnsupportedACEPrivilege = errors.New("unsupported ACE privilege")
 
+// acePrivilegeFields names each privilege element an ACE can carry, in the
+// order extractACEPrivilegeNames lists them.
+var acePrivilegeFields = []struct {
+	name    string
+	present func(*acePrivilege) bool
+}{
+	{"read", func(p *acePrivilege) bool { return p.Read != nil }},
+	{"write", func(p *acePrivilege) bool { return p.Write != nil }},
+	{"write-content", func(p *acePrivilege) bool { return p.WriteContent != nil }},
+	{"write-properties", func(p *acePrivilege) bool { return p.WriteProperties != nil }},
+	{"read-acl", func(p *acePrivilege) bool { return p.ReadACL != nil }},
+	{"read-current-user-privilege-set", func(p *acePrivilege) bool { return p.ReadCurrentUserPrivilegeSet != nil }},
+	{"write-acl", func(p *acePrivilege) bool { return p.WriteACL != nil }},
+	{"unlock", func(p *acePrivilege) bool { return p.Unlock != nil }},
+	{"bind", func(p *acePrivilege) bool { return p.Bind != nil }},
+	{"unbind", func(p *acePrivilege) bool { return p.Unbind != nil }},
+	{"read-free-busy", func(p *acePrivilege) bool { return p.ReadFreeBusy != nil }},
+	{"all", func(p *acePrivilege) bool { return p.All != nil }},
+}
+
 func validateACEPrivilege(priv acePrivilege) error {
 	count := 0
-	for _, present := range []bool{
-		priv.Read != nil,
-		priv.Write != nil,
-		priv.WriteContent != nil,
-		priv.WriteProperties != nil,
-		priv.ReadACL != nil,
-		priv.ReadCurrentUserPrivilegeSet != nil,
-		priv.WriteACL != nil,
-		priv.Unlock != nil,
-		priv.Bind != nil,
-		priv.Unbind != nil,
-		priv.ReadFreeBusy != nil,
-		priv.All != nil,
-	} {
-		if present {
+	for _, f := range acePrivilegeFields {
+		if f.present(&priv) {
 			count++
 		}
 	}
@@ -470,61 +505,68 @@ func validateACEPrivilege(priv acePrivilege) error {
 	return nil
 }
 
-func (h *DavServer) resolveACLPrincipal(r *http.Request, principal acePrincipal) (string, string, error) {
+func (h *DavServer) resolveACLPrincipal(r *http.Request, principal acePrincipal) (string, *aclFault, error) {
 	switch {
 	case len(principal.Href) != 0:
 		return h.resolveACLPrincipalHref(r, principal.Href[0])
 	case len(principal.All) != 0:
-		return acl.PrincipalAll, "", nil
+		return acl.PrincipalAll, nil, nil
 	case len(principal.Authenticated) != 0:
-		return acl.PrincipalAuthenticated, "", nil
+		return acl.PrincipalAuthenticated, nil, nil
 	case len(principal.Unauthenticated) != 0:
 		// Every DAV request is authenticated, so an ACE naming the
 		// unauthenticated principal could never apply (RFC 3744 section 8.1.1
 		// gives this as its allowed-principal example).
-		return "", conditionAllowedPrincipal, nil
+		return "", errAllowedPrincipal, nil
 	case len(principal.Property) != 0 && len(principal.Property[0].Unknown) != 0:
 		// Only DAV:owner and DAV:group are properties CalCard resolves to a
 		// principal.
-		return "", conditionAllowedPrincipal, nil
+		return "", errAllowedPrincipal, nil
 	case len(principal.Property) != 0 && len(principal.Property[0].Owner) != 0:
-		return acl.PrincipalPropertyOwner, "", nil
+		return acl.PrincipalPropertyOwner, nil, nil
 	case len(principal.Property) != 0 && len(principal.Property[0].Group) != 0:
-		return acl.PrincipalPropertyGroup, "", nil
+		return acl.PrincipalPropertyGroup, nil, nil
 	case len(principal.Self) != 0:
-		return acl.PrincipalSelf, "", nil
+		return acl.PrincipalSelf, nil, nil
 	default:
-		return "", "", errors.New("unsupported principal")
+		return "", nil, errors.New("unsupported principal")
 	}
 }
 
-func (h *DavServer) resolveACLPrincipalHref(r *http.Request, raw string) (string, string, error) {
+func (h *DavServer) resolveACLPrincipalHref(r *http.Request, raw string) (string, *aclFault, error) {
 	u, ok := h.resolveLocalReference(raw, davHrefReferenceBase(r.URL.Path), r)
 	if !ok || u.RawQuery != "" || u.ForceQuery {
-		return "", conditionRecognizedPrincipal, nil
+		return "", errRecognizedPrincipal, nil
 	}
 	cleanPath := path.Clean(u.Path)
-	if cleanPath == "." || !strings.HasPrefix(cleanPath, principalPrefix+"/") {
-		return "", conditionRecognizedPrincipal, nil
+	if cleanPath == "." {
+		return "", errRecognizedPrincipal, nil
 	}
-	principalIDText := strings.TrimSuffix(strings.TrimPrefix(cleanPath, principalPrefix+"/"), "/")
-	if principalIDText == "" || strings.Contains(principalIDText, "/") {
-		return "", conditionRecognizedPrincipal, nil
-	}
-	principalID, err := strconv.ParseInt(principalIDText, 10, 64)
-	if err != nil || principalID <= 0 {
-		return "", conditionRecognizedPrincipal, nil
+	principalID, ok := parsePrincipalPath(cleanPath)
+	if !ok {
+		return "", errRecognizedPrincipal, nil
 	}
 	if h != nil && h.store != nil && h.store.Users != nil {
 		principal, err := h.store.Users.GetByID(r.Context(), principalID)
 		if err != nil {
-			return "", "", err
+			return "", nil, err
 		}
 		if principal == nil {
-			return "", conditionRecognizedPrincipal, nil
+			return "", errRecognizedPrincipal, nil
 		}
 	}
-	return acl.PrincipalHref(principalID), "", nil
+	return acl.PrincipalHref(principalID), nil, nil
+}
+
+// parsePrincipalPath returns the ID of the principal at cleanPath, which must
+// be /dav/principals/<positive id> with exactly one segment below the prefix.
+func parsePrincipalPath(cleanPath string) (int64, bool) {
+	rest, ok := strings.CutPrefix(cleanPath, principalPrefix+"/")
+	if !ok || rest == "" || strings.Contains(rest, "/") {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	return id, err == nil && id > 0
 }
 
 func aclPrincipalMatchesProtectedOwner(principal, ownerHref, resourcePath string) bool {
@@ -542,56 +584,32 @@ func aclPrincipalMatchesProtectedOwner(principal, ownerHref, resourcePath string
 
 func extractACEPrivilegeNames(priv acePrivilege) []string {
 	var names []string
-	if priv.Read != nil {
-		names = append(names, "read")
-	}
-	if priv.Write != nil {
-		names = append(names, "write")
-	}
-	if priv.WriteContent != nil {
-		names = append(names, "write-content")
-	}
-	if priv.WriteProperties != nil {
-		names = append(names, "write-properties")
-	}
-	if priv.ReadACL != nil {
-		names = append(names, "read-acl")
-	}
-	if priv.ReadCurrentUserPrivilegeSet != nil {
-		names = append(names, "read-current-user-privilege-set")
-	}
-	if priv.WriteACL != nil {
-		names = append(names, "write-acl")
-	}
-	if priv.Unlock != nil {
-		names = append(names, "unlock")
-	}
-	if priv.Bind != nil {
-		names = append(names, "bind")
-	}
-	if priv.Unbind != nil {
-		names = append(names, "unbind")
-	}
-	if priv.ReadFreeBusy != nil {
-		names = append(names, "read-free-busy")
-	}
-	if priv.All != nil {
-		names = append(names, "all")
+	for _, f := range acePrivilegeFields {
+		if f.present(&priv) {
+			names = append(names, f.name)
+		}
 	}
 	return names
+}
+
+// hasACLStore reports whether the server stores ACL entries.
+func (h *DavServer) hasACLStore() bool {
+	return h.store != nil && h.store.ACLEntries != nil
 }
 
 // checkACLPrivilege reports whether user holds privilege on resourcePath. The
 // owner holds every privilege; otherwise the resource's own ACL decides each
 // privilege ahead of its collection's, an aggregate part by part.
 func (h *DavServer) checkACLPrivilege(ctx context.Context, user *store.User, resourcePath, privilege string) (bool, error) {
-	if h == nil || h.store == nil || h.store.ACLEntries == nil {
+	if h == nil || !h.hasACLStore() {
 		return true, nil
 	}
-	if canonicalPath, err := h.canonicalDAVPath(ctx, user, resourcePath); err == nil && canonicalPath != "" {
-		resourcePath = canonicalPath
-	} else if err != nil {
+	canonicalPath, err := h.canonicalDAVPath(ctx, user, resourcePath)
+	if err != nil {
 		return false, err
+	}
+	if canonicalPath != "" {
+		resourcePath = canonicalPath
 	}
 
 	// The birthday collection is generated per user rather than stored, so an
@@ -668,19 +686,10 @@ func (h *DavServer) applicablePrincipalsForPath(ctx context.Context, user *store
 // which is what DAV:self resolves to there, and an empty string for every other
 // resource.
 func principalResourceHref(resourcePath string) string {
-	cleanPath := cleanDAVPath(resourcePath)
-	if !strings.HasPrefix(cleanPath, principalPrefix+"/") {
-		return ""
+	if id, ok := parsePrincipalPath(cleanDAVPath(resourcePath)); ok {
+		return acl.PrincipalHref(id)
 	}
-	segments := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix), "/"), "/")
-	if len(segments) != 1 {
-		return ""
-	}
-	id, err := strconv.ParseInt(segments[0], 10, 64)
-	if err != nil || id <= 0 {
-		return ""
-	}
-	return acl.PrincipalHref(id)
+	return ""
 }
 
 // aclEntriesForResource returns the ACL of the resource at the canonical
@@ -737,7 +746,7 @@ func aclDecisionPaths(resourcePath string) []string {
 // when no cache is present. It is nil when user owns every path, since an
 // owner's privileges do not come from the ACL.
 func (h *DavServer) aclGuard(ctx context.Context, user *store.User, resourcePaths ...string) (*store.ACLGuard, error) {
-	if h == nil || h.store == nil || h.store.ACLEntries == nil {
+	if h == nil || !h.hasACLStore() {
 		return nil, nil
 	}
 	canonicalPaths := make([]string, 0, len(resourcePaths))
@@ -808,46 +817,31 @@ func (h *DavServer) isResourceOwner(ctx context.Context, user *store.User, resou
 	}
 
 	if strings.HasPrefix(cleanPath, calendarPrefix+"/") {
-		trimmed := strings.Trim(strings.TrimPrefix(cleanPath, calendarPrefix+"/"), "/")
-		if trimmed == "" {
+		segment := collectionSegmentOf(cleanPath, calendarPrefix)
+		if segment == "" {
 			return false, nil
 		}
-		segment := strings.Split(trimmed, "/")[0]
-		calID, ok, err := h.resolveCalendarID(ctx, user, segment)
-		if err != nil || !ok {
+		ownerID, found, err := h.calendarOwner(ctx, user, segment)
+		if err != nil || !found {
 			return false, collectionLookupFailure(err)
 		}
-		cal, err := h.getCalendar(ctx, calID)
-		if err != nil {
-			return false, collectionLookupFailure(err)
-		}
-		return cal.UserID == user.ID, nil
+		return ownerID == user.ID, nil
 	}
 
 	if strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
-		trimmed := strings.Trim(strings.TrimPrefix(cleanPath, addressBookPrefix+"/"), "/")
-		if trimmed == "" {
+		segment := collectionSegmentOf(cleanPath, addressBookPrefix)
+		if segment == "" {
 			return false, nil
 		}
-		segment := strings.Split(trimmed, "/")[0]
-		bookID, ok, err := h.resolveAddressBookID(ctx, user, segment)
-		if err != nil || !ok {
+		ownerID, found, err := h.addressBookOwner(ctx, user, segment)
+		if err != nil || !found {
 			return false, collectionLookupFailure(err)
 		}
-		book, err := h.getAddressBook(ctx, bookID)
-		if err != nil {
-			return false, collectionLookupFailure(err)
-		}
-		return book.UserID == user.ID, nil
+		return ownerID == user.ID, nil
 	}
 
 	if strings.HasPrefix(cleanPath, principalPrefix+"/") {
-		trimmed := strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix+"/"), "/")
-		if trimmed == "" {
-			return false, nil
-		}
-		segment := strings.Split(trimmed, "/")[0]
-		principalID, err := strconv.ParseInt(segment, 10, 64)
+		principalID, err := strconv.ParseInt(collectionSegmentOf(cleanPath, principalPrefix), 10, 64)
 		if err != nil {
 			return false, nil
 		}
@@ -866,4 +860,46 @@ func collectionLookupFailure(err error) error {
 		return nil
 	}
 	return err
+}
+
+// collectionSegmentOf is the first path segment below prefix in cleanPath, and
+// "" for prefix itself.
+func collectionSegmentOf(cleanPath, prefix string) string {
+	trimmed := strings.Trim(strings.TrimPrefix(cleanPath, prefix), "/")
+	segment, _, _ := strings.Cut(trimmed, "/")
+	return segment
+}
+
+// calendarOwner returns the owner of the calendar segment names for user.
+// found is false for a segment that names no calendar; errors are returned
+// raw for the caller to classify.
+func (h *DavServer) calendarOwner(ctx context.Context, user *store.User, segment string) (ownerID int64, found bool, err error) {
+	if h == nil || h.store == nil || h.store.Calendars == nil {
+		return 0, false, nil
+	}
+	calendarID, ok, err := h.resolveCalendarID(ctx, user, segment)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	cal, err := h.getCalendar(ctx, calendarID)
+	if err != nil {
+		return 0, false, err
+	}
+	return cal.UserID, true, nil
+}
+
+// addressBookOwner is calendarOwner for address books.
+func (h *DavServer) addressBookOwner(ctx context.Context, user *store.User, segment string) (ownerID int64, found bool, err error) {
+	if h == nil || h.store == nil || h.store.AddressBooks == nil {
+		return 0, false, nil
+	}
+	bookID, ok, err := h.resolveAddressBookID(ctx, user, segment)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	book, err := h.getAddressBook(ctx, bookID)
+	if err != nil {
+		return 0, false, err
+	}
+	return book.UserID, true, nil
 }

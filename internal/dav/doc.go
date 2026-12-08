@@ -115,7 +115,9 @@
 //
 //	acl_props.go                   DAV:acl / supported-privilege-set property builders
 //	acl_errors.go                  privilege-refusal contract and error writers
-//	acl_decider.go                 batched member decisions and ACL prefetch
+//	acl_decider.go                 batched member decisions, member policies and ACL prefetch
+//	privilege_context.go           per-resource privilege decisions for both domains
+//	privilege_names.go             privilege names DAV:current-user-privilege-set reports
 //	acl_cache.go                   per-request ACL entry cache
 //	calendar_access.go             calendar loading, privilege decisions
 //	addressbook_access.go          address-book loading, privilege decisions

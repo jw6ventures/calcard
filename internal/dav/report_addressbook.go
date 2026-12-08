@@ -530,14 +530,15 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 		}
 	}
 	if len(names) > 0 {
-		entriesByPath, err := h.prefetchAddressBookACLEntries(ctx, user, book.ID, names)
+		collectionPath := addressBookCollectionResourcePath(book.ID)
+		entriesByPath, err := h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
 		if err != nil {
 			return nil, "", err
 		}
-		decider := newBatchedObjectACLDecider(user, book.UserID, addressBookCollectionResourcePath(book.ID), entriesByPath)
+		decider := newBatchedObjectACLDecider(user, book.UserID, collectionPath, entriesByPath)
 		removed := make(map[string]struct{}, len(names))
 		for _, name := range names {
-			if !canReadAddressBookContactWithDecider(name, decider) {
+			if decider.member(addressBookMemberPolicy, name, "read") != memberAccessGranted {
 				if position.listing {
 					continue
 				}

@@ -52,6 +52,17 @@ func writeServerFailure(w http.ResponseWriter, err error, message string) {
 	http.Error(w, message, http.StatusInternalServerError)
 }
 
+// writeResourceLookupFailure answers a failed lookup of the resource a request
+// names: 404 for one that is not there, otherwise a server failure. Ambiguity
+// is a server failure here, as these callers have always answered it.
+func writeResourceLookupFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeServerFailure(w, err, "failed to resolve resource")
+}
+
 // writeStoreUnavailable answers 503 and reports true when err shows the store
 // is unavailable. Callers that map a failed lookup to a client status, such as
 // 404 or 403, check it first so an outage never reads as a missing resource.

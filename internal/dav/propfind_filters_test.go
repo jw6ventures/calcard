@@ -34,14 +34,14 @@ func TestFilterReadableAddressBookContactsFiltersDeniedContacts(t *testing.T) {
 		{AddressBookID: 5, UID: "secret", ResourceName: "secret"},
 	}
 
-	filtered, err := h.filterReadableAddressBookContacts(context.Background(), &store.User{ID: 2}, book, contacts)
+	filtered, _, err := h.addressBookMemberKind(&store.User{ID: 2}, book).readable(context.Background(), contacts)
 	if err != nil {
-		t.Fatalf("filterReadableAddressBookContacts returned error: %v", err)
+		t.Fatalf("addressBookMemberKind().readable returned error: %v", err)
 	}
 	if len(filtered) != 1 {
 		t.Fatalf("expected 1 visible contact, got %d", len(filtered))
 	}
-	if got := contactResourceName(filtered[0]); got != "public" {
+	if got := contactResourceName(filtered[0].row); got != "public" {
 		t.Fatalf("expected public contact to remain, got %q", got)
 	}
 }
@@ -54,7 +54,7 @@ func TestAddressBookPrivilegeDecisionFromEntries(t *testing.T) {
 	}
 
 	t.Run("owner is always allowed", func(t *testing.T) {
-		if got := addressBookMemberAccess("alice", "read", decide(&store.User{ID: 1}, nil)); got != memberAccessGranted {
+		if got := decide(&store.User{ID: 1}, nil).member(addressBookMemberPolicy, "alice", "read"); got != memberAccessGranted {
 			t.Fatalf("expected owner allowed, got %v", got)
 		}
 	})
@@ -63,7 +63,7 @@ func TestAddressBookPrivilegeDecisionFromEntries(t *testing.T) {
 		entries := map[string][]store.ACLEntry{
 			"/dav/addressbooks/5": {{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", Privilege: "read", IsGrant: true}},
 		}
-		if got := addressBookMemberAccess("alice", "read", decide(user, entries)); got != memberAccessGranted {
+		if got := decide(user, entries).member(addressBookMemberPolicy, "alice", "read"); got != memberAccessGranted {
 			t.Fatalf("expected collection grant to allow, got %v", got)
 		}
 	})
@@ -73,13 +73,13 @@ func TestAddressBookPrivilegeDecisionFromEntries(t *testing.T) {
 			"/dav/addressbooks/5":        {{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", Privilege: "read", IsGrant: true}},
 			"/dav/addressbooks/5/secret": {{ResourcePath: "/dav/addressbooks/5/secret", PrincipalHref: "/dav/principals/2/", Privilege: "read", IsGrant: false}},
 		}
-		if got := addressBookMemberAccess("secret", "read", decide(user, entries)); got != memberAccessDenied {
+		if got := decide(user, entries).member(addressBookMemberPolicy, "secret", "read"); got != memberAccessDenied {
 			t.Fatalf("expected object deny to win, got %v", got)
 		}
 	})
 
 	t.Run("no applicable ACL is not readable", func(t *testing.T) {
-		if got := addressBookMemberAccess("alice", "read", decide(user, nil)); got != memberAccessDenied {
+		if got := decide(user, nil).member(addressBookMemberPolicy, "alice", "read"); got != memberAccessDenied {
 			t.Fatalf("expected no decision, got %v", got)
 		}
 	})
@@ -98,9 +98,9 @@ func TestFilterReadableAddressBookContactsPrefetchesOnce(t *testing.T) {
 		contacts = append(contacts, store.Contact{AddressBookID: 5, UID: name, ResourceName: name})
 	}
 
-	filtered, err := h.filterReadableAddressBookContacts(context.Background(), &store.User{ID: 2}, book, contacts)
+	filtered, _, err := h.addressBookMemberKind(&store.User{ID: 2}, book).readable(context.Background(), contacts)
 	if err != nil {
-		t.Fatalf("filterReadableAddressBookContacts returned error: %v", err)
+		t.Fatalf("addressBookMemberKind().readable returned error: %v", err)
 	}
 	if len(filtered) != len(contacts) {
 		t.Fatalf("expected all %d contacts visible via collection grant, got %d", len(contacts), len(filtered))

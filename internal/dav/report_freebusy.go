@@ -89,16 +89,9 @@ func (h *DavServer) freeBusyQuery(ctx context.Context, user *store.User, cal *st
 // aggregates.
 func (h *DavServer) freeBusyMemberKind(user *store.User, cal *store.CalendarAccess) memberKind[store.Event] {
 	kind := h.calendarMemberKind(user, cal)
-	collectionPath := calendarCollectionResourcePath(cal.ID)
+	collectionPath, policy := calendarCollectionResourcePath(cal.ID), calendarMemberPolicy(cal)
 	kind.authorize = func(ctx context.Context, events []store.Event) ([]memberAccess, error) {
-		entries, err := h.prefetchCalendarACLEntries(ctx, user, cal.ID, events)
-		if err != nil {
-			return nil, err
-		}
-		decider := newBatchedObjectACLDecider(user, cal.UserID, collectionPath, entries)
-		return decideMembers(events, eventResourceName, func(name string) memberAccess {
-			return calendarPrivilegeDecisionWithDecider(cal, name, "read-free-busy", decider)
-		}), nil
+		return authorizeMembers(ctx, h, user, cal.UserID, collectionPath, events, eventResourceName, policy, "read-free-busy")
 	}
 	return kind
 }

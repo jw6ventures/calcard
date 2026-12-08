@@ -9,7 +9,13 @@ import (
 
 // PROPFIND ACL property helpers
 
-func defaultSupportedPrivilegeSet() *supportedPrivilegeSetProp {
+// supportedPrivilegeSetValue is built once and shared read-only; callers only
+// encode it.
+var supportedPrivilegeSetValue = newSupportedPrivilegeSet()
+
+func defaultSupportedPrivilegeSet() *supportedPrivilegeSetProp { return supportedPrivilegeSetValue }
+
+func newSupportedPrivilegeSet() *supportedPrivilegeSetProp {
 	return &supportedPrivilegeSetProp{
 		SupportedPrivileges: []supportedPrivilege{
 			{

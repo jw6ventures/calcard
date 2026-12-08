@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -98,7 +99,7 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 	domains := []struct {
 		collectionPath string
 		ext            string
-		perRequest     func(h *DavServer, requestPath, privilege string) (bool, bool)
+		perRequest     func(h *DavServer, requestPath, privilege string) memberAccess
 		batched        func(decider *batchedObjectACLDecider, name, privilege string) memberAccess
 		// collectionOnly is the decision on write-content when only the
 		// collection's read grant applies.
@@ -106,7 +107,7 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 	}{
 		{
 			"/dav/calendars/2", ".ics",
-			func(h *DavServer, requestPath, privilege string) (bool, bool) {
+			func(h *DavServer, requestPath, privilege string) memberAccess {
 				pc, err := h.calendarPrivilegeContextFor(context.Background(), user, cal, requestPath)
 				if err != nil {
 					t.Fatal(err)
@@ -114,13 +115,13 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 				return pc.decide(privilege)
 			},
 			func(decider *batchedObjectACLDecider, name, privilege string) memberAccess {
-				return calendarPrivilegeDecisionWithDecider(&store.CalendarAccess{Calendar: *cal}, name, privilege, decider)
+				return decider.member(calendarMemberPolicy(&store.CalendarAccess{Calendar: *cal}), name, privilege)
 			},
 			[2]bool{false, true},
 		},
 		{
 			"/dav/addressbooks/3", ".vcf",
-			func(h *DavServer, requestPath, privilege string) (bool, bool) {
+			func(h *DavServer, requestPath, privilege string) memberAccess {
 				pc, err := h.addressBookPrivilegeContextFor(context.Background(), user, book, requestPath)
 				if err != nil {
 					t.Fatal(err)
@@ -168,6 +169,7 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 					decider := newBatchedObjectACLDecider(user, 9, domain.collectionPath, prefetched)
 					for privilege, decision := range want {
 						wantAccess := accessFromDecision(decision[0], decision[0] || decision[1])
+						requestAccess := wantAccess
 						if unaddressable {
 							wantAccess = memberAccessUnaddressable
 						}
@@ -179,9 +181,9 @@ func TestMemberDecisionsReadOnlyTheMembersOwnPath(t *testing.T) {
 							continue
 						}
 						requestPath := domain.collectionPath + "/" + name + ext
-						if allowed, denied := domain.perRequest(h, requestPath, privilege); allowed != decision[0] || denied != decision[1] {
-							t.Errorf("%s member %q with grant=%v ACL at %q: a request decides %s (%v, %v), want (%v, %v)",
-								domain.collectionPath, name, isGrant, spelling, privilege, allowed, denied, decision[0], decision[1])
+						if got := domain.perRequest(h, requestPath, privilege); got != requestAccess {
+							t.Errorf("%s member %q with grant=%v ACL at %q: a request decides %s %v, want %v",
+								domain.collectionPath, name, isGrant, spelling, privilege, got, requestAccess)
 						}
 					}
 				}
@@ -220,11 +222,12 @@ func TestMemberACLReadsOnlyItsOwnEntriesInACEOrder(t *testing.T) {
 	// only the siblings X and X.ics decide it, so X.ICS's ACL leaves it
 	// refused.
 	for privilege, want := range map[string][2]bool{"read": {false, true}, "write-content": {false, true}} {
-		if got, wantAccess := calendarPrivilegeDecisionWithDecider(&store.CalendarAccess{Calendar: *cal}, "X.ICS", privilege, decider), accessFromDecision(want[0], true); got != wantAccess {
+		wantAccess := accessFromDecision(want[0], true)
+		if got := decider.member(calendarMemberPolicy(&store.CalendarAccess{Calendar: *cal}), "X.ICS", privilege); got != wantAccess {
 			t.Errorf("batched %s = %v, want %v", privilege, got, wantAccess)
 		}
-		if allowed, denied := pc.decide(privilege); allowed != want[0] || denied != want[1] {
-			t.Errorf("a request decides %s (%v, %v), want (%v, %v)", privilege, allowed, denied, want[0], want[1])
+		if got := pc.decide(privilege); got != wantAccess {
+			t.Errorf("a request decides %s %v, want %v", privilege, got, wantAccess)
 		}
 	}
 }
@@ -239,12 +242,12 @@ func TestBatchedCalendarFilteringFallsBackToResolvedCollectionPrivileges(t *test
 	events := []store.Event{{CalendarID: 2, UID: "visible", ResourceName: "visible"}}
 	h := &DavServer{store: &store.Store{}}
 
-	visible, err := h.filterCalendarEventsByPrivilege(context.Background(), &store.User{ID: 1}, cal, events, "read")
+	visible, _, err := h.calendarMemberKind(&store.User{ID: 1}, cal).readable(context.Background(), events)
 	if err != nil {
-		t.Fatalf("filterCalendarEventsByPrivilege() error = %v", err)
+		t.Fatalf("calendarMemberKind().readable() error = %v", err)
 	}
-	if len(visible) != 1 || visible[0].UID != "visible" {
-		t.Fatalf("filterCalendarEventsByPrivilege() = %#v, want collection-granted event", visible)
+	if len(visible) != 1 || visible[0].row.UID != "visible" {
+		t.Fatalf("calendarMemberKind().readable() = %#v, want collection-granted event", visible)
 	}
 }
 
@@ -260,12 +263,12 @@ func TestBatchedCalendarFilteringUsesFirstMatchingACE(t *testing.T) {
 	h := &DavServer{store: &store.Store{ACLEntries: &fakeACLRepo{entries: entries}}}
 	events := []store.Event{{CalendarID: 2, UID: "visible", ResourceName: "visible"}}
 
-	visible, err := h.filterCalendarEventsByPrivilege(context.Background(), &store.User{ID: 1}, cal, events, "read")
+	visible, _, err := h.calendarMemberKind(&store.User{ID: 1}, cal).readable(context.Background(), events)
 	if err != nil {
-		t.Fatalf("filterCalendarEventsByPrivilege() error = %v", err)
+		t.Fatalf("calendarMemberKind().readable() error = %v", err)
 	}
-	if len(visible) != 1 || visible[0].UID != "visible" {
-		t.Fatalf("filterCalendarEventsByPrivilege() = %#v, want the first granting ACE to decide", visible)
+	if len(visible) != 1 || visible[0].row.UID != "visible" {
+		t.Fatalf("calendarMemberKind().readable() = %#v, want the first granting ACE to decide", visible)
 	}
 }
 
@@ -293,5 +296,13 @@ func TestCalendarMultigetFallsBackToResolvedCollectionPrivileges(t *testing.T) {
 	}
 	if len(responses) != 1 || responses[0].Status == httpStatusNotFound {
 		t.Fatalf("calendarMultiGet() = %#v, want collection-granted event", responses)
+	}
+}
+
+// The batched decider caches the collection's decision of every calendar
+// privilege in a fixed array; a privilege added to the list must widen it.
+func TestCalendarPrivilegeNamesFitDeciderCache(t *testing.T) {
+	if got, want := len(acl.CalendarPrivilegeNames), len(batchedObjectACLDecider{}.collectionDecisions); got != want {
+		t.Fatalf("len(acl.CalendarPrivilegeNames) = %d, decider caches %d", got, want)
 	}
 }

@@ -17,7 +17,8 @@ func propfindKindOf(resp response) propfindResourceKind {
 	if rtype == nil {
 		rtype = &resourceType{}
 	}
-	target := parseDAVTarget(normalizeDAVHref(resp.Href))
+	href := normalizeDAVHref(resp.Href)
+	target := parseDAVTarget(href)
 	member := target.Valid && target.Resource
 	switch {
 	case rtype.Principal != nil:
@@ -30,9 +31,10 @@ func propfindKindOf(resp response) propfindResourceKind {
 		return kindCalendarObject
 	case member && target.Domain == davPathAddressBook:
 		return kindAddressObject
-	case strings.HasSuffix(normalizeDAVHref(resp.Href), ".ics"):
+	// The suffix covers an object whose href does not parse as a member path.
+	case strings.HasSuffix(href, ".ics"):
 		return kindCalendarObject
-	case strings.HasSuffix(normalizeDAVHref(resp.Href), ".vcf"):
+	case strings.HasSuffix(href, ".vcf"):
 		return kindAddressObject
 	default:
 		return kindGenericCollection
@@ -65,6 +67,7 @@ func newPropfindSelection(q *propfindPropQuery) *propfindSelection {
 		}
 	}
 	for _, name := range q.CustomXML {
+		// a name with no local part names nothing the table or dead properties can answer
 		if name.Local == "" {
 			continue
 		}
@@ -135,7 +138,7 @@ func filterPropfindResponseForKind(resp response, req *propfindRequest, kind pro
 			forbiddenNames = append(forbiddenNames, spec.emptyName)
 			continue
 		}
-		dataSuppressed := req.suppressData && (spec.emptyName.Local == "cal:calendar-data" || spec.emptyName.Local == "card:address-data")
+		dataSuppressed := req.suppressData && spec.dataSelector
 		if dataSuppressed || spec.ok&kind == 0 || (spec.present != nil && !spec.present(&src)) {
 			// Absent: the resource kind does not define the property, or the
 			// source carries no value for it.
@@ -244,7 +247,7 @@ func propnamePropfindResponse(resp response) response {
 	var names []xml.Name
 	for i := range propfindPropertyTable {
 		spec := &propfindPropertyTable[i]
-		if spec.emptyName.Local == "cal:calendar-data" || spec.emptyName.Local == "card:address-data" {
+		if spec.dataSelector {
 			continue
 		}
 		if spec.ok&kind == 0 {

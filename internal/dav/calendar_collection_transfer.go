@@ -322,7 +322,7 @@ func (h *DavServer) preflightCalendarCollectionMembers(r *http.Request, user *st
 	}
 	var entries map[string][]store.ACLEntry
 	if operation == store.CalendarCollectionCopy {
-		if entries, err = h.prefetchCalendarACLEntries(r.Context(), user, source.ID, events); err != nil {
+		if entries, err = h.prefetchMemberACLEntries(r.Context(), user, calendarCollectionResourcePath(source.ID), memberNames(events, eventResourceName)); err != nil {
 			return nil, nil, nil, err
 		}
 		preflight.collectionACL = entries[calendarCollectionResourcePath(source.ID)]
@@ -370,6 +370,7 @@ func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.
 	// alone.
 	pool := ical.NewRequestWork(ctx, transferWorkBudget(len(events)))
 	var readDecider *batchedObjectACLDecider
+	policy := calendarMemberPolicy(source)
 	if p.operation == store.CalendarCollectionCopy {
 		readDecider = newBatchedObjectACLDecider(p.user, source.UserID, calendarCollectionResourcePath(source.ID), entries)
 	}
@@ -381,7 +382,7 @@ func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.
 		}
 		event := &events[i]
 		if p.operation == store.CalendarCollectionCopy {
-			if calendarCollectionTransferDecision(source, eventResourceName(*event), "read", readDecider) != memberAccessGranted {
+			if calendarCollectionTransferDecision(policy, eventResourceName(*event), "read", readDecider) != memberAccessGranted {
 				failures = append(failures, calendarCollectionMemberFailure{
 					href: calendarObjectConflictHref(source.ID, event), fault: &calendarObjectFault{status: http.StatusNotFound},
 				})

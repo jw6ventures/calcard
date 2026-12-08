@@ -30,54 +30,26 @@ func inheritedACLSourcePath(resourcePath string) string {
 
 func (h *DavServer) ownerPrincipalForPath(ctx context.Context, user *store.User, resourcePath string) (string, error) {
 	cleanPath := cleanDAVPath(resourcePath)
-	if strings.HasPrefix(cleanPath, principalPrefix+"/") {
-		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix+"/"), "/"), "/")[0]
-		if id, err := strconv.ParseInt(segment, 10, 64); err == nil {
+	switch {
+	case strings.HasPrefix(cleanPath, principalPrefix+"/"):
+		if id, err := strconv.ParseInt(collectionSegmentOf(cleanPath, principalPrefix), 10, 64); err == nil {
 			return aclutil.PrincipalHref(id), nil
 		}
-	}
-	if strings.HasPrefix(cleanPath, calendarPrefix+"/") {
-		if h == nil || h.store == nil || h.store.Calendars == nil {
-			return aclutil.PrincipalHref(user.ID), nil
+	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):
+		ownerID, found, err := h.calendarOwner(ctx, user, collectionSegmentOf(cleanPath, calendarPrefix))
+		if found {
+			return aclutil.PrincipalHref(ownerID), nil
 		}
-		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, calendarPrefix+"/"), "/"), "/")[0]
-		id, ok, err := h.resolveCalendarID(ctx, user, segment)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) && user != nil {
-				return aclutil.PrincipalHref(user.ID), nil
-			}
+		if err != nil && !(errors.Is(err, store.ErrNotFound) && user != nil) {
 			return "", err
 		}
-		if ok {
-			calendar, err := h.getCalendar(ctx, id)
-			if err == nil {
-				return aclutil.PrincipalHref(calendar.UserID), nil
-			}
-			if !errors.Is(err, store.ErrNotFound) {
-				return "", err
-			}
+	case strings.HasPrefix(cleanPath, addressBookPrefix+"/"):
+		ownerID, found, err := h.addressBookOwner(ctx, user, collectionSegmentOf(cleanPath, addressBookPrefix))
+		if found {
+			return aclutil.PrincipalHref(ownerID), nil
 		}
-	}
-	if strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
-		if h == nil || h.store == nil || h.store.AddressBooks == nil {
-			return aclutil.PrincipalHref(user.ID), nil
-		}
-		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, addressBookPrefix+"/"), "/"), "/")[0]
-		id, ok, err := h.resolveAddressBookID(ctx, user, segment)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) && user != nil {
-				return aclutil.PrincipalHref(user.ID), nil
-			}
+		if err != nil && !(errors.Is(err, store.ErrNotFound) && user != nil) {
 			return "", err
-		}
-		if ok {
-			book, err := h.getAddressBook(ctx, id)
-			if err == nil {
-				return aclutil.PrincipalHref(book.UserID), nil
-			}
-			if !errors.Is(err, store.ErrNotFound) {
-				return "", err
-			}
 		}
 	}
 	return aclutil.PrincipalHref(user.ID), nil
@@ -95,79 +67,78 @@ func (h *DavServer) currentUserPrivilegeSetForPath(ctx context.Context, user *st
 			return nil, err
 		}
 		if owner {
-			return currentUserPrivilegeSetForNames(calendarCurrentPrivilegeNames), nil
+			return currentUserPrivilegeSetForNames(currentUserPrivilegeNames), nil
 		}
 	}
-	if strings.HasPrefix(cleanPath, calendarPrefix+"/") {
-		if isBirthdayCalendarPath(ctx, cleanPath) {
-			// The birthday calendar is virtual: there is no stored calendar to
-			// resolve privileges from, so its collection and objects report the
-			// read-only set their collection response advertises rather than
-			// reporting the property absent.
-			return birthdayCalendarCurrentUserPrivilegeSet(), nil
-		}
-		segment := singleCollectionSegment(cleanPath, calendarPrefix+"/")
-		if segment == "" {
-			if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == davPathCalendar && target.Resource {
-				segment = target.CollectionSegment
-			}
-		}
-		if segment == "" {
-			// The calendar home collection (/dav/calendars/) is a generic
-			// collection the property applies to: present-empty, not a 404.
-			return &currentUserPrivilegeSet{}, nil
-		}
-
-		calendarID, ok, err := h.resolveCalendarID(ctx, user, segment)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, nil
-		}
-		access, err := h.loadCalendarWithAnyPrivilege(ctx, user, calendarID, cleanPath)
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if access == nil {
-			return nil, nil
-		}
-		cal := &access.Calendar
-
-		// Resolve the ACL state once and decide every privilege from it
-		// instead of one full path/entry resolution per privilege name.
-		pc, err := h.calendarPrivilegeContextFor(ctx, user, cal, cleanPath)
-		if err != nil {
-			return nil, err
-		}
-		if pc == nil {
-			return nil, nil
-		}
-		privileges := make([]privilege, 0, len(calendarCurrentPrivilegeNames))
-		for _, name := range calendarCurrentPrivilegeNames {
-			if pc.reports(name) {
-				privileges = append(privileges, privilegeElementForName(name))
-			}
-		}
-		// The property applies to this resource, so it is present even when the
-		// user holds no privileges. RFC 3744 defines the content model as
-		// privilege*, so zero privileges is a present-empty 200, not a 404.
-		return &currentUserPrivilegeSet{Privileges: privileges}, nil
+	switch {
+	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):
+		return h.calendarCurrentUserPrivilegeSet(ctx, user, cleanPath)
+	case strings.HasPrefix(cleanPath, addressBookPrefix+"/"):
+		return h.addressBookCurrentUserPrivilegeSet(ctx, user, cleanPath)
 	}
+	return h.genericCurrentUserPrivilegeSet(ctx, user, cleanPath)
+}
 
-	if !strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
-		return h.genericCurrentUserPrivilegeSet(ctx, user, cleanPath)
+// privilegeSetSegment is the collection segment of cleanPath, a path under
+// prefix in domain: its single segment, or the collection of the object it
+// names. It is "" for the home collection.
+func privilegeSetSegment(ctx context.Context, cleanPath, prefix string, domain davPathDomain) string {
+	if segment := singleCollectionSegment(cleanPath, prefix+"/"); segment != "" {
+		return segment
 	}
+	if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == domain && target.Resource {
+		return target.CollectionSegment
+	}
+	return ""
+}
 
-	segment := singleCollectionSegment(cleanPath, addressBookPrefix+"/")
+func (h *DavServer) calendarCurrentUserPrivilegeSet(ctx context.Context, user *store.User, cleanPath string) (*currentUserPrivilegeSet, error) {
+	if isBirthdayCalendarPath(ctx, cleanPath) {
+		// The birthday calendar is virtual: there is no stored calendar to
+		// resolve privileges from, so its collection and objects report the
+		// read-only set their collection response advertises rather than
+		// reporting the property absent.
+		return birthdayCalendarCurrentUserPrivilegeSet(), nil
+	}
+	segment := privilegeSetSegment(ctx, cleanPath, calendarPrefix, davPathCalendar)
 	if segment == "" {
-		if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == davPathAddressBook && target.Resource {
-			segment = target.CollectionSegment
-		}
+		// The calendar home collection (/dav/calendars/) is a generic
+		// collection the property applies to: present-empty, not a 404.
+		return &currentUserPrivilegeSet{}, nil
 	}
+
+	calendarID, ok, err := h.resolveCalendarID(ctx, user, segment)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	access, err := h.loadCalendarWithAnyPrivilege(ctx, user, calendarID, cleanPath)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if access == nil {
+		return nil, nil
+	}
+
+	// Resolve the ACL state once and decide every privilege from it
+	// instead of one full path/entry resolution per privilege name.
+	pc, err := h.calendarPrivilegeContextFor(ctx, user, &access.Calendar, cleanPath)
+	if err != nil || pc == nil {
+		return nil, err
+	}
+	// The property applies to this resource, so it is present even when the
+	// user holds no privileges. RFC 3744 defines the content model as
+	// privilege*, so zero privileges is a present-empty 200, not a 404.
+	return pc.currentUserPrivilegeSet(), nil
+}
+
+func (h *DavServer) addressBookCurrentUserPrivilegeSet(ctx context.Context, user *store.User, cleanPath string) (*currentUserPrivilegeSet, error) {
+	segment := privilegeSetSegment(ctx, cleanPath, addressBookPrefix, davPathAddressBook)
 	if segment == "" {
 		// The address-book home collection (/dav/addressbooks/) is a generic
 		// collection the property applies to: present-empty, not a 404.
@@ -193,25 +164,16 @@ func (h *DavServer) currentUserPrivilegeSetForPath(ctx context.Context, user *st
 	}
 
 	pc, err := h.addressBookPrivilegeContextFor(ctx, user, book, cleanPath)
-	if err != nil {
+	if err != nil || pc == nil {
 		return nil, err
-	}
-	if pc == nil {
-		return nil, nil
-	}
-	privileges := make([]privilege, 0, len(addressBookCurrentPrivilegeNames))
-	for _, name := range addressBookCurrentPrivilegeNames {
-		if pc.reports(name) {
-			privileges = append(privileges, privilegeElementForName(name))
-		}
 	}
 	// Present even with zero privileges (privilege* content model): return a
 	// present-empty set rather than a property-level 404.
-	return &currentUserPrivilegeSet{Privileges: privileges}, nil
+	return pc.currentUserPrivilegeSet(), nil
 }
 
 func (h *DavServer) genericCurrentUserPrivilegeSet(ctx context.Context, user *store.User, resourcePath string) (*currentUserPrivilegeSet, error) {
-	if h == nil || h.store == nil || h.store.ACLEntries == nil {
+	if h == nil || !h.hasACLStore() {
 		return &currentUserPrivilegeSet{}, nil
 	}
 	entries, err := h.aclEntriesForResource(ctx, resourcePath)
@@ -222,13 +184,21 @@ func (h *DavServer) genericCurrentUserPrivilegeSet(ctx context.Context, user *st
 	if err != nil {
 		return nil, err
 	}
-	privileges := make([]privilege, 0, len(calendarCurrentPrivilegeNames))
-	for _, name := range calendarCurrentPrivilegeNames {
-		if aclutil.HeldThroughLayers(principals, name, entries) {
+	return currentUserPrivilegeSetWhere(func(name string) bool {
+		return aclutil.HeldThroughLayers(principals, name, entries)
+	}), nil
+}
+
+// currentUserPrivilegeSetWhere lists, in currentUserPrivilegeNames order, the
+// privileges held reports.
+func currentUserPrivilegeSetWhere(held func(name string) bool) *currentUserPrivilegeSet {
+	privileges := make([]privilege, 0, len(currentUserPrivilegeNames))
+	for _, name := range currentUserPrivilegeNames {
+		if held(name) {
 			privileges = append(privileges, privilegeElementForName(name))
 		}
 	}
-	return &currentUserPrivilegeSet{Privileges: privileges}, nil
+	return &currentUserPrivilegeSet{Privileges: privileges}
 }
 
 func isGenericDAVPrivilegePath(resourcePath string) bool {

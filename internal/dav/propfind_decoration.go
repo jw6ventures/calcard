@@ -225,7 +225,7 @@ func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, 
 }
 
 func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.User, responses []response) error {
-	if h == nil || h.store == nil || h.store.ACLEntries == nil {
+	if h == nil || !h.hasACLStore() {
 		return nil
 	}
 	canonicalSeen := make(map[string]struct{})
@@ -263,18 +263,13 @@ func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.
 	if err != nil {
 		return err
 	}
-	byPath := make(map[string][]store.ACLEntry, len(queryPaths))
-	for _, entry := range entries {
-		byPath[entry.ResourcePath] = append(byPath[entry.ResourcePath], entry)
-	}
+	byPath := groupACLEntriesByPath(entries, len(queryPaths))
 	cache := aclEntryCacheFromContext(ctx)
 	if cache == nil {
 		return nil
 	}
 	for _, resourcePath := range canonicalPaths {
-		resourceEntries := byPath[resourcePath]
-		aclutil.SortEntries(resourceEntries)
-		cache.put(resourcePath, resourceEntries)
+		cache.put(resourcePath, byPath[resourcePath])
 	}
 	return nil
 }
@@ -297,7 +292,7 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 	p.InheritedACLSet = &hrefListProp{}
 	inheritedACLPath := inheritedACLSourcePath(resourcePath)
 	var inheritedEntries []store.ACLEntry
-	if inheritedACLPath != "" && h != nil && h.store != nil && h.store.ACLEntries != nil {
+	if inheritedACLPath != "" && h != nil && h.hasACLStore() {
 		var err error
 		inheritedEntries, err = h.aclEntriesForResource(ctx, inheritedACLPath)
 		if err != nil {
@@ -340,7 +335,7 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 			p.aclForbidden = true
 		} else {
 			var entries []store.ACLEntry
-			if h != nil && h.store != nil && h.store.ACLEntries != nil {
+			if h != nil && h.hasACLStore() {
 				entries, err = h.aclEntriesForResource(ctx, resourcePath)
 				if err != nil {
 					return err

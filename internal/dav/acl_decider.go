@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -12,22 +13,32 @@ import (
 // every principal, as a decision for one resource does: an ACE may name the
 // user by any href that denotes it, which only NormalizePrincipalHref matches.
 func (h *DavServer) prefetchACLEntries(ctx context.Context, user *store.User, relevantPaths []string) (map[string][]store.ACLEntry, error) {
-	if h == nil || h.store == nil || h.store.ACLEntries == nil || user == nil {
+	if h == nil || !h.hasACLStore() || user == nil {
 		return nil, nil
 	}
 	entries, err := h.store.ACLEntries.ListByResources(ctx, relevantPaths)
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[string][]store.ACLEntry, len(relevantPaths))
-	for _, entry := range entries {
-		result[entry.ResourcePath] = append(result[entry.ResourcePath], entry)
-	}
-	for resourcePath := range result {
-		acl.SortEntries(result[resourcePath])
-	}
-	return result, nil
+	return groupACLEntriesByPath(entries, len(relevantPaths)), nil
 }
+
+// groupACLEntriesByPath keys entries by the path they are stored under, each
+// group in ACE order.
+func groupACLEntriesByPath(entries []store.ACLEntry, sizeHint int) map[string][]store.ACLEntry {
+	byPath := make(map[string][]store.ACLEntry, sizeHint)
+	for _, entry := range entries {
+		byPath[entry.ResourcePath] = append(byPath[entry.ResourcePath], entry)
+	}
+	for resourcePath := range byPath {
+		acl.SortEntries(byPath[resourcePath])
+	}
+	return byPath
+}
+
+// calendarPrivilegeCount is len(acl.CalendarPrivilegeNames), the privileges a
+// batched decider caches the collection's decision of.
+const calendarPrivilegeCount = 7
 
 // memberAccess is what a batched decision makes of a privilege on one stored
 // member of a collection.
@@ -53,7 +64,7 @@ type batchedObjectACLDecider struct {
 	entriesByPath           map[string][]store.ACLEntry
 	collectionPath          string
 	collectionEntries       []store.ACLEntry
-	collectionDecisions     [7]batchedACLDecision
+	collectionDecisions     [calendarPrivilegeCount]batchedACLDecision
 	collectionHasApplicable bool
 	hasObjectEntries        bool
 }
@@ -74,7 +85,7 @@ func newBatchedObjectACLDecider(user *store.User, ownerID int64, collectionPath 
 	}
 	decider.collectionEntries = entriesByPath[decider.collectionPath]
 	decider.collectionHasApplicable = acl.HasApplicablePrincipal(decider.collectionEntries, decider.principals)
-	for i, privilege := range calendarPrivilegeNames {
+	for i, privilege := range acl.CalendarPrivilegeNames {
 		granted, applicable := acl.DecisionForPrivilege(decider.collectionEntries, decider.principals, privilege)
 		decider.collectionDecisions[i] = batchedACLDecision{granted: granted, applicable: applicable}
 	}
@@ -145,26 +156,96 @@ func (d *batchedObjectACLDecider) hasApplicable(resourceName string) bool {
 }
 
 func (d *batchedObjectACLDecider) collectionDecision(privilege string) (batchedACLDecision, bool) {
-	var index int
-	switch privilege {
-	case "read":
-		index = 0
-	case "read-free-busy":
-		index = 1
-	case "write":
-		index = 2
-	case "write-content":
-		index = 3
-	case "write-properties":
-		index = 4
-	case "bind":
-		index = 5
-	case "unbind":
-		index = 6
-	default:
+	i := slices.Index(acl.CalendarPrivilegeNames, privilege)
+	if i < 0 {
 		return batchedACLDecision{}, false
 	}
-	return d.collectionDecisions[index], true
+	return d.collectionDecisions[i], true
+}
+
+// memberPolicy settles a member the ACL entries leave undecided.
+type memberPolicy struct {
+	namedDenies bool                        // an entry naming the requester denies (calendars)
+	stored      func(privilege string) bool // the stored share's verdict; nil when the domain has none
+}
+
+func (p memberPolicy) settle(namesRequester bool, privilege string) memberAccess {
+	if p.namedDenies && namesRequester {
+		return memberAccessDenied
+	}
+	if p.stored != nil && p.stored(privilege) {
+		return memberAccessGranted
+	}
+	return memberAccessDenied
+}
+
+// calendarMemberPolicy is the fallback of cal's members: an entry naming the
+// requester that decides nothing denies, and otherwise the stored share
+// decides, as it does for a request naming the member (calendarAccessAt).
+func calendarMemberPolicy(cal *store.CalendarAccess) memberPolicy {
+	return memberPolicy{namedDenies: true, stored: cal.EffectivePrivileges().Allows}
+}
+
+// addressBookMemberPolicy denies what no entry decides: address books have no
+// stored-share fallback.
+var addressBookMemberPolicy = memberPolicy{}
+
+// member is what the decider makes of privilege on the member resourceName,
+// settled by p where the entries decide nothing.
+func (d *batchedObjectACLDecider) member(p memberPolicy, resourceName, privilege string) memberAccess {
+	access := d.decide(resourceName, privilege)
+	if access != memberAccessUndecided {
+		return access // Granted, Denied and Unaddressable pass through
+	}
+	return p.settle(p.namedDenies && d.hasApplicable(resourceName), privilege)
+}
+
+// collectionMember is what the collection's own entries make of privilege on
+// any of its members, settled by p where they decide nothing.
+func (d *batchedObjectACLDecider) collectionMember(p memberPolicy, privilege string) memberAccess {
+	access := d.decideByCollection(privilege)
+	if access != memberAccessUndecided {
+		return access
+	}
+	return p.settle(d.collectionNamesRequester(), privilege)
+}
+
+// prefetchMemberACLEntries loads the ACL entries of the collection at
+// collectionPath and of its members names in one query, so a REPORT, sync or
+// transfer does not issue one ACL query per member.
+func (h *DavServer) prefetchMemberACLEntries(ctx context.Context, user *store.User, collectionPath string, names []string) (map[string][]store.ACLEntry, error) {
+	relevant := make([]string, 0, 1+len(names))
+	relevant = append(relevant, collectionPath)
+	for _, name := range names {
+		relevant = append(relevant, objectStatePath(collectionPath, name))
+	}
+	return h.prefetchACLEntries(ctx, user, relevant)
+}
+
+// memberNames is the name of each row.
+func memberNames[T any](rows []T, name func(T) string) []string {
+	names := make([]string, len(rows))
+	for i := range rows {
+		names[i] = name(rows[i])
+	}
+	return names
+}
+
+// authorizeMembers decides privilege on each row of the collection at
+// collectionPath, owned by ownerID, from one prefetch of their ACL entries,
+// settling what the entries leave undecided by policy.
+func authorizeMembers[T any](ctx context.Context, h *DavServer, user *store.User, ownerID int64, collectionPath string, rows []T, name func(T) string, policy memberPolicy, privilege string) ([]memberAccess, error) {
+	names := memberNames(rows, name)
+	entries, err := h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
+	if err != nil {
+		return nil, err
+	}
+	decider := newBatchedObjectACLDecider(user, ownerID, collectionPath, entries)
+	access := make([]memberAccess, len(rows))
+	for i := range names {
+		access[i] = decider.member(policy, names[i], privilege)
+	}
+	return access, nil
 }
 
 // objectEntries returns the ACL of the member resourceName in ACE order.

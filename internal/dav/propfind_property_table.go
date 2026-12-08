@@ -58,7 +58,10 @@ type propfindPropertySpec struct {
 	// whose nested hrefs need the recursive XML expander instead.
 	hrefs       func(src *prop) []string
 	expandValue func(src *prop) any
-	copyValue   func(dst, src *prop, q *propfindPropQuery)
+	// dataSelector marks CALDAV:calendar-data and CARDDAV:address-data, which
+	// a request can suppress and propname never lists.
+	dataSelector bool
+	copyValue    func(dst, src *prop, q *propfindPropQuery)
 }
 
 func davName(local string) xml.Name { return xml.Name{Local: local} }
@@ -131,15 +134,17 @@ var propfindPropertyTable = []propfindPropertySpec{
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.GetContentType = src.GetContentType },
 	},
 	{
-		emptyName: davName("cal:calendar-data"),
-		requested: func(q *propfindPropQuery) bool { return q.CalendarData != nil },
-		ok:        kindCalendarObject,
-		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarData = src.CalendarData },
+		emptyName:    davName("cal:calendar-data"),
+		dataSelector: true,
+		requested:    func(q *propfindPropQuery) bool { return q.CalendarData != nil },
+		ok:           kindCalendarObject,
+		copyValue:    func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarData = src.CalendarData },
 	},
 	{
-		emptyName: davName("card:address-data"),
-		requested: func(q *propfindPropQuery) bool { return q.AddressData != nil },
-		ok:        kindAddressObject,
+		emptyName:    davName("card:address-data"),
+		dataSelector: true,
+		requested:    func(q *propfindPropQuery) bool { return q.AddressData != nil },
+		ok:           kindAddressObject,
 		copyValue: func(dst, src *prop, q *propfindPropQuery) {
 			dst.AddressData = cdataString(filterVCardData(string(src.AddressData), q.AddressData))
 		},

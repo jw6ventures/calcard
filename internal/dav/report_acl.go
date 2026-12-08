@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	aclutil "github.com/jw6ventures/calcard/internal/acl"
@@ -179,20 +178,12 @@ func (h *DavServer) reportACLPrincipalPropSet(w http.ResponseWriter, r *http.Req
 	}
 	expected, err := h.aclResourceExpectation(r.Context(), user, cleanPath)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-		} else {
-			writeServerFailure(w, err, "failed to resolve resource")
-		}
+		writeResourceLookupFailure(w, err)
 		return
 	}
 	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-		} else {
-			writeServerFailure(w, err, "failed to resolve resource")
-		}
+		writeResourceLookupFailure(w, err)
 		return
 	}
 	allowed, err := h.checkACLPrivilege(r.Context(), user, requestPathForCanonical(canonicalPath), "read-acl")
@@ -211,51 +202,22 @@ func (h *DavServer) reportACLPrincipalPropSet(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	var principalHrefs []string
-	owner, err := h.ownerPrincipalForPath(r.Context(), user, canonicalPath)
+	principalHrefs, err := h.aclPrincipalHrefs(r.Context(), user, canonicalPath)
 	if err != nil {
-		writeServerFailure(w, err, "failed to resolve resource owner")
+		writeServerFailure(w, err, "failed to load principals")
 		return
 	}
-	if owner != "" {
-		principalHrefs = append(principalHrefs, owner)
-	}
-	if h != nil && h.store != nil && h.store.ACLEntries != nil {
-		entries, err := h.aclEntriesForResource(r.Context(), canonicalPath)
-		if err != nil {
-			writeServerFailure(w, err, "failed to load ACL")
-			return
-		}
-		for _, entry := range entries {
-			if isHTTPPrincipalHref(entry.PrincipalHref) {
-				principalHrefs = append(principalHrefs, entry.PrincipalHref)
-			}
-		}
-		if inheritedPath := inheritedACLSourcePath(canonicalPath); inheritedPath != "" {
-			inherited, err := h.aclEntriesForResource(r.Context(), inheritedPath)
-			if err != nil {
-				writeServerFailure(w, err, "failed to load inherited ACL")
-				return
-			}
-			for _, entry := range inherited {
-				if isHTTPPrincipalHref(entry.PrincipalHref) {
-					principalHrefs = append(principalHrefs, entry.PrincipalHref)
-				}
-			}
-		}
-	}
-	principalHrefs = uniqueNormalizedHrefs(principalHrefs)
 	responses := make([]response, 0, len(principalHrefs))
 	for _, href := range principalHrefs {
-		principalResponse, err := h.aclPrincipalResponse(r.Context(), user, href)
+		principal, err := h.aclPrincipalResponse(r.Context(), user, href)
 		if err != nil {
 			writeServerFailure(w, err, "failed to load principal")
 			return
 		}
-		if request.Prop == nil && principalResponse.Status == "" {
-			principalResponse = response{Href: principalResponse.Href, Status: httpStatusOK}
+		if request.Prop == nil && principal.Status == "" {
+			principal = response{Href: principal.Href, Status: httpStatusOK}
 		}
-		responses = append(responses, principalResponse)
+		responses = append(responses, principal)
 	}
 	responses, err = h.selectACLReportProperties(r, user, responses, request.Prop)
 	if err != nil {
@@ -263,6 +225,44 @@ func (h *DavServer) reportACLPrincipalPropSet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	h.writeReportMultiStatus(w, r, reportNameACLPrincipalPropSet, responses, "")
+}
+
+// aclPrincipalHrefs lists the principals the ACL of canonicalPath names: its
+// owner, then those of its own entries, then those of the entries it inherits,
+// each once.
+func (h *DavServer) aclPrincipalHrefs(ctx context.Context, user *store.User, canonicalPath string) ([]string, error) {
+	var principalHrefs []string
+	owner, err := h.ownerPrincipalForPath(ctx, user, canonicalPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve resource owner: %w", err)
+	}
+	if owner != "" {
+		principalHrefs = append(principalHrefs, owner)
+	}
+	if h != nil && h.hasACLStore() {
+		entries, err := h.aclEntriesForResource(ctx, canonicalPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load ACL: %w", err)
+		}
+		principalHrefs = appendHTTPPrincipalHrefs(principalHrefs, entries)
+		if inheritedPath := inheritedACLSourcePath(canonicalPath); inheritedPath != "" {
+			inherited, err := h.aclEntriesForResource(ctx, inheritedPath)
+			if err != nil {
+				return nil, fmt.Errorf("failed to load inherited ACL: %w", err)
+			}
+			principalHrefs = appendHTTPPrincipalHrefs(principalHrefs, inherited)
+		}
+	}
+	return uniqueNormalizedHrefs(principalHrefs), nil
+}
+
+func appendHTTPPrincipalHrefs(dst []string, entries []store.ACLEntry) []string {
+	for _, entry := range entries {
+		if isHTTPPrincipalHref(entry.PrincipalHref) {
+			dst = append(dst, entry.PrincipalHref)
+		}
+	}
+	return dst
 }
 
 // aclPrincipalResponse describes one principal an ACL names. RFC 3744 section
@@ -352,94 +352,116 @@ func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, c
 	if request.PrincipalProperty != nil {
 		property = request.PrincipalProperty.Properties[0].XMLName
 		if property != davReportName("owner") && property != davReportName("principal-URL") {
-			_, maxBytes := h.multistatusLimits()
 			sourceMask = propDecorationMask{
 				deadProperties: true,
 				deadNames:      []store.QName{{NamespaceURI: property.Space, LocalName: property.Local}},
 				deadSelected:   true,
-				deadSources:    &multistatusByteBudget{remaining: maxBytes},
+				deadSources:    h.newMultistatusByteBudget(),
 			}
 		}
 	}
-	budget := h.newMultistatusByteBudget()
-	var selection *propfindRequest
-	mask := propDecorationMask{}
+	m := &principalMatcher{
+		h:                h,
+		r:                r,
+		user:             user,
+		request:          request,
+		property:         property,
+		requestHref:      requestHref,
+		currentPrincipal: currentPrincipal,
+		sourceMask:       sourceMask,
+		budget:           h.newMultistatusByteBudget(),
+	}
 	if request.Prop != nil {
-		selection = &propfindRequest{Prop: &propfindPropQuery{propertySelection: request.Prop.propertySelection}}
-		mask = decorationMaskFor(selection)
-		mask.deadBudget = budget
+		m.selection = &propfindRequest{Prop: &propfindPropQuery{propertySelection: request.Prop.propertySelection}}
+		m.mask = decorationMaskFor(m.selection)
+		m.mask.deadBudget = m.budget
 	}
 	responses := []response{}
 	err := h.walkPropfindCandidates(r.Context(), cleanPath, depthInfinity, user, func(ctx context.Context, batch []response) error {
-		// RFC 3744 §9.3 reports the members of the Request-URI, not the
-		// Request-URI itself, so it is dropped before anything is read for
-		// it: a property it stores is never compared, nor charged.
-		candidates := make([]response, 0, len(batch))
-		for _, candidate := range batch {
-			if href := ensureCollectionHref(normalizeDAVHref(candidate.Href)); href != requestHref && len(candidate.Propstat) != 0 {
-				candidates = append(candidates, candidate)
-			}
-		}
-		var dead map[string][]store.DeadProperty
-		if sourceMask.deadProperties && len(candidates) > 0 {
-			var err error
-			dead, err = h.deadPropertiesForResponses(ctx, user, candidates, sourceMask)
-			if err != nil {
-				return err
-			}
-		}
-		var matches []response
-		for _, candidate := range candidates {
-			var principalHrefs []string
-			if request.Self != nil {
-				if propfindKindOf(candidate) == kindPrincipal {
-					principalHrefs = []string{candidate.Href}
-				}
-			} else {
-				var err error
-				principalHrefs, err = h.principalPropertyHrefs(ctx, user, candidate, property, dead)
-				if err != nil {
-					return err
-				}
-			}
-			matched := false
-			for _, principalHref := range principalHrefs {
-				matched = matched || ensureCollectionHref(normalizeDAVHref(principalHref)) == currentPrincipal
-			}
-			if !matched {
-				continue
-			}
-			if selection == nil {
-				matches = append(matches, response{Href: candidate.Href, Status: httpStatusOK})
-			} else {
-				matches = append(matches, candidate)
-			}
-		}
-		if len(matches) == 0 {
-			return nil
-		}
-		if selection != nil {
-			if err := h.decoratePropfindResponses(ctx, r, user, matches, mask); err != nil {
-				return err
-			}
-			for i := range matches {
-				filtered, err := filterPropfindResponse(ctx, matches[i], selection)
-				if err != nil {
-					return err
-				}
-				matches[i] = filtered
-			}
-		}
-		if err := budget.keep(matches, budget.mark()); err != nil {
+		kept, err := m.batch(ctx, batch)
+		if err != nil {
 			return err
 		}
-		responses = append(responses, matches...)
+		responses = append(responses, kept...)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return responses, nil
+}
+
+// principalMatcher holds what a principal-match REPORT compares and builds
+// each batch of candidates with.
+type principalMatcher struct {
+	h                *DavServer
+	r                *http.Request
+	user             *store.User
+	request          principalMatchRequest
+	property         xml.Name
+	requestHref      string
+	currentPrincipal string
+	selection        *propfindRequest
+	mask, sourceMask propDecorationMask
+	budget           *multistatusByteBudget
+}
+
+// batch returns the matches among batch, built and charged to the budget.
+func (m *principalMatcher) batch(ctx context.Context, batch []response) ([]response, error) {
+	// RFC 3744 §9.3 reports the members of the Request-URI, not the
+	// Request-URI itself, so it is dropped before anything is read for
+	// it: a property it stores is never compared, nor charged.
+	candidates := make([]response, 0, len(batch))
+	for _, candidate := range batch {
+		if href := ensureCollectionHref(normalizeDAVHref(candidate.Href)); href != m.requestHref && len(candidate.Propstat) != 0 {
+			candidates = append(candidates, candidate)
+		}
+	}
+	var dead map[string][]store.DeadProperty
+	if m.sourceMask.deadProperties && len(candidates) > 0 {
+		var err error
+		dead, err = m.h.deadPropertiesForResponses(ctx, m.user, candidates, m.sourceMask)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var matches []response
+	for _, candidate := range candidates {
+		var principalHrefs []string
+		if m.request.Self != nil {
+			if propfindKindOf(candidate) == kindPrincipal {
+				principalHrefs = []string{candidate.Href}
+			}
+		} else {
+			var err error
+			principalHrefs, err = m.h.principalPropertyHrefs(ctx, m.user, candidate, m.property, dead)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !slices.ContainsFunc(principalHrefs, func(href string) bool {
+			return ensureCollectionHref(normalizeDAVHref(href)) == m.currentPrincipal
+		}) {
+			continue
+		}
+		if m.selection == nil {
+			matches = append(matches, response{Href: candidate.Href, Status: httpStatusOK})
+		} else {
+			matches = append(matches, candidate)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	if m.selection != nil {
+		if err := m.h.decorateAndFilter(ctx, m.r, m.user, matches, m.selection, m.mask); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.budget.keep(matches, m.budget.mark()); err != nil {
+		return nil, err
+	}
+	return matches, nil
 }
 
 // principalPropertyHrefs returns the hrefs the candidate's property holds,
@@ -686,20 +708,27 @@ func (h *DavServer) selectACLReportProperties(r *http.Request, user *store.User,
 	if requested == nil {
 		return responses, nil
 	}
-	propfindRequest := &propfindRequest{Prop: &propfindPropQuery{propertySelection: requested.propertySelection}}
-	if err := h.decoratePropfindResponses(r.Context(), r, user, responses, decorationMaskFor(propfindRequest)); err != nil {
+	selection := &propfindRequest{Prop: &propfindPropQuery{propertySelection: requested.propertySelection}}
+	if err := h.decorateAndFilter(r.Context(), r, user, responses, selection, decorationMaskFor(selection)); err != nil {
 		return nil, err
 	}
-	for i := range responses {
-		if len(responses[i].Propstat) != 0 {
-			filtered, err := filterPropfindResponse(r.Context(), responses[i], propfindRequest)
-			if err != nil {
-				return nil, err
-			}
-			responses[i] = filtered
-		}
-	}
 	return responses, nil
+}
+
+// decorateAndFilter decorates responses with mask and narrows each to the
+// properties selection names.
+func (h *DavServer) decorateAndFilter(ctx context.Context, r *http.Request, user *store.User, responses []response, selection *propfindRequest, mask propDecorationMask) error {
+	if err := h.decoratePropfindResponses(ctx, r, user, responses, mask); err != nil {
+		return err
+	}
+	for i := range responses {
+		filtered, err := filterPropfindResponse(ctx, responses[i], selection)
+		if err != nil {
+			return err
+		}
+		responses[i] = filtered
+	}
+	return nil
 }
 
 func (h *DavServer) isDAVCollection(ctx context.Context, user *store.User, cleanPath string) bool {
@@ -776,11 +805,5 @@ func localPrincipalID(href string) (int64, bool) {
 	if err != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return 0, false
 	}
-	principalPath := path.Clean(parsed.Path)
-	segments := strings.Split(strings.Trim(strings.TrimPrefix(principalPath, principalPrefix), "/"), "/")
-	if !strings.HasPrefix(principalPath, principalPrefix+"/") || len(segments) != 1 {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(segments[0], 10, 64)
-	return id, err == nil && id > 0
+	return parsePrincipalPath(path.Clean(parsed.Path))
 }

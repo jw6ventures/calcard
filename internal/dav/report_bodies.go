@@ -48,18 +48,11 @@ type memberKind[T any] struct {
 
 // calendarMemberKind reads the events of cal as user sees them.
 func (h *DavServer) calendarMemberKind(user *store.User, cal *store.CalendarAccess) memberKind[store.Event] {
-	collectionPath := calendarCollectionResourcePath(cal.ID)
+	collectionPath, policy := calendarCollectionResourcePath(cal.ID), calendarMemberPolicy(cal)
 	return memberKind[store.Event]{
 		id: func(ev store.Event) int64 { return ev.ID },
 		authorize: func(ctx context.Context, events []store.Event) ([]memberAccess, error) {
-			entries, err := h.prefetchCalendarACLEntries(ctx, user, cal.ID, events)
-			if err != nil {
-				return nil, err
-			}
-			decider := newBatchedObjectACLDecider(user, cal.UserID, collectionPath, entries)
-			return decideMembers(events, eventResourceName, func(name string) memberAccess {
-				return calendarPrivilegeDecisionWithDecider(cal, name, "read", decider)
-			}), nil
+			return authorizeMembers(ctx, h, user, cal.UserID, collectionPath, events, eventResourceName, policy, "read")
 		},
 		readBodies: func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
 			return h.store.Events.ReadBodies(ctx, cal.ID, ids, maxBytes)
@@ -73,32 +66,12 @@ func (h *DavServer) addressBookMemberKind(user *store.User, book *store.AddressB
 	return memberKind[store.Contact]{
 		id: func(c store.Contact) int64 { return c.ID },
 		authorize: func(ctx context.Context, contacts []store.Contact) ([]memberAccess, error) {
-			names := make([]string, len(contacts))
-			for i := range contacts {
-				names[i] = contactResourceName(contacts[i])
-			}
-			entries, err := h.prefetchAddressBookACLEntries(ctx, user, book.ID, names)
-			if err != nil {
-				return nil, err
-			}
-			decider := newBatchedObjectACLDecider(user, book.UserID, collectionPath, entries)
-			return decideMembers(contacts, contactResourceName, func(name string) memberAccess {
-				return addressBookMemberAccess(name, "read", decider)
-			}), nil
+			return authorizeMembers(ctx, h, user, book.UserID, collectionPath, contacts, contactResourceName, addressBookMemberPolicy, "read")
 		},
 		readBodies: func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Contact], error) {
 			return h.store.Contacts.ReadBodies(ctx, book.ID, ids, maxBytes)
 		},
 	}
-}
-
-// decideMembers applies decide to each row's name.
-func decideMembers[T any](rows []T, name func(T) string, decide func(string) memberAccess) []memberAccess {
-	access := make([]memberAccess, len(rows))
-	for i := range rows {
-		access[i] = decide(name(rows[i]))
-	}
-	return access
 }
 
 // readable decides read on rows and returns, in order, the members the

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -25,18 +26,19 @@ func (e *privilegeRequirementError) Error() string {
 
 func (e *privilegeRequirementError) Unwrap() error { return e.cause }
 
-func requirePrivilegeAt(err error, resourcePath, privilege string) error {
+func newPrivilegeRequirement(err error, resourcePath, privilege string, concealNotFound bool) error {
 	if err == nil {
 		return nil
 	}
-	return &privilegeRequirementError{cause: err, href: cleanDAVPath(resourcePath), privilege: privilege}
+	return &privilegeRequirementError{cause: err, href: cleanDAVPath(resourcePath), privilege: privilege, concealNotFound: concealNotFound}
+}
+
+func requirePrivilegeAt(err error, resourcePath, privilege string) error {
+	return newPrivilegeRequirement(err, resourcePath, privilege, false)
 }
 
 func requirePrivatePrivilegeAt(err error, resourcePath, privilege string) error {
-	if err == nil {
-		return nil
-	}
-	return &privilegeRequirementError{cause: err, href: cleanDAVPath(resourcePath), privilege: privilege, concealNotFound: true}
+	return newPrivilegeRequirement(err, resourcePath, privilege, true)
 }
 
 // refusalNamesPrivilege reports whether writePrivilegeRequirementError answers
@@ -54,11 +56,9 @@ func writePrivilegeRequirementError(w http.ResponseWriter, err error) bool {
 	}
 	refused := isPrivilegeRefusal(requirement.cause)
 	switch {
-	case errors.Is(requirement.cause, store.ErrNotFound) && !isPrivilegeNotGranted(requirement.cause):
-		http.Error(w, "not found", http.StatusNotFound)
 	case refused && !requirement.concealNotFound:
 		writeNeedPrivileges(w, requirement.href, requirement.privilege)
-	case refused:
+	case refused || errors.Is(requirement.cause, store.ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
 	default:
 		writeServerFailure(w, err, "failed to evaluate privileges")
@@ -76,32 +76,31 @@ func writeNeedPrivileges(w http.ResponseWriter, resourcePath, privilege string) 
 }
 
 func davPrivilegeErrorElement(privilege string) string {
-	switch privilege {
-	case "read", "write", "write-content", "write-properties", "read-acl", "read-current-user-privilege-set", "write-acl", "bind", "unbind", "unlock", "all":
-		return "<D:" + privilege + "/>"
-	case "read-free-busy":
+	if privilege == "read-free-busy" {
 		return "<C:read-free-busy/>"
-	default:
-		return "<D:all/>"
 	}
+	if slices.Contains(currentUserPrivilegeNames, privilege) {
+		return "<D:" + privilege + "/>"
+	}
+	return "<D:all/>"
 }
 
 var errPrivilegeNotGranted = fmt.Errorf("privilege not granted: %w", store.ErrNotFound)
 
-// requirePrivilegeDecision turns the (allowed, denied) result of a privilege
-// decision into the standard error contract shared by the require*Privilege
-// helpers: nil when allowed, errForbidden when explicitly denied, and
-// errPrivilegeNotGranted otherwise. That sentinel still matches
-// store.ErrNotFound so existing privacy-preserving callers fail closed, while
-// method handlers can distinguish an absent resource from a missing privilege.
-func requirePrivilegeDecision(allowed, denied bool, err error) error {
+// requirePrivilegeDecision turns a privilege decision into the standard error
+// contract shared by the require*Privilege helpers: nil when granted,
+// errForbidden when explicitly denied, and errPrivilegeNotGranted otherwise.
+// That sentinel still matches store.ErrNotFound so existing
+// privacy-preserving callers fail closed, while method handlers can
+// distinguish an absent resource from a missing privilege.
+func requirePrivilegeDecision(access memberAccess, err error) error {
 	if err != nil {
 		return err
 	}
-	if allowed {
+	switch access {
+	case memberAccessGranted:
 		return nil
-	}
-	if denied {
+	case memberAccessDenied:
 		return errForbidden
 	}
 	return errPrivilegeNotGranted

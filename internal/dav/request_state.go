@@ -53,7 +53,7 @@ func withDAVRequestState(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, davRequestStateKey, &davRequestState{
-		aclEntries:            &aclEntryCache{entries: make(map[string][]store.ACLEntry)},
+		aclEntries:            newACLEntryCache(),
 		collectionResolutions: make(map[collectionResolutionKey]collectionResolutionResult),
 		calendars:             make(map[int64]*store.Calendar),
 		addressBooks:          make(map[int64]*store.AddressBook),

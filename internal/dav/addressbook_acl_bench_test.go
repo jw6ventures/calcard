@@ -30,7 +30,7 @@ func BenchmarkFilterReadableAddressBookContacts(b *testing.B) {
 		b.Run(fmt.Sprintf("contacts=%d", n), func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				if _, err := h.filterReadableAddressBookContacts(context.Background(), user, book, contacts); err != nil {
+				if _, _, err := h.addressBookMemberKind(user, book).readable(context.Background(), contacts); err != nil {
 					b.Fatalf("filter failed: %v", err)
 				}
 			}
