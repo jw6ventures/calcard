@@ -1,0 +1,414 @@
+package dav
+
+import (
+	"context"
+	"net/http"
+	"path"
+	"strings"
+
+	"github.com/jw6ventures/calcard/internal/store"
+)
+
+// depthIncludesChildren reports whether a PROPFIND depth asks for a
+// collection's members. Depth: infinity includes them at every level; the
+// builders that own multi-level hierarchies additionally recurse when the
+// depth is "infinity".
+func depthIncludesChildren(depth string) bool {
+	return depth == "1" || depth == "infinity"
+}
+
+// propfindBudget is what a build charges its finished responses to. PROPFIND
+// charges the multistatus byte budget alone (multistatusByteBudget); an
+// expand-property report also reserves each response against its response
+// count and nets out the nested expansions finishing charged
+// (expandPropertyBudget).
+type propfindBudget interface {
+	// mark is taken before a batch is finished; keep then charges the
+	// finished batch less what was charged since the mark.
+	mark() int
+	// keep charges a finished batch, or refuses it with
+	// errMultistatusTooLarge once the answer cannot fit.
+	keep(batch []response, mark int) error
+	// bytes is the byte budget the dead-property reads are capped by.
+	bytes() *multistatusByteBudget
+}
+
+func (b *multistatusByteBudget) mark() int { return 0 }
+
+func (b *multistatusByteBudget) keep(batch []response, _ int) error {
+	for i := range batch {
+		if err := b.spend(batch[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *multistatusByteBudget) bytes() *multistatusByteBudget { return b }
+
+// propfindBuild is one run of the PROPFIND builders. Responses are built in
+// the order the answer carries them and finished -- decorated, stripped for
+// DAV:allprop, filtered to the selection, expanded for expand-property --
+// a batch at a time as they are built (flush), each batch charged to the
+// build's budget before the next is read. A collection's members are read as
+// metadata pages, and their stored bodies only when the selection sends them,
+// in batches capped at reportBodyBatchBytes, so the build holds one page of
+// unfinished responses or one batch of bodies besides the finished answer,
+// which the budget bounds.
+type propfindBuild struct {
+	h    *DavServer
+	r    *http.Request
+	user *store.User
+	// req is the selection; nil builds every property, unfinished but
+	// decorated.
+	req  *propfindRequest
+	mask propDecorationMask
+	// budget is nil for a build whose result is not itself the answer.
+	budget propfindBudget
+	// strip removes what DAV:allprop keeps out of the hierarchy built.
+	strip func([]response)
+	// finished is how many leading responses are in final form.
+	finished int
+	// visit, when set, makes the build a candidate walk
+	// (walkPropfindCandidates): each batch is handed to visit as built and
+	// then kept as its href alone.
+	visit func(ctx context.Context, batch []response) error
+	// candidateRows counts the member rows a candidate walk has read, as
+	// each page arrives and before any is authorized: a row the user may not
+	// read costs the walk as much as one it may, so the candidate row limit
+	// counts both, apart from the response limit the kept responses count
+	// against.
+	candidateRows int
+}
+
+func (h *DavServer) newPropfindBuild(r *http.Request, user *store.User, req *propfindRequest, budget propfindBudget) *propfindBuild {
+	b := &propfindBuild{h: h, r: r, user: user, req: req, mask: decorationMaskFor(req), budget: budget}
+	if budget != nil {
+		b.mask.deadBudget = budget.bytes()
+	}
+	return b
+}
+
+// buildPropfindResponses builds the answer to a PROPFIND of reqPath. A
+// request with a selection is charged to the multistatus byte budget as it is
+// built and refused with errMultistatusTooLarge once it cannot fit.
+func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request, reqPath, depth string, user *store.User, propfindReq *propfindRequest) ([]response, error) {
+	var budget propfindBudget
+	if propfindReq != nil {
+		budget = h.newMultistatusByteBudget()
+	}
+	return h.newPropfindBuild(r, user, propfindReq, budget).build(ctx, reqPath, depth)
+}
+
+// walkPropfindCandidates walks the hierarchy at reqPath down to depth as a
+// PROPFIND builds it, for a report that selects among the resources there
+// rather than answering with them all. Members are read as metadata alone,
+// never their bodies, and nothing is decorated: each batch of responses is
+// handed to visit as it is built, carrying only the properties the builders
+// set, and is then kept as its href alone, so the walk holds one batch of
+// candidates however many it visits. A walk that reaches the response limit,
+// or the candidate row limit, cannot visit every candidate, and is refused
+// with errTooManyCandidateRows rather than answered from the ones it reached.
+func (h *DavServer) walkPropfindCandidates(ctx context.Context, reqPath, depth string, user *store.User, visit func(ctx context.Context, batch []response) error) error {
+	b := &propfindBuild{h: h, user: user, visit: visit}
+	_, err := b.build(ctx, reqPath, depth)
+	return err
+}
+
+func (b *propfindBuild) build(ctx context.Context, reqPath, depth string) ([]response, error) {
+	h, user := b.h, b.user
+	cleanPath := path.Clean(reqPath)
+	if !strings.HasPrefix(cleanPath, "/dav") {
+		return nil, http.ErrNotSupported
+	}
+
+	var responses []response
+	var err error
+	switch {
+	case cleanPath == "/dav" || cleanPath == "/dav/":
+		b.strip = func(responses []response) {
+			stripCalendarAllprop(responses)
+			stripAddressBookAllprop(responses)
+			stripPrincipalAllprop(responses)
+		}
+		responses, err = b.rootResponses(ctx, cleanPath, depth)
+	case strings.HasPrefix(cleanPath, "/dav/principals"):
+		b.strip = stripPrincipalAllprop
+		responses, err = h.principalResponses(cleanPath, depth, user)
+	case strings.HasPrefix(cleanPath, "/dav/calendars"):
+		b.strip = stripCalendarAllprop
+		responses, err = b.calendarResponses(ctx, cleanPath, depth, nil)
+		responses, err = b.lockNullFallback(ctx, cleanPath, responses, err)
+		if err == nil {
+			responses, err = h.appendLockNullMembers(ctx, user, cleanPath, depth, responses)
+		}
+	case strings.HasPrefix(cleanPath, "/dav/addressbooks"):
+		b.strip = stripAddressBookAllprop
+		responses, err = b.addressBookResponses(ctx, cleanPath, depth, nil)
+		responses, err = b.lockNullFallback(ctx, cleanPath, responses, err)
+		if err == nil {
+			responses, err = h.appendLockNullMembers(ctx, user, cleanPath, depth, responses)
+		}
+	default:
+		collection, ok := h.davRegistry().registeredExtensionCollection(cleanPath)
+		if !ok {
+			return nil, http.ErrNotSupported
+		}
+		href := normalizeDAVHref(collection.Href)
+		if !strings.HasSuffix(href, "/") {
+			href += "/"
+		}
+		if collection.Name == "" {
+			collection.Name = path.Base(strings.TrimSuffix(href, "/"))
+		}
+		responses = []response{collectionResponse(href, collection.Name)}
+	}
+	if err != nil {
+		return nil, err
+	}
+	responses, err = h.appendCollectionContributors(ctx, b.r, user, cleanPath, depth, responses)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.flush(ctx, responses); err != nil {
+		return nil, err
+	}
+	return responses, nil
+}
+
+// rootResponses builds the DAV root and, by depth, what lies below it.
+func (b *propfindBuild) rootResponses(ctx context.Context, cleanPath, depth string) ([]response, error) {
+	h, user := b.h, b.user
+	principalHref := h.principalURL(user)
+	res := []response{rootCollectionResponse(ensureCollectionHref(cleanPath), principalHref)}
+	switch depth {
+	case "1":
+		res = h.appendMultistatusResponses(res, []response{
+			collectionResponse(ensureCollectionHref("/dav/calendars"), "Calendars"),
+			collectionResponse(ensureCollectionHref("/dav/addressbooks"), "Address Books"),
+			principalResponse(ensureCollectionHref(principalHref), user),
+		})
+	case "infinity":
+		// Recurse into each home set; their builders emit the collection
+		// response followed by every member.
+		var err error
+		res, err = b.calendarResponses(ctx, "/dav/calendars", depth, res)
+		if err != nil {
+			return nil, err
+		}
+		res, err = h.appendLockNullMembers(ctx, user, "/dav/calendars", depth, res)
+		if err != nil {
+			return nil, err
+		}
+		if !h.multistatusBuildComplete(res) {
+			res, err = b.addressBookResponses(ctx, "/dav/addressbooks", depth, res)
+			if err != nil {
+				return nil, err
+			}
+			res, err = h.appendLockNullMembers(ctx, user, "/dav/addressbooks", depth, res)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !h.multistatusBuildComplete(res) {
+			res = h.appendMultistatusResponses(res, []response{principalResponse(ensureCollectionHref(principalHref), user)})
+		}
+	}
+	return res, nil
+}
+
+// flush finishes the responses built since the last flush and charges them
+// to the build's budget. Once the answer is past the response limit it will
+// be refused whatever it holds, so nothing more is finished: a budgeted
+// build refuses it there with errMultistatusTooLarge.
+func (b *propfindBuild) flush(ctx context.Context, responses []response) error {
+	if b.finished >= len(responses) {
+		return nil
+	}
+	batch := responses[b.finished:]
+	b.finished = len(responses)
+	if b.visit != nil {
+		return b.visitBatch(ctx, responses, batch)
+	}
+	if _, exceeded := b.h.capMultistatusResponses(responses); exceeded {
+		if b.budget != nil {
+			return errMultistatusTooLarge
+		}
+		return nil
+	}
+	mark := 0
+	if b.budget != nil {
+		mark = b.budget.mark()
+	}
+	if err := b.h.decoratePropfindResponses(ctx, b.r, b.user, batch, b.mask); err != nil {
+		return err
+	}
+	req := b.req
+	switch {
+	case req == nil:
+	case req.AllProp != nil:
+		if b.strip != nil {
+			b.strip(batch)
+		}
+	case req.PropName != nil:
+		// RFC 4918 §9.1: <propname/> asks for the names of the resource's
+		// properties, not their values.
+		for i := range batch {
+			batch[i] = propnamePropfindResponse(batch[i])
+		}
+	case req.Prop != nil:
+		for i := range batch {
+			filtered, err := filterPropfindResponse(ctx, batch[i], req)
+			if err != nil {
+				return err
+			}
+			batch[i] = filtered
+			if req.expandErr != nil {
+				return req.expandErr
+			}
+		}
+	}
+	if b.budget != nil {
+		return b.budget.keep(batch, mark)
+	}
+	return nil
+}
+
+// visitBatch hands a candidate walk's batch to its visitor, then keeps each
+// response as its href and status alone: the builders read no more of a
+// response they have built than that. A walk whose responses pass the
+// response limit or the candidate row limit is refused; the member rows it
+// read, readable or not, were checked against the latter as they were read
+// (appendPropfindMembers).
+func (b *propfindBuild) visitBatch(ctx context.Context, responses, batch []response) error {
+	if _, exceeded := b.h.capMultistatusResponses(responses); exceeded || len(responses) > b.h.reportCandidateRowLimit() {
+		return errTooManyCandidateRows
+	}
+	if err := b.visit(ctx, batch); err != nil {
+		return err
+	}
+	for i := range batch {
+		batch[i] = response{Href: batch[i].Href, Status: batch[i].Status}
+	}
+	return nil
+}
+
+// dataSent reports whether the build sends the stored data of members, which
+// are then read with their bodies: a selection naming calendar-data or
+// address-data where they are properties (expand-property; PROPFIND
+// suppresses them), or none at all, which builds every property. DAV:allprop
+// strips the data, DAV:propname sends no values, and a candidate walk sends
+// nothing.
+func (b *propfindBuild) dataSent(named func(*propfindPropQuery) bool) bool {
+	if b.req == nil {
+		return b.visit == nil
+	}
+	return !b.req.suppressData && b.req.Prop != nil && named(b.req.Prop)
+}
+
+func (h *DavServer) appendCollectionContributors(ctx context.Context, r *http.Request, user *store.User, cleanPath, depth string, responses []response) ([]response, error) {
+	if !depthIncludesChildren(depth) || h.multistatusBuildComplete(responses) {
+		return responses, nil
+	}
+	collections, err := h.davRegistry().contributeCollections(RequestContext{
+		Context: ctx,
+		User:    user,
+		Request: r,
+		Path:    cleanPath,
+		Depth:   depth,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range collections {
+		href := normalizeDAVHref(c.Href)
+		if strings.HasSuffix(c.Href, "/") && !strings.HasSuffix(href, "/") {
+			href += "/"
+		}
+		if href == "." || href == "" {
+			continue
+		}
+		if c.Name == "" {
+			c.Name = path.Base(strings.TrimSuffix(href, "/"))
+		}
+		responses = h.appendMultistatusResponses(responses, []response{collectionResponse(href, c.Name)})
+		if h.multistatusBuildComplete(responses) {
+			break
+		}
+	}
+	return responses, nil
+}
+
+// propfindPathSegments splits the path below a collection home into its
+// collection segment and, for a member, the decoded member segment, which
+// keeps a slash the Request-URI wrote %2F. The bool is false for a path deeper
+// than a member.
+func propfindPathSegments(ctx context.Context, cleanPath, relPath string) ([]string, bool) {
+	if target := parsedDAVTarget(ctx, cleanPath); target.Resource {
+		return []string{target.CollectionSegment, target.MemberSegment}, true
+	}
+	segments := strings.Split(relPath, "/")
+	return segments, len(segments) <= 2
+}
+
+// appendPropfindMembers pages a collection's members as metadata, keeps those
+// kind decides the user may read, and appends their responses with build:
+// from the metadata alone, or, withData, from their bodies read a capped
+// batch at a time. Each page or batch is finished (flush) before the next
+// read, so no more than one is held unfinished.
+func appendPropfindMembers[T any](ctx context.Context, b *propfindBuild, kind memberKind[T], withData bool, responses []response, build func([]response, []T) []response, page func(context.Context, int64) ([]T, error), id func(T) int64) ([]response, error) {
+	h := b.h
+	afterID := int64(0)
+	for !h.multistatusBuildComplete(responses) {
+		rows, err := page(ctx, afterID)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if b.visit != nil {
+			// A candidate walk is bounded by the rows it reads, not the
+			// members it may read of them (propfindBuild.candidateRows).
+			b.candidateRows += len(rows)
+			if b.candidateRows > h.reportCandidateRowLimit() {
+				return nil, errTooManyCandidateRows
+			}
+		}
+		members, _, err := kind.readable(ctx, rows)
+		if err != nil {
+			return nil, err
+		}
+		// Members past the response limit are never answered, so their
+		// bodies are not read.
+		members = members[:min(len(members), h.multistatusBuildLimit()-len(responses))]
+		if !withData {
+			readable := make([]T, len(members))
+			for i := range members {
+				readable[i] = members[i].row
+			}
+			responses = build(responses, readable)
+			if err := b.flush(ctx, responses); err != nil {
+				return nil, err
+			}
+		} else {
+			stream := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
+			for !stream.done() {
+				outcomes, err := stream.read(ctx)
+				if err != nil {
+					return nil, err
+				}
+				responses = build(responses, foundRows(outcomes))
+				if err := b.flush(ctx, responses); err != nil {
+					return nil, err
+				}
+			}
+		}
+		lastID := id(rows[len(rows)-1])
+		if lastID <= afterID || len(rows) < multistatusPageSize {
+			break
+		}
+		afterID = lastID
+	}
+	return responses, nil
+}

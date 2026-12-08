@@ -7,14 +7,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/semaphore"
 
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/http/readdeadline"
 	"github.com/jw6ventures/calcard/internal/http/trafficcapture"
+	"golang.org/x/sync/semaphore"
 )
 
 // Every authenticated DAV request that sends a body -- a read (PROPFIND,
@@ -645,4 +645,132 @@ func (b *bufferedBody) drop() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.data = nil
+}
+
+// maxDAVBodyBytes is the largest request body a DAV request may send; see
+// config.MaxDAVRequestBodyBytes, which the buffered-body budget is checked
+// against.
+const maxDAVBodyBytes = config.MaxDAVRequestBodyBytes
+
+var errRequestTooLarge = errors.New("request too large")
+
+func readDAVBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
+	if r.ContentLength > maxBytes {
+		return nil, errRequestTooLarge
+	}
+	// An authenticated request's body is read into memory under the body
+	// admission: a read's before its handler runs (admitRequestBody), a
+	// built-in write's here, at its first read (admittingBody). It is handed
+	// over as it is rather than copied, so the request holds it once. Only a
+	// request the server did not admit -- one without a user, or a handler
+	// called directly -- reads its body through the limit below.
+	var body []byte
+	switch b := r.Body.(type) {
+	case *bufferedBody:
+		body = b.take()
+	case *admittingBody:
+		var err error
+		if body, err = b.take(); err != nil {
+			return nil, err
+		}
+	default:
+		return readLimitedBody(w, r, maxBytes)
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, errRequestTooLarge
+	}
+	return body, nil
+}
+
+// readLimitedBody reads a body the admission did not, up to maxBytes.
+func readLimitedBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
+	limitedBody := http.MaxBytesReader(w, r.Body, maxBytes)
+	body, err := io.ReadAll(limitedBody)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, errRequestTooLarge
+		}
+		return nil, err
+	}
+	return body, nil
+}
+
+// methodsWithoutBody are the methods whose definition carries no request body.
+var methodsWithoutBody = map[string]struct{}{
+	http.MethodGet:     {},
+	http.MethodHead:    {},
+	http.MethodDelete:  {},
+	http.MethodOptions: {},
+	"COPY":             {},
+	"MOVE":             {},
+	"UNLOCK":           {},
+}
+
+// rejectUnexpectedBody answers 415 to a request that sends a body with a method
+// that defines none, which RFC 4918 §8.4 requires of a server that would
+// otherwise ignore it. A client that meant the body to change the request's
+// meaning must not have it dropped silently. The body is left unread, so the
+// refusal closes the connection (closeAfterRefusal). A body whose first read
+// fails is answered as the read of any other body that fails is
+// (writeBodyReadError): 408 when it did not arrive in time, 400 when its
+// chunked framing was broken off or malformed. It is neither a body nor none,
+// and such a request is not served as if it carried none.
+func rejectUnexpectedBody(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := methodsWithoutBody[r.Method]; !ok {
+		return false
+	}
+	carries, err := requestCarriesBody(r)
+	switch {
+	case err != nil:
+		closeAfterRefusal(w, r)
+		writeBodyReadError(w, err)
+		return true
+	case carries:
+		closeAfterRefusal(w, r)
+		http.Error(w, "request body not supported for "+r.Method, http.StatusUnsupportedMediaType)
+		return true
+	}
+	return false
+}
+
+// requestCarriesBody reports whether the request has a non-empty body. A
+// declared length counts unread, and a declared length of zero, as an HTTP/2
+// request without a body has, does not count. A body of unknown length, as a
+// chunked request has, counts once a byte of it arrives -- unless reading
+// that byte could make net/http invite the client to send it with a 100
+// Continue (RFC 9110 §10.1.1): over HTTP/1.x when the client sent
+// Expect: 100-continue, which announces a body and waits for the
+// invitation; and over HTTP/2 always, since net/http drops the Expect field
+// from the request yet sends 100 Continue at the first read. Such a body
+// counts unread: over HTTP/2 a stream that announced data frames carries a
+// body. A read that fails before a byte arrives, other than at the body's
+// clean end, is returned.
+func requestCarriesBody(r *http.Request) (bool, error) {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return false, nil
+	}
+	if r.ContentLength > 0 || r.ProtoMajor >= 2 || headerHasToken(r.Header.Get("Expect"), "100-continue") {
+		return true, nil
+	}
+	var first [1]byte
+	n, err := io.ReadFull(r.Body, first[:])
+	switch {
+	case n > 0:
+		return true, nil
+	case errors.Is(err, io.EOF):
+		return false, nil
+	}
+	return false, err
+}
+
+// headerHasToken reports whether the comma-separated header value carries
+// token, compared case-insensitively (RFC 9110 §5.6.1).
+func headerHasToken(value, token string) bool {
+	for field := range strings.SplitSeq(value, ",") {
+		if strings.EqualFold(strings.TrimSpace(field), token) {
+			return true
+		}
+	}
+	return false
 }

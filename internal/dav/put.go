@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"mime"
 	"net/http"
 	"path"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/jw6ventures/calcard/internal/httpcond"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
-	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // maxResourceStateRetries bounds how often a write re-reads the state it was
@@ -386,21 +384,6 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	}
 }
 
-// declaresCharset reports whether contentType, a media type
-// mediaTypeAdvertised accepted, declares no charset or one of charsets,
-// compared without regard to case.
-func declaresCharset(contentType string, charsets ...string) bool {
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return false
-	}
-	charset, declared := params["charset"]
-	if !declared {
-		return true
-	}
-	return slices.ContainsFunc(charsets, func(allowed string) bool { return strings.EqualFold(strings.TrimSpace(charset), allowed) })
-}
-
 // calendarObjectPrecondition translates the request's conditional headers into
 // the form the store re-evaluates inside its write transaction. RFC 9110
 // §13.1.1 gives If-Match strong comparison, so a weak candidate never
@@ -424,25 +407,6 @@ func calendarObjectPrecondition(r *http.Request) store.CalendarObjectPreconditio
 		precondition.IfNoneMatch = &store.ETagCondition{Any: httpcond.MatchesAny(ifNoneMatch) || httpcond.Malformed(ifNoneMatch), ETags: httpcond.EntityTags(ifNoneMatch, true)}
 	}
 	return precondition
-}
-
-// calendarObjectConflictHref is the URL of the calendar object resource already
-// holding a UID, as the CALDAV:no-uid-conflict error body reports it. RFC 4791
-// §5.3.2.1 asks for that URL and the element's DTD requires it, so it is named
-// even to a requester that may not read the resource. That is deliberate: the
-// requester already knows the UID and may add or rewrite a member of the
-// collection, so it learns one href in a collection it can write to.
-func calendarObjectConflictHref(calendarID int64, event *store.Event) string {
-	if event == nil {
-		return ""
-	}
-	return calendarObjectHref(fmt.Sprintf("/dav/calendars/%d", calendarID), eventResourceName(*event))
-}
-
-// addressObjectConflictHref is its CardDAV:no-uid-conflict counterpart, which
-// RFC 6352 §6.3.2.1 asks for in the same way.
-func addressObjectConflictHref(addressBookID int64, resourceName string) string {
-	return addressObjectHref(fmt.Sprintf("/dav/addressbooks/%d", addressBookID), resourceName)
 }
 
 func (h *DavServer) authorizeCalendarObjectTarget(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, resourceName, cleanPath string) (*store.CalendarAccess, *store.Event, bool) {
@@ -758,38 +722,6 @@ func (h *DavServer) retryContactPut(w http.ResponseWriter, r *http.Request, user
 	h.putContactWithRetry(w, r, user, req, currentACL, current, retries-1)
 }
 
-// retriedMember resolves cleanPath, a retried write's Request-URI, again
-// through parse after the store refused the write with
-// store.ErrResourceStateChanged, and returns the member name it now names in
-// collectionID. On failure it has answered the request.
-//
-// The retry re-reads every decision the write was authorized on, but for the
-// collection it first resolved: had the URL's collection segment since been
-// bound to another collection, by a rename or a new collection taking the
-// name, the write would go to the first collection under a member name, ACL
-// and locks read from the second. A retry rebinding to the second instead
-// would be a different request from the one the client sent, so it is refused
-// as the conflicting state change it lost to: 409, as a retry that runs out of
-// attempts or finds the segment ambiguous is answered, and not 412, which RFC
-// 9110 §13.1 keeps for the client's own conditions.
-func (h *DavServer) retriedMember(w http.ResponseWriter, r *http.Request, user *store.User, collectionID int64, cleanPath string,
-	parse func(context.Context, *store.User, string) (int64, string, bool, error)) (string, bool) {
-	if err := h.invalidateRequestResolution(r); err != nil {
-		writeServerFailure(w, err, "failed to resolve resource")
-		return "", false
-	}
-	currentID, name, _, err := parse(r.Context(), user, cleanPath)
-	if err != nil {
-		writeRetryResolutionFailure(w, err)
-		return "", false
-	}
-	if currentID != collectionID {
-		http.Error(w, "collection changed while writing; retry the request", http.StatusConflict)
-		return "", false
-	}
-	return name, true
-}
-
 // contactHoldingUID is the contact at another name in req's address book that
 // holds req's UID after the store refused the write with store.ErrConflict:
 // the one result names, else the one a lookup finds now, else nil.
@@ -802,50 +734,4 @@ func (h *DavServer) contactHoldingUID(ctx context.Context, req contactPutRequest
 		return nil, err
 	}
 	return holder, nil
-}
-
-// cardMatchesDeclaredVersion reports whether card, which validateVCard
-// accepted, carries the VERSION a version parameter on contentType names, as
-// RFC 6350 §10.1 requires of every card in a text/vcard body, or contentType
-// names none.
-func cardMatchesDeclaredVersion(contentType, card string) bool {
-	if contentType == "" {
-		return true
-	}
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return false
-	}
-	version, declared := params["version"]
-	if !declared {
-		return true
-	}
-	versions := vcard.ReadStructure(card).Versions
-	return len(versions) == 1 && versions[0] == strings.TrimSpace(version)
-}
-
-// storableMemberName reports whether a write may store an object as name:
-// one store.ValidMemberName accepts, which as a unique index key PostgreSQL
-// bounds in size.
-func storableMemberName(name string) bool {
-	return store.ValidMemberName(name) && len(name) <= store.MaxIdentifierOctets
-}
-
-// refusedMemberName refuses a request that would write the state of a member
-// target names by a name store.ValidMemberName refuses, as a PUT of that name
-// is refused, and reports whether it did. Such a member's state path names its
-// collection, or that collection's parent, once cleaned, so a lock, ACL entry
-// or dead property kept there would be read as theirs or not at all. A member
-// stored under such a name before can still be read, copied or moved to a
-// name the server accepts, or deleted.
-func refusedMemberName(w http.ResponseWriter, target davTarget) bool {
-	if !target.Resource || store.ValidMemberName(target.ResourceName) {
-		return false
-	}
-	if target.Domain == davPathAddressBook {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
-	} else {
-		writeCalDAVError(w, http.StatusForbidden, "valid-calendar-object-resource")
-	}
-	return true
 }

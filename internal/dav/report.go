@@ -472,48 +472,6 @@ func (h *DavServer) calendarMultigetHrefIdentifiesResource(ctx context.Context, 
 	return err == nil && name == resourceName, err
 }
 
-func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath, targetResource string, report reportRequest) {
-	if calendarQueryExcludedByDepth(r, report, targetResource) {
-		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
-		return
-	}
-	if report.XMLName.Local == "free-busy-query" {
-		// Out of Depth reach the report publishes nothing, so the collection is
-		// not generated at all -- the stored path answers §7.10's empty
-		// VFREEBUSY without a read, and a budget this request cannot spend must
-		// not refuse it either.
-		var freeBusyData string
-		if freeBusyExcludedByDepth(r, report) {
-			freeBusyData = newFreeBusyAccumulator(report.TimeRange).text()
-		} else {
-			var err error
-			freeBusyData, err = h.birthdayFreeBusy(r.Context(), user.ID, report.TimeRange)
-			if err != nil {
-				h.writeReportFailure(w, r, report.XMLName.Local, err)
-				return
-			}
-		}
-		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireRequestPreconditions(w, r) {
-			return
-		}
-		w.Header().Set("Content-Type", "text/calendar")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(freeBusyData))
-		return
-	}
-
-	responses, syncToken, err := h.birthdayCalendarReportResponses(r.Context(), user, h.principalURL(user), cleanPath, targetResource, report, r)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "calendar object not found", http.StatusNotFound)
-			return
-		}
-		h.writeReportFailure(w, r, report.XMLName.Local, err)
-		return
-	}
-	h.writeReportMultiStatus(w, r, report.XMLName.Local, responses, syncToken)
-}
-
 func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, report reportRequest) {
 	// An empty Depth is no legal value (RFC 4918 §10.2), so it counts as absent.
 	hasDepth := strings.TrimSpace(r.Header.Get("Depth")) != ""
@@ -632,4 +590,22 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	h.writeReportAnswer(w, r, report.XMLName.Local, answer)
+}
+
+// reportDepth reads the Depth a calendaring REPORT is scoped by. RFC 4791 §7.8
+// and §7.10 both process a request carrying no Depth header as Depth: 0, which
+// is the opposite of the RFC 4918 §9.1 PROPFIND default and reaches the
+// Request-URI alone. RFC 4918 §10.2 fixes the three legal values, matched
+// without regard to case as RFC 5234 §2.3 reads a quoted string, so anything
+// else is a malformed request rather than a value to guess at.
+func reportDepth(r *http.Request) (string, bool) {
+	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
+	switch depth {
+	case "":
+		return "0", true
+	case "0", "1", "infinity":
+		return depth, true
+	default:
+		return "", false
+	}
 }

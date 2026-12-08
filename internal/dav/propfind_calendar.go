@@ -1,0 +1,226 @@
+package dav
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/jw6ventures/calcard/internal/store"
+)
+
+// calendarResponses appends to res the calendar hierarchy at cleanPath down to
+// depth.
+func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth string, res []response) ([]response, error) {
+	h, user := b.h, b.user
+	relPath := strings.Trim(strings.TrimPrefix(cleanPath, "/dav/calendars"), "/")
+	if relPath == "" {
+		base := ensureCollectionHref("/dav/calendars")
+		res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Calendars")})
+		if depthIncludesChildren(depth) {
+			cals, err := h.accessibleCalendars(ctx, user)
+			if err != nil {
+				return nil, err
+			}
+			principalHref := h.principalURL(user)
+
+			birthdayHref := birthdayCalendarHref()
+			birthdayState, err := h.birthdayCollectionState(ctx, user.ID)
+			if err != nil {
+				return nil, err
+			}
+			res = h.appendMultistatusResponses(res, []response{birthdayCalendarCollection(birthdayHref, principalHref, birthdayState)})
+			if depth == "infinity" && !h.multistatusBuildComplete(res) && h.store != nil && h.store.Contacts != nil {
+				res, err = b.appendBirthdayMembers(ctx, birthdayHref, res)
+				if err != nil {
+					return nil, err
+				}
+			}
+			for i := range cals {
+				if h.multistatusBuildComplete(res) {
+					break
+				}
+				c := &cals[i]
+				readable, err := h.canReadCalendarCollection(ctx, user, c)
+				if err != nil {
+					return nil, err
+				}
+				if !readable {
+					continue
+				}
+				href := ensureCollectionHref(path.Join("/dav/calendars", fmt.Sprint(c.ID)))
+				ctag := strconv.FormatInt(c.CTag, 10)
+				syncToken := buildSyncToken("cal", c.ID, c.UpdatedAt)
+				res = h.appendMultistatusResponses(res, []response{calendarCollectionResponseWithPrivileges(href, c.Name, c.Calendar, principalHref, syncToken, ctag, c.EffectivePrivileges())})
+				if depth == "infinity" && !h.multistatusBuildComplete(res) {
+					res, err = b.appendCalendarMembers(ctx, c, href, res)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		return res, nil
+	}
+
+	segments, ok := propfindPathSegments(ctx, cleanPath, relPath)
+	if !ok {
+		return nil, http.ErrNotSupported
+	}
+	calID, err := strconv.ParseInt(segments[0], 10, 64)
+	if calID == birthdayCalendarID {
+		href := birthdayCalendarHref()
+		principalHref := h.principalURL(user)
+		state, err := h.birthdayCollectionState(ctx, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		res = h.appendMultistatusResponses(res, []response{birthdayCalendarCollection(href, principalHref, state)})
+		if depthIncludesChildren(depth) {
+			return b.appendBirthdayMembers(ctx, ensureCollectionHref(href), res)
+		}
+		return res, nil
+	}
+
+	var cal *store.CalendarAccess
+	if err != nil {
+		cal, err = h.loadCalendarByName(ctx, user, segments[0])
+		if err != nil {
+			if errors.Is(err, errAmbiguousCalendar) {
+				return nil, errAmbiguousCalendar
+			}
+			return nil, http.ErrNotSupported
+		}
+	} else {
+		cal, err = h.loadDiscoverableCalendar(ctx, user, calID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(segments) == 2 {
+		resourceName, err := h.resolveMemberName(ctx, davPathCalendar, cal.ID, segments[1])
+		if err != nil {
+			return nil, err
+		}
+		if resourceName == "" {
+			return nil, http.ErrNotSupported
+		}
+		resourceHref := requestObjectHref(ctx, cleanPath)
+		allowed, err := h.canAccessCalendarObject(ctx, user, cal, resourceName, "read")
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return append(res, response{Href: resourceHref, Status: httpStatusNotFound}), nil
+		}
+		event, err := h.store.Events.GetByResourceName(ctx, cal.ID, resourceName)
+		if err != nil {
+			return nil, err
+		}
+		if event == nil {
+			return append(res, response{Href: resourceHref, Status: httpStatusNotFound}), nil
+		}
+		return append(res, resourceResponse(resourceHref, etagProp(event.ETag, event.RawICAL, true))), nil
+	}
+	readable, err := h.canReadCalendarCollection(ctx, user, cal)
+	if err != nil {
+		return nil, err
+	}
+	if !readable {
+		return nil, store.ErrNotFound
+	}
+
+	href := requestCollectionHref(cleanPath)
+	ctag := strconv.FormatInt(cal.CTag, 10)
+	syncToken := buildSyncToken("cal", cal.ID, cal.UpdatedAt)
+	principalHref := h.principalURL(user)
+	res = h.appendMultistatusResponses(res, []response{calendarCollectionResponseWithPrivileges(href, cal.Name, cal.Calendar, principalHref, syncToken, ctag, cal.EffectivePrivileges())})
+	if depthIncludesChildren(depth) {
+		return b.appendCalendarMembers(ctx, cal, ensureCollectionHref(href), res)
+	}
+	return res, nil
+}
+
+// appendBirthdayMembers appends the generated birthday events, one contact at
+// a time (birthdaySource), finishing them a page at a time.
+func (b *propfindBuild) appendBirthdayMembers(ctx context.Context, baseHref string, res []response) ([]response, error) {
+	h := b.h
+	contacts, err := h.listBoundedBirthdayContacts(ctx, b.user.ID)
+	if err != nil {
+		return nil, err
+	}
+	base := strings.TrimSuffix(baseHref, "/") + "/"
+	source := birthdaySource{contacts: contacts, year: birthdayGenerationYear()}
+	err = source.each(ctx, func(event store.Event) error {
+		if h.multistatusBuildComplete(res) {
+			return errBirthdayMembersComplete
+		}
+		res = append(res, rawCalendarResourceReportResponse(calendarObjectHref(base, eventResourceName(event)), event, calendarDataProjection{}))
+		if len(res)-b.finished >= multistatusPageSize {
+			return b.flush(ctx, res)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errBirthdayMembersComplete) {
+		return nil, err
+	}
+	return res, b.flush(ctx, res)
+}
+
+// errBirthdayMembersComplete stops generating birthday members once the
+// build holds as many responses as the answer may.
+var errBirthdayMembersComplete = errors.New("birthday members complete")
+
+func (h *DavServer) canReadCalendarCollection(ctx context.Context, user *store.User, cal *store.CalendarAccess) (bool, error) {
+	if cal == nil {
+		return false, nil
+	}
+	allowed, denied, err := h.calendarPrivilegeDecision(ctx, user, &cal.Calendar, calendarCollectionResourcePath(cal.ID), "read")
+	if err != nil || allowed || denied {
+		return allowed, err
+	}
+	return cal.EffectivePrivileges().Allows("read"), nil
+}
+
+func (h *DavServer) loadDiscoverableCalendar(ctx context.Context, user *store.User, calendarID int64) (*store.CalendarAccess, error) {
+	cal, err := h.loadCalendar(ctx, user, calendarID)
+	if err == nil {
+		return cal, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, errForbidden) {
+		return nil, err
+	}
+
+	calendars, err := h.accessibleCalendars(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range calendars {
+		if candidate.ID == calendarID {
+			copy := candidate
+			return &copy, nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
+// appendCalendarMembers appends the members of cal the user may read, in
+// keyset pages of metadata. Their bodies are read only when the selection
+// sends calendar data, in batches capped at reportBodyBatchBytes, and each
+// page or batch is finished before the next is read.
+func (b *propfindBuild) appendCalendarMembers(ctx context.Context, cal *store.CalendarAccess, baseHref string, responses []response) ([]response, error) {
+	h := b.h
+	kind := h.calendarMemberKind(b.user, cal)
+	withData := b.dataSent(func(q *propfindPropQuery) bool { return q.CalendarData != nil })
+	build := func(responses []response, events []store.Event) []response {
+		return h.appendMultistatusResponses(responses, calendarResourceResponsesFilteredLimit(baseHref, events, calendarDataProjection{}, h.multistatusBuildLimit()-len(responses)))
+	}
+	return appendPropfindMembers(ctx, b, kind, withData, responses, build,
+		func(ctx context.Context, afterID int64) ([]store.Event, error) {
+			return h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, multistatusPageSize, store.EventFilter{})
+		}, func(e store.Event) int64 { return e.ID })
+}

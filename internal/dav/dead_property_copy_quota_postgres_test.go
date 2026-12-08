@@ -111,7 +111,7 @@ func TestPostgres_CopyRefusesDeadPropertiesPastQuota(t *testing.T) {
 	t.Run("calendar collection", func(t *testing.T) {
 		database, db, h, user := setup(t)
 		source := calendarWithMembers(t, database, user, "Source", "event")
-		seedLegacyDAVDeadProperties(t, db, calendarStatePath(source.ID), store.MaxDeadPropertiesPerResource+1)
+		seedLegacyDAVDeadProperties(t, db, calendarCollectionResourcePath(source.ID), store.MaxDeadPropertiesPerResource+1)
 
 		rr := serveCopy(h, user, fmt.Sprintf("/dav/calendars/%d/", source.ID), "/dav/calendars/copied-calendar/")
 		if rr.Code != http.StatusInsufficientStorage {

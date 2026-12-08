@@ -133,14 +133,14 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 		for i := range destinationMembers {
 			lockPaths = append(lockPaths, strings.TrimSuffix(destinationPath, "/")+"/"+eventResourceName(destinationMembers[i])+".ics")
 		}
-		replacedRoots = append(replacedRoots, calendarStatePath(destination.ID))
+		replacedRoots = append(replacedRoots, calendarCollectionResourcePath(destination.ID))
 	}
 	if operation == store.CalendarCollectionMove {
 		lockPaths = append(lockPaths, sourcePath, path.Dir(sourcePath))
 		for i := range members {
 			lockPaths = append(lockPaths, strings.TrimSuffix(sourcePath, "/")+"/"+members[i].ResourceName+".ics")
 		}
-		replacedRoots = append(replacedRoots, calendarStatePath(source.ID))
+		replacedRoots = append(replacedRoots, calendarCollectionResourcePath(source.ID))
 	}
 	for _, root := range replacedRoots {
 		lockedBelow, err := h.lockedPathsBelow(r.Context(), root)
@@ -166,7 +166,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	destinationLockPath := ""
 	if destination != nil {
 		destinationState = store.CalendarCollectionState{Exists: true, ID: destination.ID, CTag: destination.CTag}
-		destinationStatePath = calendarStatePath(destination.ID)
+		destinationStatePath = calendarCollectionResourcePath(destination.ID)
 		destinationLockPath = destinationStatePath
 	} else {
 		destinationLockPath, err = h.canonicalDAVPath(r.Context(), user, destinationPath)
@@ -181,7 +181,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 		Overwrite:            overwrite,
 		SourceID:             source.ID,
 		ExpectedSourceCTag:   source.CTag,
-		SourceStatePath:      calendarStatePath(source.ID),
+		SourceStatePath:      calendarCollectionResourcePath(source.ID),
 		DestinationOwnerID:   user.ID,
 		DestinationSlug:      destinationSlug,
 		ExpectedDestination:  destinationState,
@@ -233,7 +233,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	if result != nil && result.Calendar != nil {
-		w.Header().Set("Location", calendarStatePath(result.Calendar.ID)+"/")
+		w.Header().Set("Location", calendarCollectionResourcePath(result.Calendar.ID)+"/")
 	}
 	if result != nil && !result.Created {
 		w.WriteHeader(http.StatusNoContent)

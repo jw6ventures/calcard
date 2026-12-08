@@ -7,14 +7,6 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-func addressBookCollectionPath(cleanPath string) string {
-	return collectionPathForPrefix(cleanPath, addressBookPrefix)
-}
-
-func addressBookCollectionResourcePath(bookID int64) string {
-	return collectionResourcePath(addressBookPrefix, bookID)
-}
-
 func (h *DavServer) getAddressBook(ctx context.Context, id int64) (*store.AddressBook, error) {
 	if h == nil || h.store == nil || h.store.AddressBooks == nil {
 		return nil, store.ErrNotFound
@@ -267,4 +259,20 @@ func (h *DavServer) filterReadableAddressBookContacts(ctx context.Context, user 
 		}
 	}
 	return visible, nil
+}
+
+func (h *DavServer) accessibleAddressBooks(ctx context.Context, user *store.User) ([]store.AddressBook, error) {
+	if h == nil || h.store == nil || h.store.AddressBooks == nil || user == nil {
+		return nil, nil
+	}
+	books, err := h.store.AddressBooks.ListAccessible(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if state := davRequestStateFromContext(ctx); state != nil {
+		for i := range books {
+			state.putAddressBook(&books[i])
+		}
+	}
+	return books, nil
 }

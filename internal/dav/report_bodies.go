@@ -180,3 +180,24 @@ func (s *memberBodyStream[T]) read(ctx context.Context) ([]bodyOutcome[T], error
 	s.next += bodies.Read
 	return settled, nil
 }
+
+// addressableMembers keeps the rows whose names address them
+// (addressableMemberName), in order.
+func addressableMembers[T any](rows []T, name func(T) string) []T {
+	kept := make([]T, 0, len(rows))
+	for _, row := range rows {
+		if addressableMemberName(name(row)) {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
+// foundRows lists the rows of the outcomes, in order.
+func foundRows[T any](outcomes []bodyOutcome[T]) []T {
+	rows := make([]T, len(outcomes))
+	for i, outcome := range outcomes {
+		rows[i] = outcome.row
+	}
+	return rows
+}

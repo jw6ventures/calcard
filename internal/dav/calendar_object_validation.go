@@ -153,94 +153,6 @@ func validateReadCalendarObject(raw, stored string, lines, readLines []string, r
 	return &validatedCalendarObject{Body: refoldedAtCharacters(body), UID: uid, Analysis: analysis}, nil
 }
 
-// canonicalLegacyDurations returns raw with every duration that
-// ical.ParseDuration reads but ical.ValidDuration refuses -- one an object was
-// stored with before RFC 5545 §3.3.6 was enforced -- written as
-// ical.FormatDuration spells the length ParseDuration reads, so the object
-// keeps every length it was read with. It reads the durations
-// strictDurations checks: DURATION, a relative TRIGGER, and the duration that
-// ends a period of an RDATE or FREEBUSY. A rewritten line is folded as
-// rewrittenLine folds it; every other octet is kept. A body the rewrite takes
-// past the size limit is refused by the validation that follows.
-func canonicalLegacyDurations(raw string) string {
-	var b strings.Builder
-	changed := false
-	for start := 0; start < len(raw); {
-		end, next := logicalLineEnd(raw, start)
-		unfolded, _ := unfoldedLine(raw[start:end])
-		if line, ok := canonicalDurationLine(unfolded); ok {
-			if !changed {
-				b.Grow(len(raw) + 64)
-				b.WriteString(raw[:start])
-				changed = true
-			}
-			b.WriteString(rewrittenLine(line, raw[end:next]))
-		} else if changed {
-			b.WriteString(raw[start:next])
-		}
-		start = next
-	}
-	if !changed {
-		return raw
-	}
-	return b.String()
-}
-
-// canonicalDurationLine is line with its legacy durations spelled in the
-// grammar, as canonicalLegacyDurations describes, or ok false when it has
-// none.
-func canonicalDurationLine(line string) (string, bool) {
-	keyPart, value, found := ical.SplitContentLine(line)
-	if !found {
-		return "", false
-	}
-	switch name := strings.ToUpper(strings.TrimSpace(ical.PropertyName(keyPart))); {
-	case name == "DURATION":
-		value, found = canonicalDuration(value)
-	case name == "TRIGGER" && !ical.PropertyParamEquals(keyPart, "VALUE", "DATE-TIME"):
-		value, found = canonicalDuration(value)
-	case name == "FREEBUSY" || (name == "RDATE" && ical.PropertyParamEquals(keyPart, "VALUE", "PERIOD")):
-		value, found = canonicalPeriodDurations(value)
-	default:
-		return "", false
-	}
-	return keyPart + ":" + value, found
-}
-
-// canonicalDuration is value spelled as ical.FormatDuration spells the length
-// ical.ParseDuration reads, when ical.ValidDuration refuses it but
-// ParseDuration reads it.
-func canonicalDuration(value string) (string, bool) {
-	if ical.ValidDuration(value) {
-		return value, false
-	}
-	length, ok := ical.ParseDuration(value)
-	if !ok {
-		return value, false
-	}
-	return ical.FormatDuration(length), true
-}
-
-// canonicalPeriodDurations is canonicalDuration for the duration ending each
-// period of a PERIOD list.
-func canonicalPeriodDurations(value string) (string, bool) {
-	periods := strings.Split(value, ",")
-	changed := false
-	for i, period := range periods {
-		start, end, found := strings.Cut(period, "/")
-		if !found {
-			continue
-		}
-		if _, isDate := parseICalDateForm(strings.TrimSpace(end)); isDate {
-			continue
-		}
-		if canonical, ok := canonicalDuration(end); ok {
-			periods[i], changed = start+"/"+canonical, true
-		}
-	}
-	return strings.Join(periods, ","), changed
-}
-
 // storableContentLines reports whether lines, the unfolded content lines of
 // an iCalendar or vCard body, are text the store can hold: UTF-8, which RFC
 // 5545 §3.1.4 and RFC 6350 §3.1 make the only charset of either, with no NUL,
@@ -253,13 +165,6 @@ func storableContentLines(lines []string) bool {
 		}
 	}
 	return true
-}
-
-func writeCalendarObjectFault(w http.ResponseWriter, fault *calendarObjectFault) {
-	if fault == nil {
-		return
-	}
-	writeCalDAVErrorMulti(w, fault.status, fault.conditions...)
 }
 
 var _ calobject.Validator = ValidateCalendarObject

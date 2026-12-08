@@ -386,7 +386,7 @@ func TestRFC4791_CalendarCollection_Propfind_MaxResourceSizeAdvertised(t *testin
 
 	h.ServeHTTP(rr, req)
 
-	// helpers.go advertises the limit unconditionally, so the RFC's "or 404"
+	// propstat_responses.go advertises the limit unconditionally, so the RFC's "or 404"
 	// alternative is not a branch this server can take.
 	size := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 )
 
@@ -80,46 +79,102 @@ func xmlNameStartCharacter(r rune) bool {
 		r >= 'ﷰ' && r <= '�' || r >= '\U00010000' && r <= '\U000effff'
 }
 
-var errRequestTooLarge = errors.New("request too large")
-
-func readDAVBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
-	if r.ContentLength > maxBytes {
-		return nil, errRequestTooLarge
+func xmlNameString(name xml.Name) string {
+	if name.Space == "" {
+		return name.Local
 	}
-	// An authenticated request's body is read into memory under the body
-	// admission: a read's before its handler runs (admitRequestBody), a
-	// built-in write's here, at its first read (admittingBody). It is handed
-	// over as it is rather than copied, so the request holds it once. Only a
-	// request the server did not admit -- one without a user, or a handler
-	// called directly -- reads its body through the limit below.
-	var body []byte
-	switch b := r.Body.(type) {
-	case *bufferedBody:
-		body = b.take()
-	case *admittingBody:
-		var err error
-		if body, err = b.take(); err != nil {
-			return nil, err
-		}
-	default:
-		return readLimitedBody(w, r, maxBytes)
-	}
-	if int64(len(body)) > maxBytes {
-		return nil, errRequestTooLarge
-	}
-	return body, nil
+	return name.Space + " " + name.Local
 }
 
-// readLimitedBody reads a body the admission did not, up to maxBytes.
-func readLimitedBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
-	limitedBody := http.MaxBytesReader(w, r.Body, maxBytes)
-	body, err := io.ReadAll(limitedBody)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return nil, errRequestTooLarge
+// xmlWhitespace is what XML 1.0 §2.3 defines whitespace to be. It is the exact
+// set a serializer can introduce around element content, and therefore the
+// exact set that can be stripped back off a DAV:href.
+const xmlWhitespace = " \t\r\n"
+
+func decodeEmptyXMLElement(decoder *xml.Decoder, start xml.StartElement) error {
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
 		}
-		return nil, err
+		switch token := token.(type) {
+		case xml.StartElement:
+			return fmt.Errorf("nested element in %s", start.Name.Local)
+		case xml.CharData:
+			if strings.TrimSpace(string(token)) != "" {
+				return fmt.Errorf("unexpected text in %s", start.Name.Local)
+			}
+		case xml.EndElement:
+			if token.Name == start.Name {
+				return nil
+			}
+		}
 	}
-	return body, nil
+}
+
+func decodeStrictXMLText(decoder *xml.Decoder, start xml.StartElement) (string, error) {
+	var value strings.Builder
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return "", err
+		}
+		switch token := token.(type) {
+		case xml.CharData:
+			value.Write(token)
+		case xml.StartElement:
+			return "", fmt.Errorf("nested element in %s", start.Name.Local)
+		case xml.EndElement:
+			if token.Name == start.Name {
+				return value.String(), nil
+			}
+		}
+	}
+}
+
+func xmlRootName(body []byte) (xml.Name, error) {
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return xml.Name{}, err
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			return start.Name, nil
+		}
+	}
+}
+
+func directXMLChildNames(body []byte) ([]xml.Name, error) {
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	depth := 0
+	var names []xml.Name
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return names, nil
+			}
+			return nil, err
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if depth == 1 {
+				names = append(names, token.Name)
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+		}
+	}
+}
+
+func countXMLName(names []xml.Name, want xml.Name) int {
+	count := 0
+	for _, name := range names {
+		if name == want {
+			count++
+		}
+	}
+	return count
 }

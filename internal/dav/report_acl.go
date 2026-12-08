@@ -67,27 +67,6 @@ func (p *principalPropertyElement) UnmarshalXML(decoder *xml.Decoder, start xml.
 	}
 }
 
-func decodeEmptyXMLElement(decoder *xml.Decoder, start xml.StartElement) error {
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			return fmt.Errorf("nested element in %s", start.Name.Local)
-		case xml.CharData:
-			if strings.TrimSpace(string(token)) != "" {
-				return fmt.Errorf("unexpected text in %s", start.Name.Local)
-			}
-		case xml.EndElement:
-			if token.Name == start.Name {
-				return nil
-			}
-		}
-	}
-}
-
 type principalMatchRequest struct {
 	XMLName           xml.Name                  `xml:"DAV: principal-match"`
 	PrincipalProperty *principalPropertyElement `xml:"DAV: principal-property"`
@@ -149,26 +128,6 @@ func (s *principalPropertySearchElement) UnmarshalXML(decoder *xml.Decoder, star
 					return fmt.Errorf("invalid property-search content")
 				}
 				return nil
-			}
-		}
-	}
-}
-
-func decodeStrictXMLText(decoder *xml.Decoder, start xml.StartElement) (string, error) {
-	var value strings.Builder
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return "", err
-		}
-		switch token := token.(type) {
-		case xml.CharData:
-			value.Write(token)
-		case xml.StartElement:
-			return "", fmt.Errorf("nested element in %s", start.Name.Local)
-		case xml.EndElement:
-			if token.Name == start.Name {
-				return value.String(), nil
 			}
 		}
 	}
@@ -758,53 +717,6 @@ func (h *DavServer) isDAVCollection(ctx context.Context, user *store.User, clean
 	}
 	_, ok := h.davRegistry().registeredExtensionCollection(cleanPath)
 	return ok
-}
-
-func xmlRootName(body []byte) (xml.Name, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return xml.Name{}, err
-		}
-		if start, ok := token.(xml.StartElement); ok {
-			return start.Name, nil
-		}
-	}
-}
-
-func directXMLChildNames(body []byte) ([]xml.Name, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	depth := 0
-	var names []xml.Name
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return names, nil
-			}
-			return nil, err
-		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			if depth == 1 {
-				names = append(names, token.Name)
-			}
-			depth++
-		case xml.EndElement:
-			depth--
-		}
-	}
-}
-
-func countXMLName(names []xml.Name, want xml.Name) int {
-	count := 0
-	for _, name := range names {
-		if name == want {
-			count++
-		}
-	}
-	return count
 }
 
 // modelledChildren drops the children of a namespace the report grammars do

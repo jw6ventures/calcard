@@ -2,8 +2,6 @@ package dav
 
 import (
 	"encoding/xml"
-	"strings"
-	"time"
 )
 
 // The RFC 4791 §9.6 content model of CALDAV:calendar-data, read by a token walk
@@ -231,26 +229,4 @@ func decodeCalendarDataRange(dec *xml.Decoder, start xml.StartElement, label str
 		return nil, malformedReport("%s requires a start and an end, each a date with UTC time, with end greater than start", label)
 	}
 	return &calendarRange{Start: begin, End: end}, nil
-}
-
-// closedCalendarRangeBounds is calendarTimeRangeBounds with both endpoints
-// required. RFC 4791 §9.6.5 through §9.6.7 declare start and end #REQUIRED, so
-// the open range a CALDAV:time-range permits does not reach them; the value
-// form and the ordering rule are the same.
-func closedCalendarRangeBounds(from, until string) (time.Time, time.Time, bool) {
-	if strings.TrimSpace(from) == "" || strings.TrimSpace(until) == "" {
-		return time.Time{}, time.Time{}, false
-	}
-	start, ok := parseUTCDateTime(from)
-	if !ok {
-		return time.Time{}, time.Time{}, false
-	}
-	end, ok := parseUTCDateTime(until)
-	if !ok {
-		return time.Time{}, time.Time{}, false
-	}
-	if !end.After(start) {
-		return time.Time{}, time.Time{}, false
-	}
-	return start, end, true
 }

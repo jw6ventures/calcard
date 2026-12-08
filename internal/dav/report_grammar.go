@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 )
@@ -192,4 +193,45 @@ func calDAVQName(local string) xml.Name {
 
 func cardDAVQName(local string) xml.Name {
 	return xml.Name{Space: namespaceCardDAV, Local: local}
+}
+
+func invalidFilter(format string, args ...any) *reportGrammarFault {
+	return &reportGrammarFault{condition: "valid-filter", reason: fmt.Sprintf(format, args...)}
+}
+
+// invalidReportCalendarData names the CALDAV:valid-calendar-data precondition,
+// which RFC 4791 §7.8 raises when the timezone a REPORT carries is not a valid
+// iCalendar object holding a single valid VTIMEZONE.
+func invalidReportCalendarData(format string, args ...any) *reportGrammarFault {
+	return &reportGrammarFault{condition: "valid-calendar-data", reason: fmt.Sprintf(format, args...)}
+}
+
+func unsupportedFilterElement(element, name string) *reportGrammarFault {
+	return &reportGrammarFault{
+		condition: "supported-filter",
+		offending: []filterElementRef{{Element: element, Name: name}},
+		reason:    fmt.Sprintf("%s names %q, which is not an iCalendar name", element, name),
+	}
+}
+
+func unsupportedCollation(collation string) *reportGrammarFault {
+	return &reportGrammarFault{
+		condition: "supported-collation",
+		reason:    fmt.Sprintf("unsupported collation %q", collation),
+	}
+}
+
+// writeReportGrammarFault answers a rejected body. A fault naming a
+// precondition answers 403 with the condition under a top-level DAV:error
+// (RFC 4791 §1.3); a bare content-model violation names no precondition and is
+// an ordinary malformed request.
+func writeReportGrammarFault(w http.ResponseWriter, fault *reportGrammarFault) {
+	switch fault.condition {
+	case "":
+		http.Error(w, "invalid REPORT body", http.StatusBadRequest)
+	case "supported-filter":
+		writeCalDAVSupportedFilter(w, fault.offending)
+	default:
+		writeCalDAVError(w, http.StatusForbidden, fault.condition)
+	}
 }

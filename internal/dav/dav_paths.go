@@ -1,16 +1,13 @@
 package dav
 
 import (
-	"context"
-	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
-
-var errPrivilegeNotGranted = fmt.Errorf("privilege not granted: %w", store.ErrNotFound)
 
 // Collection URL prefixes for the default DAV modules. Used by the shared
 // path/ACL helpers below so calendar and address-book code stays in lockstep.
@@ -40,6 +37,24 @@ func collectionResourcePath(prefix string, id int64) string {
 	return path.Join(prefix, fmt.Sprint(id))
 }
 
+func calendarCollectionPath(cleanPath string) string {
+	return collectionPathForPrefix(cleanPath, calendarPrefix)
+}
+
+// calendarCollectionResourcePath is the canonical DAV path a calendar
+// collection's lock, ACL and dead-property state is keyed by.
+func calendarCollectionResourcePath(calendarID int64) string {
+	return collectionResourcePath(calendarPrefix, calendarID)
+}
+
+func addressBookCollectionPath(cleanPath string) string {
+	return collectionPathForPrefix(cleanPath, addressBookPrefix)
+}
+
+func addressBookCollectionResourcePath(bookID int64) string {
+	return collectionResourcePath(addressBookPrefix, bookID)
+}
+
 // requestPathForCanonical is the decoded path a request names the resource at
 // canonicalPath by, so that canonicalizing it gives canonicalPath back: an
 // object's path with its extension, and any other path unchanged. An object is
@@ -65,89 +80,50 @@ func objectStatePath(collectionPath, resourceName string) string {
 	return store.MemberStatePath(collectionPath, resourceName)
 }
 
-// requirePrivilegeDecision turns the (allowed, denied) result of a privilege
-// decision into the standard error contract shared by the require*Privilege
-// helpers: nil when allowed, errForbidden when explicitly denied, and
-// errPrivilegeNotGranted otherwise. That sentinel still matches
-// store.ErrNotFound so existing privacy-preserving callers fail closed, while
-// method handlers can distinguish an absent resource from a missing privilege.
-func requirePrivilegeDecision(allowed, denied bool, err error) error {
-	if err != nil {
-		return err
+// normalizeDAVHref turns a percent-encoded href into the decoded, cleaned path
+// it names. It must not be given a path that is already decoded: a resource
+// name containing "%" would be decoded a second time.
+func normalizeDAVHref(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
 	}
-	if allowed {
-		return nil
+	if u, err := url.Parse(trimmed); err == nil {
+		if u.Path != "" {
+			trimmed = u.Path
+		}
 	}
-	if denied {
-		return errForbidden
+	cleaned := path.Clean(trimmed)
+	if cleaned == "." {
+		cleaned = "/"
 	}
-	return errPrivilegeNotGranted
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + strings.TrimPrefix(cleaned, "/")
+	}
+	return cleaned
 }
 
-func isPrivilegeNotGranted(err error) bool {
-	return errors.Is(err, errPrivilegeNotGranted)
+// cleanDAVPath cleans an already-decoded path without decoding it again.
+func cleanDAVPath(decoded string) string {
+	if strings.TrimSpace(decoded) == "" {
+		return ""
+	}
+	cleaned := path.Clean(decoded)
+	if cleaned == "." {
+		cleaned = "/"
+	}
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned
 }
 
-// isPrivilegeRefusal reports whether err refuses a privilege, as opposed to
-// failing to resolve the resource or to evaluate the privilege.
-func isPrivilegeRefusal(err error) bool {
-	return errors.Is(err, errForbidden) || isPrivilegeNotGranted(err)
-}
-
-// existingObjectWriteRefusal returns the answer to a request refused with
-// refusal on the existing object at cleanPath. A principal that may not read
-// the object is given answerAsAbsent's answer, the one the same request gets
-// when no object is at cleanPath, so the refusal does not disclose that the
-// object exists. A refusal that already answers as for a missing resource
-// stands. So does refusal when answerAsAbsent returns nil, meaning that request
-// would succeed: a principal that may create the member can learn whether it
-// exists however this request is answered, by creating it or, creating
-// nothing, by a write whose body the collection refuses, which is refused for
-// its body when the member is absent and for the privilege when it exists.
-func (h *DavServer) existingObjectWriteRefusal(ctx context.Context, user *store.User, cleanPath string, refusal error, answerAsAbsent func() error) error {
-	if !refusalNamesPrivilege(refusal) {
-		return refusal
+// escapeDAVPath percent-encodes each segment of a decoded path, as hrefs for
+// object resources are written.
+func escapeDAVPath(decoded string) string {
+	segments := strings.Split(decoded, "/")
+	for i := range segments {
+		segments[i] = url.PathEscape(segments[i])
 	}
-	readable, err := h.canReadObjectAt(ctx, user, cleanPath)
-	if err != nil {
-		return requirePrivilegeAt(err, cleanPath, "read")
-	}
-	if readable {
-		return refusal
-	}
-	if absent := answerAsAbsent(); absent != nil {
-		return absent
-	}
-	return refusal
-}
-
-// canReadObjectAt reports whether user may read the calendar or address object
-// resource cleanPath names, as GET decides it.
-func (h *DavServer) canReadObjectAt(ctx context.Context, user *store.User, cleanPath string) (bool, error) {
-	err := h.requireObjectRead(ctx, user, cleanPath)
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, errForbidden),
-		errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
-		return false, nil
-	default:
-		return false, err
-	}
-}
-
-func (h *DavServer) requireObjectRead(ctx context.Context, user *store.User, cleanPath string) error {
-	if calendarID, resourceName, matched, err := h.parseCalendarResourcePath(ctx, user, cleanPath); err != nil {
-		return err
-	} else if matched {
-		_, err := h.loadCalendarForObjectRead(ctx, user, calendarID, resourceName)
-		return err
-	}
-	if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(ctx, user, cleanPath); err != nil {
-		return err
-	} else if matched {
-		_, err := h.loadAddressBookForObjectRead(ctx, user, addressBookID, resourceName)
-		return err
-	}
-	return store.ErrNotFound
+	return strings.Join(segments, "/")
 }

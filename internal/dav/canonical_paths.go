@@ -135,3 +135,18 @@ func publicPendingCollectionPath(canonicalPath string) (string, bool) {
 	}
 	return "", false
 }
+
+// moveStatePaths resolves the canonical DAV state paths a MOVE rebinds
+// lock/ACL state between; the store performs the rebind inside the move
+// transaction.
+func (h *DavServer) moveStatePaths(ctx context.Context, user *store.User, fromPath, toPath string) (string, string, error) {
+	fromCanonical, err := h.canonicalDAVPath(ctx, user, fromPath)
+	if err != nil {
+		return "", "", err
+	}
+	toCanonical, err := h.canonicalDAVPath(ctx, user, toPath)
+	if err != nil {
+		return "", "", err
+	}
+	return fromCanonical, toCanonical, nil
+}

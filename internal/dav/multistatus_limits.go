@@ -1,0 +1,113 @@
+package dav
+
+import (
+	"math"
+)
+
+const (
+	defaultMaxMultistatusResponses = 10000
+	defaultMaxMultistatusBytes     = 67108864
+	defaultMaxReportCandidateRows  = 50000
+	defaultMaxMultigetHrefs        = 5000
+	multistatusPageSize            = 256
+	// maxReportBodyBatchBytes bounds the stored bodies one repository read of
+	// a REPORT returns (reportBodyBatchBytes), whatever the row count: a
+	// page of rows each near the resource size limit would otherwise be read
+	// whole before any of it is charged to the multistatus byte budget.
+	maxReportBodyBatchBytes = 4 << 20
+)
+
+// reportBodyBatchBytes is how many octets of stored bodies one repository read
+// of a REPORT may return: maxReportBodyBatchBytes, or the multistatus byte
+// ceiling when that is lower. A read returns at least one body, whatever its
+// size. Batches are sized by the BodySize the metadata reads give, so a
+// report holds at most one batch of stored objects besides the answer it has
+// built.
+func (h *DavServer) reportBodyBatchBytes() int {
+	_, maxBytes := h.multistatusLimits()
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxMultistatusBytes
+	}
+	return min(maxBytes, maxReportBodyBatchBytes)
+}
+
+func (h *DavServer) multistatusLimits() (int, int) {
+	if h != nil && h.cfg != nil {
+		return h.cfg.DAV.MaxMultistatusResponses, h.cfg.DAV.MaxMultistatusBytes
+	}
+	return defaultMaxMultistatusResponses, defaultMaxMultistatusBytes
+}
+
+// maxReportResponses is the number of DAV:response elements one report may
+// return, the count DAV:number-of-matches-within-limits measures against.
+func (h *DavServer) maxReportResponses() int {
+	maxResponses, _ := h.multistatusLimits()
+	if maxResponses <= 0 {
+		return defaultMaxMultistatusResponses
+	}
+	return maxResponses
+}
+
+// reportCandidateRowLimit is how many stored resources one report will read and
+// parse while looking for matches. A filter matching nothing costs the same
+// work per row as one matching everything, so the row budget is what bounds a
+// report whose response count never grows.
+func (h *DavServer) reportCandidateRowLimit() int {
+	if h != nil && h.cfg != nil && h.cfg.DAV.MaxReportCandidateRows > 0 {
+		return h.cfg.DAV.MaxReportCandidateRows
+	}
+	return defaultMaxReportCandidateRows
+}
+
+// multigetHrefLimit is how many DAV:href elements one multiget may carry. It is
+// capped by the response limit as well, since every href owes a DAV:response
+// and a report cannot answer more responses than it may return.
+func (h *DavServer) multigetHrefLimit() int {
+	limit := defaultMaxMultigetHrefs
+	if h != nil && h.cfg != nil && h.cfg.DAV.MaxMultigetHrefs > 0 {
+		limit = h.cfg.DAV.MaxMultigetHrefs
+	}
+	if maxResponses := h.maxReportResponses(); limit > maxResponses {
+		return maxResponses
+	}
+	return limit
+}
+
+func (h *DavServer) multistatusBuildLimit() int {
+	maxResponses, _ := h.multistatusLimits()
+	if maxResponses <= 0 {
+		maxResponses = defaultMaxMultistatusResponses
+	}
+	if maxResponses == math.MaxInt {
+		return maxResponses
+	}
+	return maxResponses + 1
+}
+
+func (h *DavServer) capMultistatusResponses(responses []response) ([]response, bool) {
+	buildLimit := h.multistatusBuildLimit()
+	if len(responses) > buildLimit {
+		return responses[:buildLimit], true
+	}
+	maxResponses, _ := h.multistatusLimits()
+	if maxResponses <= 0 {
+		maxResponses = defaultMaxMultistatusResponses
+	}
+	return responses, len(responses) > maxResponses
+}
+
+func (h *DavServer) appendMultistatusResponses(responses, additions []response) []response {
+	buildLimit := h.multistatusBuildLimit()
+	if len(responses) >= buildLimit {
+		return responses[:buildLimit]
+	}
+	remaining := buildLimit - len(responses)
+	if len(additions) > remaining {
+		additions = additions[:remaining]
+	}
+	return append(responses, additions...)
+}
+
+func (h *DavServer) multistatusBuildComplete(responses []response) bool {
+	return len(responses) >= h.multistatusBuildLimit()
+}

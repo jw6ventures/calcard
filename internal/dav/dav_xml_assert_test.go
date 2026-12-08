@@ -2,7 +2,7 @@ package dav
 
 // Namespace-aware assertion helpers for the DAV compliance suites.
 //
-// The response models in xml_models.go carry marshal-only tags such as
+// The response models in xml_multistatus.go carry marshal-only tags such as
 // `xml:"d:multistatus"`, where the prefix is part of the local name, so they
 // cannot be unmarshalled namespace-aware. Compliance tests decode the wire
 // bytes into a generic namespace-resolved element tree instead, then retype
@@ -2243,7 +2243,7 @@ func TestAttributeNamespacesFollowXMLNames(t *testing.T) {
 }
 
 // TestDecoderBindsTheXMLPrefixItself pins the encoding/xml behavior the
-// PROPPATCH decoders and the dead-property fragment writer in xml_models.go both
+// PROPPATCH decoders and the dead-property fragment writer in xml_fragment_writer.go both
 // read xml:lang through. Decoder.Token binds the "xml" prefix by specification
 // rather than from the document, so an attribute written xml:lang arrives with
 // the reserved namespace name resolved into Name.Space and never with the bare

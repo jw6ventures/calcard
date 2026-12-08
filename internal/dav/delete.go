@@ -367,7 +367,7 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	for i := range members {
 		lockPaths = append(lockPaths, strings.TrimSuffix(cleanPath, "/")+"/"+members[i].ResourceName+".ics")
 	}
-	lockedBelow, err := h.lockedPathsBelow(r.Context(), calendarStatePath(source.ID))
+	lockedBelow, err := h.lockedPathsBelow(r.Context(), calendarCollectionResourcePath(source.ID))
 	if err != nil {
 		writeLockStateError(w, err)
 		return
@@ -388,7 +388,7 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 		Operation:          store.CalendarCollectionDelete,
 		SourceID:           source.ID,
 		ExpectedSourceCTag: source.CTag,
-		SourceStatePath:    calendarStatePath(source.ID),
+		SourceStatePath:    calendarCollectionResourcePath(source.ID),
 		Members:            members,
 		LockPreconditions:  lockPreconditions,
 		RevalidateMembers:  store.RemovedCalendarCollectionMembers,

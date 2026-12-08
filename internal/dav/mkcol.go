@@ -6,10 +6,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -212,7 +210,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		Timezone:            state.timezone,
 		Color:               state.color,
 		SupportedComponents: state.components,
-	}, preflight.dead, lockPreconditions, pendingLockPath, calendarStatePath)
+	}, preflight.dead, lockPreconditions, pendingLockPath, calendarCollectionResourcePath)
 	invalidateDAVRequestState(r.Context())
 	if err != nil {
 		if errors.Is(err, store.ErrLockConflict) {
@@ -235,17 +233,11 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		writeServerFailure(w, err, "failed to create")
 		return
 	}
-	location := calendarStatePath(created.ID) + "/"
+	location := calendarCollectionResourcePath(created.ID) + "/"
 	w.Header().Set("Location", location)
 	// RFC 4791 §5.3.1: a successful MKCALENDAR response must not be cached.
 	w.Header().Set("Cache-Control", "no-cache")
 	writeMkcalendarResponse(w, preflight.all)
-}
-
-// calendarStatePath is the canonical DAV path a calendar collection's lock,
-// ACL and dead-property state is keyed by.
-func calendarStatePath(calendarID int64) string {
-	return collectionResourcePath(calendarPrefix, calendarID)
 }
 
 // mkcalendarLocation checks the Request-URI against the RFC 4791 §5.3.1.1
@@ -429,62 +421,6 @@ func applyMkcalendarProperty(state *mkcalendarState, property proppatchProperty,
 		return deadPropertyNameStatus(property, false), ""
 	}
 	return 0, ""
-}
-
-// parseSupportedComponentSet reads the CALDAV:comp children of a
-// supported-calendar-component-set value. RFC 4791 §5.2.3 defines the content
-// model as one or more empty CALDAV:comp elements carrying a name attribute, so
-// anything else is rejected.
-func parseSupportedComponentSet(innerXML string) ([]string, bool) {
-	decoder := xml.NewDecoder(strings.NewReader("<set>" + innerXML + "</set>"))
-	var names []string
-	depth := 0
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, false
-		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			depth++
-			if depth == 1 {
-				continue
-			}
-			if depth > 2 || token.Name.Space != "urn:ietf:params:xml:ns:caldav" || token.Name.Local != "comp" {
-				return nil, false
-			}
-			name := ""
-			for _, attr := range token.Attr {
-				if attr.Name.Local == "name" && attr.Name.Space == "" {
-					name = strings.ToUpper(strings.TrimSpace(attr.Value))
-				}
-			}
-			if name == "" || !isSupportableCalendarComponent(name) {
-				return nil, false
-			}
-			names = append(names, name)
-		case xml.EndElement:
-			depth--
-		case xml.CharData:
-			if depth >= 1 && strings.TrimSpace(string(token)) != "" {
-				return nil, false
-			}
-		}
-	}
-	if len(names) == 0 {
-		return nil, false
-	}
-	return names, true
-}
-
-// isSupportableCalendarComponent reports whether CalCard can store calendar
-// object resources of the named component type. A collection cannot restrict
-// itself to a type the server does not implement.
-func isSupportableCalendarComponent(name string) bool {
-	return slices.Contains(store.DefaultSupportedCalendarComponents, name) || nonStandardICalendarName(name)
 }
 
 // writeMkcalendarResponse answers a successful MKCALENDAR. RFC 4791 §5.3.1

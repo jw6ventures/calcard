@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -84,4 +85,62 @@ func davPrivilegeErrorElement(privilege string) string {
 	default:
 		return "<D:all/>"
 	}
+}
+
+var errPrivilegeNotGranted = fmt.Errorf("privilege not granted: %w", store.ErrNotFound)
+
+// requirePrivilegeDecision turns the (allowed, denied) result of a privilege
+// decision into the standard error contract shared by the require*Privilege
+// helpers: nil when allowed, errForbidden when explicitly denied, and
+// errPrivilegeNotGranted otherwise. That sentinel still matches
+// store.ErrNotFound so existing privacy-preserving callers fail closed, while
+// method handlers can distinguish an absent resource from a missing privilege.
+func requirePrivilegeDecision(allowed, denied bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if allowed {
+		return nil
+	}
+	if denied {
+		return errForbidden
+	}
+	return errPrivilegeNotGranted
+}
+
+func isPrivilegeNotGranted(err error) bool {
+	return errors.Is(err, errPrivilegeNotGranted)
+}
+
+// isPrivilegeRefusal reports whether err refuses a privilege, as opposed to
+// failing to resolve the resource or to evaluate the privilege.
+func isPrivilegeRefusal(err error) bool {
+	return errors.Is(err, errForbidden) || isPrivilegeNotGranted(err)
+}
+
+// existingObjectWriteRefusal returns the answer to a request refused with
+// refusal on the existing object at cleanPath. A principal that may not read
+// the object is given answerAsAbsent's answer, the one the same request gets
+// when no object is at cleanPath, so the refusal does not disclose that the
+// object exists. A refusal that already answers as for a missing resource
+// stands. So does refusal when answerAsAbsent returns nil, meaning that request
+// would succeed: a principal that may create the member can learn whether it
+// exists however this request is answered, by creating it or, creating
+// nothing, by a write whose body the collection refuses, which is refused for
+// its body when the member is absent and for the privilege when it exists.
+func (h *DavServer) existingObjectWriteRefusal(ctx context.Context, user *store.User, cleanPath string, refusal error, answerAsAbsent func() error) error {
+	if !refusalNamesPrivilege(refusal) {
+		return refusal
+	}
+	readable, err := h.canReadObjectAt(ctx, user, cleanPath)
+	if err != nil {
+		return requirePrivilegeAt(err, cleanPath, "read")
+	}
+	if readable {
+		return refusal
+	}
+	if absent := answerAsAbsent(); absent != nil {
+		return absent
+	}
+	return refusal
 }

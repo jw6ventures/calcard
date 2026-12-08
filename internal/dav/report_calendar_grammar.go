@@ -2,12 +2,7 @@ package dav
 
 import (
 	"encoding/xml"
-	"fmt"
 	"net/http"
-	"strings"
-	"time"
-
-	"github.com/jw6ventures/calcard/internal/ical"
 )
 
 // The three CalDAV REPORT bodies are read against their RFC 4791 content models
@@ -36,32 +31,6 @@ type calendarQueryRequest struct {
 type calendarMultigetRequest struct {
 	Selector propertySelector
 	Hrefs    []string
-}
-
-func invalidFilter(format string, args ...any) *reportGrammarFault {
-	return &reportGrammarFault{condition: "valid-filter", reason: fmt.Sprintf(format, args...)}
-}
-
-// invalidReportCalendarData names the CALDAV:valid-calendar-data precondition,
-// which RFC 4791 §7.8 raises when the timezone a REPORT carries is not a valid
-// iCalendar object holding a single valid VTIMEZONE.
-func invalidReportCalendarData(format string, args ...any) *reportGrammarFault {
-	return &reportGrammarFault{condition: "valid-calendar-data", reason: fmt.Sprintf(format, args...)}
-}
-
-func unsupportedFilterElement(element, name string) *reportGrammarFault {
-	return &reportGrammarFault{
-		condition: "supported-filter",
-		offending: []filterElementRef{{Element: element, Name: name}},
-		reason:    fmt.Sprintf("%s names %q, which is not an iCalendar name", element, name),
-	}
-}
-
-func unsupportedCollation(collation string) *reportGrammarFault {
-	return &reportGrammarFault{
-		condition: "supported-collation",
-		reason:    fmt.Sprintf("unsupported collation %q", collation),
-	}
 }
 
 // applyCalendarReportGrammar re-reads each CalDAV REPORT body against its RFC
@@ -114,24 +83,6 @@ func applyCalendarReportGrammar(report *reportRequest, body []byte) *reportGramm
 	return nil
 }
 
-// reportDepth reads the Depth a calendaring REPORT is scoped by. RFC 4791 §7.8
-// and §7.10 both process a request carrying no Depth header as Depth: 0, which
-// is the opposite of the RFC 4918 §9.1 PROPFIND default and reaches the
-// Request-URI alone. RFC 4918 §10.2 fixes the three legal values, matched
-// without regard to case as RFC 5234 §2.3 reads a quoted string, so anything
-// else is a malformed request rather than a value to guess at.
-func reportDepth(r *http.Request) (string, bool) {
-	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
-	switch depth {
-	case "":
-		return "0", true
-	case "0", "1", "infinity":
-		return depth, true
-	default:
-		return "", false
-	}
-}
-
 // calendarQueryExcludedByDepth reports whether the Depth header puts every
 // candidate resource out of the query's reach. A calendar collection is not
 // itself a calendar object resource, so Depth: 0 on one -- the default when the
@@ -143,21 +94,6 @@ func calendarQueryExcludedByDepth(r *http.Request, report reportRequest, targetR
 	}
 	depth, ok := reportDepth(r)
 	return ok && depth == "0"
-}
-
-// writeReportGrammarFault answers a rejected body. A fault naming a
-// precondition answers 403 with the condition under a top-level DAV:error
-// (RFC 4791 §1.3); a bare content-model violation names no precondition and is
-// an ordinary malformed request.
-func writeReportGrammarFault(w http.ResponseWriter, fault *reportGrammarFault) {
-	switch fault.condition {
-	case "":
-		http.Error(w, "invalid REPORT body", http.StatusBadRequest)
-	case "supported-filter":
-		writeCalDAVSupportedFilter(w, fault.offending)
-	default:
-		writeCalDAVError(w, http.StatusForbidden, fault.condition)
-	}
 }
 
 // calendarQueryStage is how far through the RFC 4791 §9.5 sequence a
@@ -596,197 +532,6 @@ func decodeTimeRange(dec *xml.Decoder, start xml.StartElement) (*timeRange, *rep
 	return &timeRange{Start: from, End: until}, nil
 }
 
-// calendarTimeRangeComponents and calendarTimeRangeProperties are the
-// components and properties RFC 4791 §9.9 defines an overlap test for. A
-// CALDAV:time-range naming anything else has no defined result.
-var calendarTimeRangeComponents = nameSet("VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VALARM")
-
 var calendarTimeRangeProperties = nameSet(
 	"COMPLETED", "CREATED", "DTEND", "DTSTAMP", "DTSTART", "DUE", "LAST-MODIFIED",
 )
-
-func validateCalendarFilterSemantics(filter *calFilter) *reportGrammarFault {
-	if filter == nil {
-		return nil
-	}
-	if !strings.EqualFold(filter.CompFilter.Name, "VCALENDAR") {
-		return invalidFilter("the root CALDAV:comp-filter must name VCALENDAR")
-	}
-	return validateCompFilterSemantics(&filter.CompFilter)
-}
-
-// validateCompFilterSemantics checks the rules §9.9 adds to the §9.7 content
-// model. A nesting no calendar object can satisfy is left alone: §9.7.1 does
-// not forbid it, so it matches nothing rather than failing the request.
-func validateCompFilterSemantics(filter *compFilter) *reportGrammarFault {
-	name := strings.ToUpper(filter.Name)
-	if filter.TimeRange != nil {
-		if !calendarTimeRangeComponents.contains(name) {
-			return invalidFilter("CALDAV:time-range cannot be applied to component %s", name)
-		}
-		if !validTimeRange(filter.TimeRange) {
-			return invalidFilter("CALDAV:comp-filter %s carries an invalid CALDAV:time-range", name)
-		}
-	}
-	for i := range filter.PropFilter {
-		property := &filter.PropFilter[i]
-		if property.TimeRange == nil {
-			continue
-		}
-		propertyName := strings.ToUpper(property.Name)
-		if !calendarTimeRangeProperties.contains(propertyName) {
-			return invalidFilter("CALDAV:time-range cannot be applied to property %s", propertyName)
-		}
-		if !validTimeRange(property.TimeRange) {
-			return invalidFilter("CALDAV:prop-filter %s carries an invalid CALDAV:time-range", propertyName)
-		}
-	}
-	for i := range filter.CompFilter {
-		if fault := validateCompFilterSemantics(&filter.CompFilter[i]); fault != nil {
-			return fault
-		}
-	}
-	return nil
-}
-
-// Request-side CALDAV:time-range checks. These judge what the request
-// spelled -- the value form RFC 4791 §9.9 requires and the §7.8/§7.9 bounds --
-// rather than whether stored data intersects it, which is time_range.go's job.
-
-func validTimeRange(tr *timeRange) bool {
-	if tr == nil {
-		return true
-	}
-	_, _, ok := calendarTimeRangeBounds(tr)
-	return ok
-}
-
-// reportTimeRangeDateLimitFault checks every CALDAV:time-range the request
-// carries against the collection's CALDAV:min-date-time and
-// CALDAV:max-date-time. RFC 4791 §7.8 and §7.9 bound the *request's* range,
-// inclusively at both ends, which is a different rule from the §5.3.2.1
-// preconditions bounding stored data. It returns the precondition to answer
-// with, or an empty string when every range is within the limits.
-//
-// Only an attribute the request actually spells is tested: an omitted one means
-// an infinity that no finite limit could contain.
-func reportTimeRangeDateLimitFault(filter *calFilter, tr *timeRange, calData *calendarDataEl) string {
-	minTime, maxTime := ical.DateLimits()
-	exceeds := func(instant time.Time) string {
-		switch {
-		case instant.Before(minTime):
-			return "min-date-time"
-		case instant.After(maxTime):
-			return "max-date-time"
-		default:
-			return ""
-		}
-	}
-	for _, value := range reportTimeRangeValues(filter, tr) {
-		instant, ok := parseUTCDateTime(value)
-		if !ok {
-			// The form is the grammar's to refuse; an unparseable value carries
-			// no instant to compare against a limit.
-			continue
-		}
-		if condition := exceeds(instant); condition != "" {
-			return condition
-		}
-	}
-	if calData == nil {
-		return ""
-	}
-	// The §9.6.5–§9.6.7 ranges bound the request the same way a CALDAV:time-range
-	// does, so the same limits reach them. Both endpoints are required there, so
-	// there is no infinity to exempt.
-	for _, r := range []*calendarRange{calData.Expand, calData.LimitRecurrenceSet, calData.LimitFreeBusySet} {
-		if r == nil {
-			continue
-		}
-		if condition := exceeds(r.Start); condition != "" {
-			return condition
-		}
-		if condition := exceeds(r.End); condition != "" {
-			return condition
-		}
-	}
-	return ""
-}
-
-func reportTimeRangeValues(filter *calFilter, tr *timeRange) []string {
-	var values []string
-	appendRange := func(r *timeRange) {
-		if r == nil {
-			return
-		}
-		if strings.TrimSpace(r.Start) != "" {
-			values = append(values, r.Start)
-		}
-		if strings.TrimSpace(r.End) != "" {
-			values = append(values, r.End)
-		}
-	}
-	appendRange(tr)
-	if filter != nil {
-		var walk func(*compFilter)
-		walk = func(component *compFilter) {
-			appendRange(component.TimeRange)
-			for i := range component.PropFilter {
-				appendRange(component.PropFilter[i].TimeRange)
-			}
-			for i := range component.CompFilter {
-				walk(&component.CompFilter[i])
-			}
-		}
-		walk(&filter.CompFilter)
-	}
-	return values
-}
-
-// calendarTimeRangeBounds resolves a CALDAV:time-range to the instants it
-// spans. RFC 4791 §9.9 requires both attributes to be a "date with UTC time",
-// so a DATE, a floating DATE-TIME, or a numeric offset is refused rather than
-// interpreted; an omitted attribute means -infinity or +infinity, and at least
-// one has to be present.
-func calendarTimeRangeBounds(tr *timeRange) (time.Time, time.Time, bool) {
-	if tr == nil {
-		return time.Time{}, time.Time{}, false
-	}
-
-	hasStart := strings.TrimSpace(tr.Start) != ""
-	hasEnd := strings.TrimSpace(tr.End) != ""
-	if !hasStart && !hasEnd {
-		return time.Time{}, time.Time{}, false
-	}
-
-	var start time.Time
-	var ok bool
-	if hasStart {
-		start, ok = parseUTCDateTime(tr.Start)
-		if !ok {
-			return time.Time{}, time.Time{}, false
-		}
-	}
-
-	end := ical.RecurrenceUntilSentinel
-	if hasEnd {
-		end, ok = parseUTCDateTime(tr.End)
-		if !ok {
-			return time.Time{}, time.Time{}, false
-		}
-	}
-	if hasStart && !end.After(start) {
-		return time.Time{}, time.Time{}, false
-	}
-	return start, end, true
-}
-
-// parseUTCDateTime accepts only the iCalendar "date with UTC time" spelling.
-func parseUTCDateTime(value string) (time.Time, bool) {
-	value = strings.TrimSpace(value)
-	if form, ok := parseICalDateForm(value); !ok || form != icalUTCDateTime {
-		return time.Time{}, false
-	}
-	parsed, err := ical.ParseDateTime(value)
-	return parsed, err == nil
-}

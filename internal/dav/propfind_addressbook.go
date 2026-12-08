@@ -1,0 +1,143 @@
+package dav
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/jw6ventures/calcard/internal/store"
+)
+
+// addressBookResponses appends to res the address book hierarchy at cleanPath
+// down to depth.
+func (b *propfindBuild) addressBookResponses(ctx context.Context, cleanPath, depth string, res []response) ([]response, error) {
+	h, user := b.h, b.user
+	relPath := strings.Trim(strings.TrimPrefix(cleanPath, "/dav/addressbooks"), "/")
+	if relPath == "" {
+		base := ensureCollectionHref("/dav/addressbooks")
+		res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Address Books")})
+		if depthIncludesChildren(depth) {
+			books, err := h.accessibleAddressBooks(ctx, user)
+			if err != nil {
+				return nil, err
+			}
+			principalHref := h.principalURL(user)
+			for i := range books {
+				if h.multistatusBuildComplete(res) {
+					break
+				}
+				book := &books[i]
+				readable, err := h.canReadAddressBookCollection(ctx, user, book)
+				if err != nil {
+					return nil, err
+				}
+				if !readable {
+					continue
+				}
+				href := ensureCollectionHref(path.Join("/dav/addressbooks", fmt.Sprint(book.ID)))
+				ctag := strconv.FormatInt(book.CTag, 10)
+				syncToken := buildSyncToken("card", book.ID, book.UpdatedAt)
+				res = h.appendMultistatusResponses(res, []response{addressBookCollectionResponse(href, book.Name, book.Description, principalHref, syncToken, ctag)})
+				if depth == "infinity" && !h.multistatusBuildComplete(res) {
+					res, err = b.appendAddressBookMembers(ctx, book, href, res)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		return res, nil
+	}
+
+	segments, ok := propfindPathSegments(ctx, cleanPath, relPath)
+	if !ok {
+		return nil, http.ErrNotSupported
+	}
+	bookID, ok, err := h.resolveAddressBookID(ctx, user, strings.TrimSpace(segments[0]))
+	if err != nil {
+		if errors.Is(err, errAmbiguousAddressBook) {
+			return nil, errAmbiguousAddressBook
+		}
+		return nil, http.ErrNotSupported
+	}
+	if !ok {
+		return nil, http.ErrNotSupported
+	}
+	var book *store.AddressBook
+	resourceName := ""
+	memberReadable := true
+	if len(segments) == 2 {
+		resourceName, err = h.resolveMemberName(ctx, davPathAddressBook, bookID, segments[1])
+		if err != nil {
+			return nil, err
+		}
+		if resourceName == "" {
+			return nil, http.ErrNotSupported
+		}
+		book, err = h.loadAddressBookForObjectRead(ctx, user, bookID, resourceName)
+		if err != nil && isPrivilegeRefusal(err) {
+			// A member the principal may not read is answered as an absent
+			// one is, by the address book's own read decision.
+			memberReadable = false
+			book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, addressBookCollectionResourcePath(bookID), "read")
+		}
+	} else {
+		book, err = h.loadAddressBookWithPrivilege(ctx, user, bookID, cleanPath, "read")
+	}
+	if err != nil {
+		return nil, err
+	}
+	collectionHref := requestCollectionHref(cleanPath)
+	if len(segments) == 2 {
+		href := requestObjectHref(ctx, cleanPath)
+		if !memberReadable {
+			return append(res, response{Href: href, Status: httpStatusNotFound}), nil
+		}
+		contact, err := h.store.Contacts.GetByResourceName(ctx, book.ID, resourceName)
+		if err != nil {
+			return nil, err
+		}
+		if contact == nil {
+			return append(res, response{Href: href, Status: httpStatusNotFound}), nil
+		}
+		return append(res, resourceResponse(href, addressBookResourcePropstat(contact.ETag, contact.RawVCard))), nil
+	}
+	href := collectionHref
+	ctag := strconv.FormatInt(book.CTag, 10)
+	syncToken := buildSyncToken("card", book.ID, book.UpdatedAt)
+	principalHref := h.principalURL(user)
+	res = h.appendMultistatusResponses(res, []response{addressBookCollectionResponse(href, book.Name, book.Description, principalHref, syncToken, ctag)})
+	if depthIncludesChildren(depth) {
+		return b.appendAddressBookMembers(ctx, book, ensureCollectionHref(href), res)
+	}
+	return res, nil
+}
+
+func (h *DavServer) canReadAddressBookCollection(ctx context.Context, user *store.User, book *store.AddressBook) (bool, error) {
+	if book == nil {
+		return false, nil
+	}
+	allowed, denied, err := h.addressBookPrivilegeDecision(ctx, user, book, addressBookCollectionResourcePath(book.ID), "read")
+	if err != nil || allowed || denied {
+		return allowed, err
+	}
+	return h == nil || h.store == nil || h.store.ACLEntries == nil, nil
+}
+
+// appendAddressBookMembers is appendCalendarMembers for the contacts of book.
+func (b *propfindBuild) appendAddressBookMembers(ctx context.Context, book *store.AddressBook, baseHref string, responses []response) ([]response, error) {
+	h := b.h
+	kind := h.addressBookMemberKind(b.user, book)
+	withData := b.dataSent(func(q *propfindPropQuery) bool { return q.AddressData != nil })
+	build := func(responses []response, contacts []store.Contact) []response {
+		return h.appendMultistatusResponses(responses, addressBookResourceResponsesLimit(baseHref, contacts, h.multistatusBuildLimit()-len(responses)))
+	}
+	return appendPropfindMembers(ctx, b, kind, withData, responses, build,
+		func(ctx context.Context, afterID int64) ([]store.Contact, error) {
+			return h.store.Contacts.ListMetadataForBookPageAfter(ctx, book.ID, afterID, multistatusPageSize)
+		}, func(c store.Contact) int64 { return c.ID })
+}

@@ -1102,18 +1102,6 @@ func (h *DavServer) requireCalendarDestinationWritePrivileges(ctx context.Contex
 	return nil
 }
 
-// destinationNameRefused reports whether a COPY or MOVE of the object stored
-// as sourceName is refused the destination name destName, as a PUT of that
-// name is. A name the object is already stored under is kept whatever its
-// length, since its index entry fits, but not one store.ValidMemberName
-// refuses.
-func destinationNameRefused(destName, sourceName string) bool {
-	if !store.ValidMemberName(destName) {
-		return true
-	}
-	return len(destName) > store.MaxIdentifierOctets && destName != sourceName
-}
-
 func srcPath(r *http.Request) string {
 	if r == nil || r.URL == nil {
 		return ""

@@ -1,19 +1,16 @@
 package dav
 
 import (
-	"errors"
-	"io"
 	"net/http"
 	"path"
 	"strings"
 	"sync"
 
-	"golang.org/x/sync/semaphore"
-
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/logging"
 	"github.com/jw6ventures/calcard/internal/store"
+	"golang.org/x/sync/semaphore"
 )
 
 // logClass is the component tag applied to every DAV log line.
@@ -310,85 +307,6 @@ func (h *DavServer) isRecognisedMethod(method string) bool {
 	return false
 }
 
-// methodsWithoutBody are the methods whose definition carries no request body.
-var methodsWithoutBody = map[string]struct{}{
-	http.MethodGet:     {},
-	http.MethodHead:    {},
-	http.MethodDelete:  {},
-	http.MethodOptions: {},
-	"COPY":             {},
-	"MOVE":             {},
-	"UNLOCK":           {},
-}
-
-// rejectUnexpectedBody answers 415 to a request that sends a body with a method
-// that defines none, which RFC 4918 §8.4 requires of a server that would
-// otherwise ignore it. A client that meant the body to change the request's
-// meaning must not have it dropped silently. The body is left unread, so the
-// refusal closes the connection (closeAfterRefusal). A body whose first read
-// fails is answered as the read of any other body that fails is
-// (writeBodyReadError): 408 when it did not arrive in time, 400 when its
-// chunked framing was broken off or malformed. It is neither a body nor none,
-// and such a request is not served as if it carried none.
-func rejectUnexpectedBody(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := methodsWithoutBody[r.Method]; !ok {
-		return false
-	}
-	carries, err := requestCarriesBody(r)
-	switch {
-	case err != nil:
-		closeAfterRefusal(w, r)
-		writeBodyReadError(w, err)
-		return true
-	case carries:
-		closeAfterRefusal(w, r)
-		http.Error(w, "request body not supported for "+r.Method, http.StatusUnsupportedMediaType)
-		return true
-	}
-	return false
-}
-
-// requestCarriesBody reports whether the request has a non-empty body. A
-// declared length counts unread, and a declared length of zero, as an HTTP/2
-// request without a body has, does not count. A body of unknown length, as a
-// chunked request has, counts once a byte of it arrives -- unless reading
-// that byte could make net/http invite the client to send it with a 100
-// Continue (RFC 9110 §10.1.1): over HTTP/1.x when the client sent
-// Expect: 100-continue, which announces a body and waits for the
-// invitation; and over HTTP/2 always, since net/http drops the Expect field
-// from the request yet sends 100 Continue at the first read. Such a body
-// counts unread: over HTTP/2 a stream that announced data frames carries a
-// body. A read that fails before a byte arrives, other than at the body's
-// clean end, is returned.
-func requestCarriesBody(r *http.Request) (bool, error) {
-	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
-		return false, nil
-	}
-	if r.ContentLength > 0 || r.ProtoMajor >= 2 || headerHasToken(r.Header.Get("Expect"), "100-continue") {
-		return true, nil
-	}
-	var first [1]byte
-	n, err := io.ReadFull(r.Body, first[:])
-	switch {
-	case n > 0:
-		return true, nil
-	case errors.Is(err, io.EOF):
-		return false, nil
-	}
-	return false, err
-}
-
-// headerHasToken reports whether the comma-separated header value carries
-// token, compared case-insensitively (RFC 9110 §5.6.1).
-func headerHasToken(value, token string) bool {
-	for field := range strings.SplitSeq(value, ",") {
-		if strings.EqualFold(strings.TrimSpace(field), token) {
-			return true
-		}
-	}
-	return false
-}
-
 func registerDefaultDAVModules(r *Registry) {
 	for _, prefix := range []string{
 		"/dav",
@@ -398,4 +316,60 @@ func registerDefaultDAVModules(r *Registry) {
 	} {
 		r.RegisterCollection(prefix)
 	}
+}
+
+// unservableTargetStatus is the status a request is answered with when its
+// Request-URI names a location in a calendar or address book home that no
+// resource here can have, or 0 when it names one that can exist.
+//
+// The decoded path the handlers resolve cannot tell a %2F from a slash, which
+// RFC 3986 §2.2 keeps distinct:
+//   - %2F in a collection segment, or a path deeper than a member, would
+//     reach another resource than the one named, so such a URI names
+//     nothing; a request that would create one is refused.
+//   - %2F in the member segment names a member stored under a name holding a
+//     slash, which listings report so. It is served for reading only: the
+//     handlers that change a member find its collection from the decoded path,
+//     and new names holding a slash are refused anyway (store.ValidMemberName).
+//     A name with an empty, "." or ".." part between its slashes has no path
+//     of its own (addressableMemberName): its decoded path cleans to another
+//     resource's, whose ACL every privilege check would read, so it names
+//     nothing to any method.
+//
+// A trailing slash after an object resource's name is likewise another URI
+// than the object's (RFC 3986 §6), and one no collection here can be created
+// at, so it names nothing. MKCOL and MKCALENDAR answer their own
+// preconditions for these, but not for an unaddressable member: its decoded
+// path cleans to a sibling of the one named, whose preconditions are not the
+// named location's, so it is not found to them as to every other method.
+func unservableTargetStatus(r *http.Request) int {
+	if r == nil || r.URL == nil {
+		return 0
+	}
+	request := parseRequestDAVTarget(r)
+	if request.Domain == davPathUnknown {
+		return 0
+	}
+	if request.Resource && strings.Contains(request.MemberSegment, "/") && !addressableMemberName(request.ResourceName) {
+		return http.StatusNotFound
+	}
+	if r.Method == "MKCOL" || r.Method == "MKCALENDAR" {
+		return 0
+	}
+	switch {
+	case request.Resource && strings.Contains(request.MemberSegment, "/"):
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, "PROPFIND", "REPORT", http.MethodOptions:
+			return 0
+		}
+		return http.StatusForbidden
+	case !request.Valid && (request.CollectionSegment != "" || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f")):
+		if r.Method == http.MethodPut || r.Method == "LOCK" {
+			return http.StatusForbidden
+		}
+		return http.StatusNotFound
+	case request.Resource && strings.HasSuffix(r.URL.Path, "/"):
+		return http.StatusNotFound
+	}
+	return 0
 }

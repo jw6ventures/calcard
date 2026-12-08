@@ -107,23 +107,6 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "not found", http.StatusNotFound)
 }
 
-// birthdayEvent is the generated birthday event whose UID is uid, or nil.
-func (h *DavServer) birthdayEvent(ctx context.Context, user *store.User, uid string) (*store.Event, error) {
-	if user == nil {
-		return nil, nil
-	}
-	events, err := h.generateBirthdayEvents(ctx, user.ID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range events {
-		if events[i].UID == uid {
-			return &events[i], nil
-		}
-	}
-	return nil, nil
-}
-
 // writeCalendarObject answers a GET or HEAD of a calendar object resource
 // whose stored state is event, nil for one that is not there.
 func (h *DavServer) writeCalendarObject(w http.ResponseWriter, r *http.Request, event *store.Event) {

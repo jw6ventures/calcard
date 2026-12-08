@@ -6,6 +6,24 @@ import (
 	"github.com/jw6ventures/calcard/internal/ical"
 )
 
+// vcardLine is one unfolded content line: an optional group prefix, the
+// property name as it was written, its parameters in the order they were
+// written, and the raw (still escaped) value. Property names are compared
+// case-insensitively but kept verbatim, so conversion never rewrites the
+// spelling of a name it does not map, which a client may recognise by sight
+// (Apple's X-ABLabel, say).
+type vcardLine struct {
+	group  string
+	name   string
+	params []vcardLineParam
+	value  string
+}
+
+type vcardLineParam struct {
+	name   string
+	values []string
+}
+
 // parseVCardLine splits one unfolded content line into its group, name,
 // parameters, and raw value. Parameter values may be quoted and quoted values
 // may contain the ";", ":" and "," delimiters, so the split honours quoting
