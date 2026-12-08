@@ -102,9 +102,11 @@ func writeXML(w http.ResponseWriter, status int, body string) {
 	_, _ = io.WriteString(w, body)
 }
 
+const resourceLockedMessage = "resource is locked"
+
 // writeLocked answers a write refused by a lock the request does not hold.
 func writeLocked(w http.ResponseWriter) {
-	http.Error(w, "resource is locked", http.StatusLocked)
+	http.Error(w, resourceLockedMessage, http.StatusLocked)
 }
 
 // writeResolutionError answers a collection or path resolution failure: 404 "not found"

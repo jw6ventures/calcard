@@ -12,7 +12,6 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
-	"github.com/lib/pq"
 )
 
 func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +39,7 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, addressBookPrefix, "bind"))
 		return
 	}
-	if !h.requireLocks(w, r, "resource is locked", cleanPath, path.Dir(cleanPath)) {
+	if !h.requireLocks(w, r, resourceLockedMessage, cleanPath, path.Dir(cleanPath)) {
 		return
 	}
 	if !h.requireRequestPreconditions(w, r) {
@@ -56,35 +55,61 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "collection name required", http.StatusBadRequest)
 		return
 	}
-	if _, err := strconv.ParseInt(name, 10, 64); err == nil {
+	if isNumericName(name) {
 		http.Error(w, "collection name must be non-numeric", http.StatusBadRequest)
 		return
 	}
-	description := (*string)(nil)
-	if r.Body != nil && r.Body != http.NoBody {
-		body, err := readDAVBody(w, r, maxDAVBodyBytes)
-		if err != nil {
-			writeBodyReadError(w, err)
-			return
-		}
-		var mkReq mkcolRequest
-		if len(body) > 0 {
-			if err := safeUnmarshalXML(body, &mkReq); err != nil {
-				http.Error(w, "invalid MKCOL body", http.StatusBadRequest)
-				return
-			}
-			if mkReq.Set != nil {
-				if mkReq.Set.Prop.DisplayName != nil && strings.TrimSpace(*mkReq.Set.Prop.DisplayName) != "" {
-					name = strings.TrimSpace(*mkReq.Set.Prop.DisplayName)
-				}
-				description = mkReq.Set.Prop.AddressBookDesc
-			}
-		}
+	name, description, ok := readMkcolRequest(w, r, name)
+	if !ok {
+		return
 	}
-	if _, err := strconv.ParseInt(name, 10, 64); err == nil {
+	if isNumericName(name) {
 		http.Error(w, "collection name must be non-numeric", http.StatusBadRequest)
 		return
 	}
+	h.createAddressBook(w, r, user, name, description, pendingLockPath)
+}
+
+// isNumericName reports whether name parses as a collection ID, the by-ID
+// namespace no named collection may take.
+func isNumericName(name string) bool {
+	_, err := strconv.ParseInt(name, 10, 64)
+	return err == nil
+}
+
+// readMkcolRequest reads the optional MKCOL body (RFC 5689 / RFC 6352 §5.2)
+// and returns the collection name, replaced by a non-blank DAV:displayname
+// when the body sets one, and the address book description.
+func readMkcolRequest(w http.ResponseWriter, r *http.Request, name string) (string, *string, bool) {
+	var description *string
+	if r.Body == nil || r.Body == http.NoBody {
+		return name, description, true
+	}
+	body, err := readDAVBody(w, r, maxDAVBodyBytes)
+	if err != nil {
+		writeBodyReadError(w, err)
+		return "", nil, false
+	}
+	if len(body) == 0 {
+		return name, description, true
+	}
+	var mkReq mkcolRequest
+	if err := safeUnmarshalXML(body, &mkReq); err != nil {
+		http.Error(w, "invalid MKCOL body", http.StatusBadRequest)
+		return "", nil, false
+	}
+	if mkReq.Set != nil {
+		if mkReq.Set.Prop.DisplayName != nil && strings.TrimSpace(*mkReq.Set.Prop.DisplayName) != "" {
+			name = strings.TrimSpace(*mkReq.Set.Prop.DisplayName)
+		}
+		description = mkReq.Set.Prop.AddressBookDesc
+	}
+	return name, description, true
+}
+
+// createAddressBook creates the address book for user, rebinding the locks on
+// pendingLockPath to it; a rebind failure removes the new book.
+func (h *DavServer) createAddressBook(w http.ResponseWriter, r *http.Request, user *store.User, name string, description *string, pendingLockPath string) {
 	created, err := h.store.AddressBooks.Create(r.Context(), store.AddressBook{UserID: user.ID, Name: name, Description: description})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -148,7 +173,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, calendarPrefix, "bind"))
 		return
 	}
-	if !h.requireLocks(w, r, "resource is locked", cleanPath, path.Dir(cleanPath)) {
+	if !h.requireLocks(w, r, resourceLockedMessage, cleanPath, path.Dir(cleanPath)) {
 		return
 	}
 	if !h.requireRequestPreconditions(w, r) {
@@ -196,7 +221,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 	// The collection, the dead properties its body set, and the lock rebinding
 	// are written as one unit, so a failure in any of them leaves no partial
 	// collection behind (RFC 4791 §5.3.1).
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, cleanPath, path.Dir(cleanPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, cleanPath, path.Dir(cleanPath))
 	if !ok {
 		return
 	}
@@ -223,8 +248,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 			writeMultiStatus(w, newMultistatus(quotaFailedProppatchResponse(cleanPath, preflight, err), ""))
 			return
 		}
-		var pqErr *pq.Error
-		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+		if errors.Is(err, store.ErrConflict) {
 			writeDAVError(w, http.StatusConflict, conditionResourceMustBeNull)
 			return
 		}
@@ -289,7 +313,7 @@ func (h *DavServer) mkcalendarLocation(ctx context.Context, user *store.User, cl
 		// The Request-URI is the calendar home collection itself.
 		return "", http.StatusForbidden, nil
 	}
-	if _, err := strconv.ParseInt(pathName, 10, 64); err == nil {
+	if isNumericName(pathName) {
 		// A numeric last segment belongs to the by-ID namespace this handler
 		// cannot bind a new collection into.
 		return "", http.StatusForbidden, nil
@@ -416,8 +440,7 @@ func applyMkcalendarProperty(state *mkcalendarState, property proppatchProperty,
 		if _, protected := protectedLiveProperties[property.Name]; protected {
 			return http.StatusForbidden, ""
 		}
-		result.dead = append(result.dead, deadPropertyMutation(property, false))
-		return deadPropertyNameStatus(property, false), ""
+		return result.queueDead(property, false), ""
 	}
 	return 0, ""
 }

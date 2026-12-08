@@ -393,6 +393,9 @@ func createCalendarTx(ctx context.Context, tx queryExecContext, cal Calendar) (*
 	var slug, description, descriptionLang, timezone, color sql.NullString
 	var components pq.StringArray
 	if err := row.Scan(&created.ID, &created.UserID, &created.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &created.CTag, &created.CreatedAt, &created.UpdatedAt); err != nil {
+		if isCalendarSlugConflict(err) {
+			return nil, ErrConflict
+		}
 		return nil, err
 	}
 	created.Slug = nullableString(slug)
@@ -1056,6 +1059,13 @@ func isMissingCollection(err error, constraint string) bool {
 func isAddressBookNameConflict(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "idx_address_books_user_name_lower"
+}
+
+// isCalendarSlugConflict reports whether err is the unique violation of a
+// calendar slug another of the user's calendars already holds.
+func isCalendarSlugConflict(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "calendars_slug_ci_unique"
 }
 
 func isContactResourceNameConflict(err error) bool {

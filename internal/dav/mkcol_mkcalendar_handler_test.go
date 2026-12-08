@@ -149,6 +149,25 @@ func TestMkcalendarRequiresParentCollectionLockToken(t *testing.T) {
 	}
 }
 
+func TestMkcalendarAnswersAStoreConflictAsResourceMustBeNull(t *testing.T) {
+	calRepo := &fakeCalendarRepo{}
+	st := &store.Store{Calendars: calRepo}
+	st.CalendarState = &fakeCalendarStateCreator{calendars: calRepo, createErr: store.ErrConflict}
+	h := &DavServer{store: st}
+
+	req := httptest.NewRequest("MKCALENDAR", "/dav/calendars/NewCal", nil)
+	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "resource-must-be-null") {
+		t.Fatalf("body lacks resource-must-be-null: %s", rr.Body.String())
+	}
+}
+
 func TestMkcolValidatesPathAndName(t *testing.T) {
 	h := &DavServer{}
 	u := &store.User{ID: 1}

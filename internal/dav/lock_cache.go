@@ -103,3 +103,21 @@ func (idx *lockBatchIndex) locksForPaths(paths []string) []store.Lock {
 	})
 	return result
 }
+
+// orderedSet collects strings once each, in the order first added.
+type orderedSet struct {
+	seen  map[string]struct{}
+	items []string
+}
+
+func (s *orderedSet) add(v string) bool {
+	if s.seen == nil {
+		s.seen = make(map[string]struct{})
+	}
+	if _, dup := s.seen[v]; dup {
+		return false
+	}
+	s.seen[v] = struct{}{}
+	s.items = append(s.items, v)
+	return true
+}

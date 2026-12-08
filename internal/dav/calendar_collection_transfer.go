@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/acl"
@@ -15,19 +14,10 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-func (h *DavServer) copyCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, sourcePath, destinationPath, depth string, overwrite bool) {
-	h.transferCalendarCollection(w, r, user, sourceSegment, sourcePath, destinationPath, depth, overwrite, store.CalendarCollectionCopy)
-}
-
-func (h *DavServer) moveCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, sourcePath, destinationPath string, overwrite bool) {
-	h.transferCalendarCollection(w, r, user, sourceSegment, sourcePath, destinationPath, depthInfinity, overwrite, store.CalendarCollectionMove)
-}
-
-func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, sourcePath, destinationPath, depth string, overwrite bool, operation store.CalendarCollectionTransferOperation) {
-	h.transferCalendarCollectionWithRetry(w, r, user, sourceSegment, sourcePath, destinationPath, depth, overwrite, operation, maxResourceStateRetries)
-}
-
-func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, sourcePath, destinationPath, depth string, overwrite bool, operation store.CalendarCollectionTransferOperation, retries int) {
+// transferCalendarCollection answers a COPY or MOVE of the calendar collection
+// named by sourceSegment, retrying while the store reports changed state.
+func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Request, req copyMoveRequest, sourceSegment, depth string, operation store.CalendarCollectionTransferOperation, retries int) {
+	user, sourcePath, destinationPath, overwrite := req.user, req.srcPath, req.destPath, req.overwrite
 	if cleanDAVPath(sourcePath) == cleanDAVPath(destinationPath) {
 		writeDAVError(w, http.StatusForbidden, "cannot-copy-move-onto-itself")
 		return
@@ -48,16 +38,11 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	}
 
 	sourceID, resolved, err := h.resolveCalendarID(r.Context(), user, sourceSegment)
-	if err != nil || !resolved {
-		if errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous calendar path", http.StatusConflict)
-			return
-		}
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			writeServerFailure(w, err, "failed to resolve source calendar")
-			return
-		}
-		http.Error(w, "source calendar not found", http.StatusNotFound)
+	if err == nil && !resolved {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		writeResolutionError(w, err, "failed to resolve source calendar")
 		return
 	}
 	var source *store.CalendarAccess
@@ -131,14 +116,14 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 			return
 		}
 		for i := range destinationMembers {
-			lockPaths = append(lockPaths, strings.TrimSuffix(destinationPath, "/")+"/"+eventResourceName(destinationMembers[i])+".ics")
+			lockPaths = append(lockPaths, calendarMemberLockPath(destinationPath, eventResourceName(destinationMembers[i])))
 		}
 		replacedRoots = append(replacedRoots, calendarCollectionResourcePath(destination.ID))
 	}
 	if operation == store.CalendarCollectionMove {
 		lockPaths = append(lockPaths, sourcePath, path.Dir(sourcePath))
 		for i := range members {
-			lockPaths = append(lockPaths, strings.TrimSuffix(sourcePath, "/")+"/"+members[i].ResourceName+".ics")
+			lockPaths = append(lockPaths, calendarMemberLockPath(sourcePath, members[i].ResourceName))
 		}
 		replacedRoots = append(replacedRoots, calendarCollectionResourcePath(source.ID))
 	}
@@ -150,14 +135,14 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 		}
 		lockPaths = append(lockPaths, lockedBelow...)
 	}
-	if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
+	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
 		return
 	}
 	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt))) {
 		return
 	}
 
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, lockPaths...)
 	if !ok {
 		return
 	}
@@ -208,7 +193,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 		// The collection, its members or the ACL the request was authorized
 		// against changed; the next attempt re-reads all of them.
 		invalidateDAVRequestState(r.Context())
-		h.transferCalendarCollectionWithRetry(w, r, user, sourceSegment, sourcePath, destinationPath, depth, overwrite, operation, retries-1)
+		h.transferCalendarCollection(w, r, req, sourceSegment, depth, operation, retries-1)
 		return
 	}
 	if err != nil {
@@ -273,7 +258,7 @@ func (h *DavServer) calendarCollectionTransferDestination(r *http.Request, user 
 	if !target.Valid || target.Domain != davPathCalendar || target.Resource || target.CollectionSegment == "" {
 		return "", http.StatusForbidden, nil
 	}
-	if _, err := strconv.ParseInt(target.CollectionSegment, 10, 64); err == nil || !isValidCalendarSlug(strings.ToLower(target.CollectionSegment)) {
+	if isNumericName(target.CollectionSegment) || !isValidCalendarSlug(strings.ToLower(target.CollectionSegment)) {
 		return "", http.StatusForbidden, nil
 	}
 	name, status, err := h.mkcalendarLocation(r.Context(), user, destinationPath)
@@ -456,7 +441,9 @@ func writeCalendarCollectionMemberFailures(w http.ResponseWriter, failures []cal
 	_, _ = fmt.Fprint(w, `</D:multistatus>`)
 }
 
-func writeCalendarCollectionAccessError(w http.ResponseWriter, err error) {
+// writeCollectionLoadError answers a failure to load a collection: 404 for a
+// missing one, 403 for a refused one, else a server failure status.
+func writeCollectionLoadError(w http.ResponseWriter, err error) {
 	status := serverFailureStatus(err)
 	if errors.Is(err, store.ErrNotFound) {
 		status = http.StatusNotFound
@@ -464,4 +451,10 @@ func writeCalendarCollectionAccessError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	}
 	writeStatusText(w, status)
+}
+
+// calendarMemberLockPath is the lock path of the member stored as resourceName
+// in the calendar collection at collectionPath.
+func calendarMemberLockPath(collectionPath, resourceName string) string {
+	return strings.TrimSuffix(collectionPath, "/") + "/" + resourceName + ".ics"
 }

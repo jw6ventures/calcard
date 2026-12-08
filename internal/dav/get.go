@@ -68,12 +68,8 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if matched {
 		if _, err := h.loadAddressBookForObjectRead(r.Context(), user, addressBookID, resourceName); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				http.Error(w, "not found", http.StatusNotFound)
-				return
-			}
-			if errors.Is(err, errForbidden) {
-				// Non-disclosure: an unreadable resource looks like a missing one
+			// Non-disclosure: an unreadable resource looks like a missing one
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
 				http.Error(w, "not found", http.StatusNotFound)
 				return
 			}
@@ -130,7 +126,7 @@ func (h *DavServer) writeCalendarObject(w http.ResponseWriter, r *http.Request, 
 func (h *DavServer) writeAddressBookContact(w http.ResponseWriter, r *http.Request, addressBookID int64, resourceName string) {
 	contact, err := h.store.Contacts.GetByResourceName(r.Context(), addressBookID, resourceName)
 	if err != nil {
-		h.logger().Error("writeAddressBookContact", "failed to load contact %q from address book %d: %v", resourceName, addressBookID, err)
+		h.logger().Error("Get", "failed to load contact %q from address book %d: %v", resourceName, addressBookID, err)
 		writeServerFailure(w, err, "failed to load contact")
 		return
 	}
@@ -145,11 +141,11 @@ func (h *DavServer) writeAddressBookContact(w http.ResponseWriter, r *http.Reque
 		writeCardDAVPrecondition(w, http.StatusNotAcceptable, conditionSupportedAddressDataConversion)
 		return
 	case errors.Is(err, context.Canceled):
-		h.logger().Debug("writeAddressBookContact", "conversion of %q abandoned by the client: %v", r.URL.Path, err)
+		h.logger().Debug("Get", "conversion of %q abandoned by the client: %v", r.URL.Path, err)
 		w.WriteHeader(statusClientClosedRequest)
 		return
 	case err != nil:
-		h.logger().Error("writeAddressBookContact", "failed to convert %q: %v", r.URL.Path, err)
+		h.logger().Error("Get", "failed to convert %q: %v", r.URL.Path, err)
 		writeStatusText(w, http.StatusServiceUnavailable)
 		return
 	}

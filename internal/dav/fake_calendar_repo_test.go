@@ -24,11 +24,15 @@ type fakeCalendarStateCreator struct {
 	dead         *fakeDeadPropertyRepo
 	locks        *fakeLockRepo
 	beforeCreate func()
+	createErr    error // returned by CreateCalendarAndState when set
 }
 
 func (f *fakeCalendarStateCreator) CreateCalendarAndState(ctx context.Context, cal store.Calendar, dead []store.DeadPropertyMutation, lockPreconditions []store.LockPrecondition, lockPath string, resourcePath func(calendarID int64) string) (*store.Calendar, error) {
 	if f.beforeCreate != nil {
 		f.beforeCreate()
+	}
+	if f.createErr != nil {
+		return nil, f.createErr
 	}
 	saved := f.snapshot()
 	if !f.lockPreconditionsSatisfied(lockPreconditions) {

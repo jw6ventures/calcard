@@ -534,50 +534,50 @@ func TestRFC6352_LockAuthorizationAndErrorHandling(t *testing.T) {
 
 func TestRFC6352_LockTimeoutParsing(t *testing.T) {
 	t.Run("ValidSecondTimeout", func(t *testing.T) {
-		if got := parseLockTimeout("Second-300"); got != 300 {
-			t.Errorf("expected 300, got %d", got)
+		if got := parseLockTimeout("Second-300"); got != 300*time.Second {
+			t.Errorf("expected 300, got %v", got)
 		}
 	})
 
 	t.Run("InfiniteTimeout", func(t *testing.T) {
 		if got := parseLockTimeout("Infinite"); got != maxLockTimeout {
-			t.Errorf("expected maxLockTimeout (%d), got %d", maxLockTimeout, got)
+			t.Errorf("expected maxLockTimeout (%v), got %v", maxLockTimeout, got)
 		}
 	})
 
 	t.Run("EmptyTimeout", func(t *testing.T) {
 		if got := parseLockTimeout(""); got != defaultLockTimeout {
-			t.Errorf("expected defaultLockTimeout (%d), got %d", defaultLockTimeout, got)
+			t.Errorf("expected defaultLockTimeout (%v), got %v", defaultLockTimeout, got)
 		}
 	})
 
 	t.Run("ExceedsMaxCapped", func(t *testing.T) {
 		if got := parseLockTimeout("Second-999999999"); got != maxLockTimeout {
-			t.Errorf("expected maxLockTimeout (%d) for oversized timeout, got %d", maxLockTimeout, got)
+			t.Errorf("expected maxLockTimeout (%v) for oversized timeout, got %v", maxLockTimeout, got)
 		}
 	})
 
 	t.Run("MalformedFallsToDefault", func(t *testing.T) {
 		if got := parseLockTimeout("Second-abc"); got != defaultLockTimeout {
-			t.Errorf("expected defaultLockTimeout (%d) for malformed, got %d", defaultLockTimeout, got)
+			t.Errorf("expected defaultLockTimeout (%v) for malformed, got %v", defaultLockTimeout, got)
 		}
 	})
 
 	t.Run("NegativeValueFallsToDefault", func(t *testing.T) {
 		if got := parseLockTimeout("Second--5"); got != defaultLockTimeout {
-			t.Errorf("expected defaultLockTimeout (%d) for negative, got %d", defaultLockTimeout, got)
+			t.Errorf("expected defaultLockTimeout (%v) for negative, got %v", defaultLockTimeout, got)
 		}
 	})
 
 	t.Run("MultipleValuesFirstWins", func(t *testing.T) {
-		if got := parseLockTimeout("Second-120, Second-600"); got != 120 {
-			t.Errorf("expected 120 (first valid), got %d", got)
+		if got := parseLockTimeout("Second-120, Second-600"); got != 120*time.Second {
+			t.Errorf("expected 120 (first valid), got %v", got)
 		}
 	})
 
 	t.Run("InfiniteBeforeSecond", func(t *testing.T) {
 		if got := parseLockTimeout("Infinite, Second-120"); got != maxLockTimeout {
-			t.Errorf("expected maxLockTimeout when Infinite appears first, got %d", got)
+			t.Errorf("expected maxLockTimeout when Infinite appears first, got %v", got)
 		}
 	})
 }
@@ -674,7 +674,7 @@ func TestRFC6352_LockTimeoutCappingIntegration(t *testing.T) {
 
 		// Check the response contains the capped timeout
 		respBody := rr.Body.String()
-		expected := fmt.Sprintf("Second-%d", maxLockTimeout)
+		expected := fmt.Sprintf("Second-%d", int(maxLockTimeout/time.Second))
 		if !strings.Contains(respBody, expected) {
 			t.Errorf("RFC 4918: server SHOULD cap oversized timeouts; expected %q in response, got: %s", expected, respBody)
 		}
@@ -693,7 +693,7 @@ func TestRFC6352_LockTimeoutCappingIntegration(t *testing.T) {
 		}
 
 		respBody := rr.Body.String()
-		expected := fmt.Sprintf("Second-%d", maxLockTimeout)
+		expected := fmt.Sprintf("Second-%d", int(maxLockTimeout/time.Second))
 		if !strings.Contains(respBody, expected) {
 			t.Errorf("RFC 4918: server SHOULD cap Infinite timeouts; expected %q in response, got: %s", expected, respBody)
 		}

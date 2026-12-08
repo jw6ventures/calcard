@@ -94,25 +94,8 @@ func (h *DavServer) prefetchCopyMoveLocks(r *http.Request, srcPath, destPath str
 	if h == nil || h.store == nil || h.store.Locks == nil {
 		return r
 	}
-	seen := make(map[string]struct{})
-	var union []string
-	for _, p := range []string{srcPath, destPath, path.Dir(srcPath), path.Dir(destPath)} {
-		if p == "" || p == "." || p == "/" {
-			continue
-		}
-		target, err := h.resolveLockTarget(r, p)
-		if err != nil {
-			return r
-		}
-		for _, lookupPath := range target.lookupPaths {
-			if _, ok := seen[lookupPath]; ok {
-				continue
-			}
-			seen[lookupPath] = struct{}{}
-			union = append(union, lookupPath)
-		}
-	}
-	if len(union) == 0 {
+	_, union, err := h.resolveLockTargets(r, []string{srcPath, destPath, path.Dir(srcPath), path.Dir(destPath)})
+	if err != nil || len(union) == 0 {
 		return r
 	}
 	locks, err := h.store.Locks.ListByResources(r.Context(), union)
@@ -122,73 +105,116 @@ func (h *DavServer) prefetchCopyMoveLocks(r *http.Request, srcPath, destPath str
 	return r.WithContext(withLockBatchIndex(r.Context(), newLockBatchIndex(union, locks)))
 }
 
-func (h *DavServer) copy(w http.ResponseWriter, r *http.Request) {
-	h.logger().Trace("Copy", "COPY %s -> %s", r.URL.Path, r.Header.Get("Destination"))
+// copyMoveRequest is what a COPY or MOVE names before its source is touched.
+type copyMoveRequest struct {
+	user      *store.User
+	srcPath   string // the cleaned Request-URI path
+	destPath  string
+	overwrite bool
+}
+
+// parseCopyMove does what COPY and MOVE share before touching the source:
+// trace, user (401 "missing user"), Destination header (502 for
+// errCrossAuthorityDestination, else 400), and the read-only birthday
+// destination (403).
+func (h *DavServer) parseCopyMove(w http.ResponseWriter, r *http.Request, logTag string) (copyMoveRequest, bool) {
+	h.logger().Trace(logTag, "%s %s -> %s", r.Method, r.URL.Path, r.Header.Get("Destination"))
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "missing user", http.StatusUnauthorized)
-		return
+		return copyMoveRequest{}, false
 	}
-
-	srcPath := path.Clean(r.URL.Path)
 	destPath, overwrite, err := h.parseDestinationHeader(r)
 	if err != nil {
 		if errors.Is(err, errCrossAuthorityDestination) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
+			return copyMoveRequest{}, false
 		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return copyMoveRequest{}, false
 	}
 	if isBirthdayCalendarPath(r.Context(), destPath) {
 		http.Error(w, "birthday calendar is read-only", http.StatusForbidden)
+		return copyMoveRequest{}, false
+	}
+	return copyMoveRequest{user: user, srcPath: path.Clean(r.URL.Path), destPath: destPath, overwrite: overwrite}, true
+}
+
+// copyMoveSource transfers the member srcUID of collectionID.
+type copyMoveSource func(w http.ResponseWriter, r *http.Request, req copyMoveRequest, collectionID int64, uid string, retries int)
+
+// dispatchCopyMove installs the lock prefetch (prefetchCopyMoveLocks), resolves
+// the source and hands it to onCalendar or onContact with
+// maxResourceStateRetries; an unresolvable source answers 403
+// "unsupported <verb> source".
+func (h *DavServer) dispatchCopyMove(w http.ResponseWriter, r *http.Request, req copyMoveRequest, verb string, onCalendar, onContact copyMoveSource) {
+	// Prefetch lock state now; source and destination handlers evaluate it only
+	// after resolving and authorizing the resources involved.
+	r = h.prefetchCopyMoveLocks(r, req.srcPath, req.destPath)
+
+	if srcCalID, srcUID, srcMatched, err := h.parseCalendarResourcePath(r.Context(), req.user, req.srcPath); err != nil {
+		writeResolutionError(w, err, "failed to resolve source")
+		return
+	} else if srcMatched && srcUID != "" {
+		onCalendar(w, r, req, srcCalID, srcUID, maxResourceStateRetries)
 		return
 	}
-	if target := parsedDAVTarget(r.Context(), srcPath); target.Valid && target.Domain == davPathCalendar && !target.Resource && target.CollectionSegment != "" {
+
+	if srcBookID, srcUID, srcMatched, err := h.parseAddressBookResourcePath(r.Context(), req.user, req.srcPath); err != nil {
+		writeResolutionError(w, err, "failed to resolve source")
+		return
+	} else if srcMatched && srcUID != "" {
+		onContact(w, r, req, srcBookID, srcUID, maxResourceStateRetries)
+		return
+	}
+
+	http.Error(w, "unsupported "+verb+" source", http.StatusForbidden)
+}
+
+// copy answers COPY (RFC 4918 §9.8) of a calendar collection or a member.
+func (h *DavServer) copy(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.parseCopyMove(w, r, "Copy")
+	if !ok {
+		return
+	}
+	if target := parsedDAVTarget(r.Context(), req.srcPath); target.isCalendarCollection() {
 		depth, err := calendarCollectionCopyDepth(r)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		h.copyCalendarCollection(w, r, user, target.CollectionSegment, srcPath, destPath, depth, overwrite)
+		h.transferCalendarCollection(w, r, req, target.CollectionSegment, depth, store.CalendarCollectionCopy, maxResourceStateRetries)
 		return
 	}
-
-	// Prefetch lock state now; source and destination handlers evaluate it only
-	// after resolving and authorizing the resources involved.
-	r = h.prefetchCopyMoveLocks(r, srcPath, destPath)
-
-	if srcCalID, srcUID, srcMatched, err := h.parseCalendarResourcePath(r.Context(), user, srcPath); err != nil {
-		writeResolutionError(w, err, "failed to resolve source")
-		return
-	} else if srcMatched && srcUID != "" {
-		h.copyCalendarEvent(w, r, user, srcCalID, srcUID, destPath, overwrite)
-		return
-	}
-
-	if srcBookID, srcUID, srcMatched, err := h.parseAddressBookResourcePath(r.Context(), user, srcPath); err != nil {
-		writeResolutionError(w, err, "failed to resolve source")
-		return
-	} else if srcMatched && srcUID != "" {
-		h.copyContact(w, r, user, srcBookID, srcUID, destPath, overwrite)
-		return
-	}
-
-	http.Error(w, "unsupported copy source", http.StatusForbidden)
+	h.dispatchCopyMove(w, r, req, "copy", h.copyCalendarEvent, h.copyContact)
 }
 
-func (h *DavServer) copyCalendarEvent(w http.ResponseWriter, r *http.Request, user *store.User, srcCalID int64, srcUID, destPath string, overwrite bool) {
-	h.copyCalendarEventWithRetry(w, r, user, srcCalID, srcUID, destPath, overwrite, maxResourceStateRetries)
+// move answers MOVE (RFC 4918 §9.9) of a calendar collection or a member.
+func (h *DavServer) move(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.parseCopyMove(w, r, "Move")
+	if !ok {
+		return
+	}
+	if target := parsedDAVTarget(r.Context(), req.srcPath); target.isCalendarCollection() {
+		if err := calendarCollectionMoveDepth(r); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		h.transferCalendarCollection(w, r, req, target.CollectionSegment, depthInfinity, store.CalendarCollectionMove, maxResourceStateRetries)
+		return
+	}
+	h.dispatchCopyMove(w, r, req, "move", h.moveCalendarEvent, h.moveContact)
 }
 
-func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, srcCalID int64, srcUID, destPath string, overwrite bool, retries int) {
-	aclGuard, err := h.aclGuard(r.Context(), user, srcPath(r), destPath)
+func (h *DavServer) copyCalendarEvent(w http.ResponseWriter, r *http.Request, req copyMoveRequest, srcCalID int64, srcUID string, retries int) {
+	user := req.user
+	aclGuard, err := h.aclGuard(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
 	}
-	if _, err := h.loadCalendarWithPrivilege(r.Context(), user, srcCalID, srcPath(r), "read"); err != nil {
-		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, srcPath(r), "read"))
+	if _, err := h.loadCalendarWithPrivilege(r.Context(), user, srcCalID, req.srcPath, "read"); err != nil {
+		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, req.srcPath, "read"))
 		return
 	}
 
@@ -204,98 +230,49 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	if !h.requirePreconditions(w, r, eventValidators(src)) {
 		return
 	}
-	destCalID, destResourceName, destMatched, err := h.parseCalendarResourcePath(r.Context(), user, destPath)
-	if err != nil || !destMatched {
-		if writeStoreUnavailable(w, err) {
-			return
-		}
-		http.Error(w, "invalid destination", http.StatusForbidden)
+	dest, ok := h.resolveCalendarDestination(w, r, req, src, copyOverwritePrivileges(req.destPath))
+	if !ok {
 		return
 	}
-	if destinationNameRefused(destResourceName, eventResourceName(*src)) {
-		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
+	if !h.requireLocks(w, r, "destination is locked", req.destPath, path.Dir(req.destPath)) {
 		return
 	}
-
-	existing, err := h.store.Events.GetByResourceName(r.Context(), destCalID, destResourceName)
+	if srcCalID == dest.id && eventResourceName(*src) == dest.name {
+		writeSameResourceTransfer(w, req.overwrite, src.ETag)
+		return
+	}
+	existingByUID, err := h.store.Events.GetByUID(r.Context(), dest.id, src.UID)
 	if err != nil {
 		writeServerFailure(w, err, "failed to load destination event")
 		return
 	}
-	loadPrivilege := "bind"
-	loadPrivilegePath := path.Dir(destPath)
-	if existing != nil {
-		loadPrivilege = "write-content"
-		loadPrivilegePath = destPath
-	}
-	destCal, err := h.loadCalendarWithPrivilege(r.Context(), user, destCalID, loadPrivilegePath, loadPrivilege)
-	if err != nil {
-		h.writeCalendarDestinationRefusal(w, r, user, destCalID, destPath, existing, requirePrivilegeAt(err, loadPrivilegePath, loadPrivilege))
+	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcCalID, eventResourceName(*existingByUID), eventResourceName(*src), dest.name) {
+		writeCalDAVUIDConflict(w, calendarObjectConflictHref(dest.id, existingByUID))
 		return
 	}
-	// A COPY replaces an existing destination's properties with the source's
-	// as well as its body, and RFC 3744 Appendix B has it need DAV:read on the
-	// destination too.
-	if existing != nil {
-		for _, privilege := range []string{"write-properties", "read"} {
-			if err := h.requireCalendarPrivilege(r.Context(), user, &destCal.Calendar, destPath, privilege); err != nil {
-				h.writeCalendarDestinationRefusal(w, r, user, destCalID, destPath, existing, requirePrivilegeAt(err, destPath, privilege))
-				return
-			}
-		}
-	}
-	if err := h.requireCalendarDestinationWritePrivileges(r.Context(), user, destCal, destPath, existing); err != nil {
-		h.writeCalendarDestinationRefusal(w, r, user, destCalID, destPath, existing, err)
-		return
-	}
-	if !h.requireLocks(w, r, "destination is locked", destPath, path.Dir(destPath)) {
-		return
-	}
-	sameResource := srcCalID == destCalID && eventResourceName(*src) == destResourceName
-	if sameResource {
-		if !overwrite {
-			http.Error(w, "destination exists", http.StatusPreconditionFailed)
-			return
-		}
-		w.Header().Set("ETag", fmt.Sprintf(`"%s"`, src.ETag))
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	existingByUID, err := h.store.Events.GetByUID(r.Context(), destCalID, src.UID)
-	if err != nil {
-		writeServerFailure(w, err, "failed to load destination event")
-		return
-	}
-	if existingByUID != nil {
-		sameSource := destCalID == srcCalID && existingByUID.UID == src.UID && eventResourceName(*existingByUID) == eventResourceName(*src)
-		if !sameSource && eventResourceName(*existingByUID) != destResourceName {
-			writeCalDAVUIDConflict(w, calendarObjectConflictHref(destCalID, existingByUID))
-			return
-		}
-	}
-	if srcCalID == destCalID {
+	if srcCalID == dest.id {
 		// A copy inside one collection would give the source's UID to a second
 		// resource, which §4.1 forbids; the source is the resource already
 		// holding it.
 		writeCalDAVUIDConflict(w, calendarObjectConflictHref(srcCalID, src))
 		return
 	}
-	if existing != nil && !overwrite {
+	if dest.existing != nil && !req.overwrite {
 		http.Error(w, "destination exists", http.StatusPreconditionFailed)
 		return
 	}
-	validated, fault := validateTransferredCalendarObject(src.RawICAL, destCal, nil)
+	validated, fault := validateTransferredCalendarObject(src.RawICAL, dest.access, nil)
 	if fault != nil {
 		writeCalendarObjectFault(w, fault)
 		return
 	}
-	etag := newCopyETag(validated.Body, destCalID)
-	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, srcPath(r), destPath)
+	etag := newCopyETag(validated.Body, dest.id)
+	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve resource state paths")
 		return
 	}
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, destPath, path.Dir(destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
@@ -306,10 +283,10 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 		SourceUID:               src.UID,
 		SourceResourceName:      eventResourceName(*src),
 		ExpectedSourceETag:      src.ETag,
-		DestinationCalendarID:   destCalID,
-		DestinationResourceName: destResourceName,
-		ExpectedDestination:     calendarObjectTransferState(existing),
-		Overwrite:               overwrite,
+		DestinationCalendarID:   dest.id,
+		DestinationResourceName: dest.name,
+		ExpectedDestination:     calendarObjectTransferState(dest.existing),
+		Overwrite:               req.overwrite,
 		ExpectedACL:             aclGuard,
 		RawICAL:                 validated.Body,
 		ETag:                    etag,
@@ -323,35 +300,26 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 			// The source stays the collection first resolved, as retriedMember
 			// describes; the destination is resolved and authorized afresh by
 			// every attempt.
-			retriedUID, ok := h.retriedMember(w, r, user, srcCalID, srcPath(r), h.parseCalendarResourcePath)
+			retriedUID, ok := h.retriedMember(w, r, user, srcCalID, req.srcPath, h.parseCalendarResourcePath)
 			if !ok {
 				return
 			}
-			h.copyCalendarEventWithRetry(w, r, user, srcCalID, retriedUID, destPath, overwrite, retries-1)
+			h.copyCalendarEvent(w, r, req, srcCalID, retriedUID, retries-1)
 			return
 		}
-		if h.writeCalendarTransferError(w, r, err, result, destCalID, destResourceName, src.UID) {
+		if h.writeCalendarTransferError(w, r, err, result, dest.id, dest.name, src.UID) {
 			return
 		}
 		writeServerFailure(w, err, "failed to copy event")
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf(`"%s"`, etag))
-	if result != nil && !result.Created {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		location, _ := createdMemberLocation(destPath)
-		w.Header().Set("Location", location)
-		w.WriteHeader(http.StatusCreated)
-	}
+	writeTransferResult(w, result != nil && !result.Created, req.destPath)
 }
 
-func (h *DavServer) copyContact(w http.ResponseWriter, r *http.Request, user *store.User, srcBookID int64, srcUID, destPath string, overwrite bool) {
-	h.copyContactWithRetry(w, r, user, srcBookID, srcUID, destPath, overwrite, maxResourceStateRetries)
-}
-
-func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, srcBookID int64, srcUID, destPath string, overwrite bool, retries int) {
-	aclGuard, err := h.aclGuard(r.Context(), user, srcPath(r), destPath)
+func (h *DavServer) copyContact(w http.ResponseWriter, r *http.Request, req copyMoveRequest, srcBookID int64, srcUID string, retries int) {
+	user := req.user
+	aclGuard, err := h.aclGuard(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
@@ -364,8 +332,8 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "source not found", http.StatusNotFound)
 		return
 	}
-	if err := h.requireAddressBookPrivilege(r.Context(), user, srcBook, path.Clean(r.URL.Path), "read"); err != nil {
-		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, path.Clean(r.URL.Path), "read"))
+	if err := h.requireAddressBookPrivilege(r.Context(), user, srcBook, req.srcPath, "read"); err != nil {
+		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, req.srcPath, "read"))
 		return
 	}
 	src, err := h.store.Contacts.GetByResourceName(r.Context(), srcBookID, srcUID)
@@ -381,196 +349,83 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 	if !h.requirePreconditions(w, r, contactValidators(src)) {
 		return
 	}
-	destBookID, destResourceName, destMatched, err := h.parseAddressBookResourcePath(r.Context(), user, destPath)
-	if err != nil || !destMatched {
-		if writeStoreUnavailable(w, err) {
-			return
-		}
-		http.Error(w, "invalid destination", http.StatusForbidden)
+	dest, ok := h.resolveContactDestination(w, r, req, src, copyOverwritePrivileges(req.destPath))
+	if !ok {
 		return
 	}
-	if destinationNameRefused(destResourceName, contactResourceName(*src)) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
-		return
-	}
-	destBook, err := h.getAddressBook(r.Context(), destBookID)
-	if err != nil {
-		if writeStoreUnavailable(w, err) {
-			return
-		}
-		http.Error(w, "destination not found", http.StatusNotFound)
-		return
-	}
-
-	existingByName, err := h.store.Contacts.GetByResourceName(r.Context(), destBookID, destResourceName)
-	if err != nil {
-		writeServerFailure(w, err, "failed to load destination contact")
-		return
-	}
-	if !h.authorizeAddressBookDestination(w, r, user, destBook, destPath, existingByName,
-		privilegeAt{"write-content", destPath}, privilegeAt{"write-properties", destPath}, privilegeAt{"read", destPath}) {
-		return
-	}
-	if !h.requireLocks(w, r, "destination is locked", destPath, path.Dir(destPath)) {
+	if !h.requireLocks(w, r, "destination is locked", req.destPath, path.Dir(req.destPath)) {
 		return
 	}
 	if int64(len(src.RawVCard)) > maxDAVBodyBytes {
 		writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, conditionMaxResourceSize)
 		return
 	}
-	sameResource := srcBookID == destBookID && contactResourceName(*src) == destResourceName
-	if sameResource {
-		if !overwrite {
-			http.Error(w, "destination exists", http.StatusPreconditionFailed)
-			return
-		}
-		w.Header().Set("ETag", fmt.Sprintf(`"%s"`, src.ETag))
-		w.WriteHeader(http.StatusNoContent)
+	if srcBookID == dest.id && contactResourceName(*src) == dest.name {
+		writeSameResourceTransfer(w, req.overwrite, src.ETag)
 		return
 	}
-	if srcBookID == destBookID {
-		conflictHref := addressObjectConflictHref(srcBookID, contactResourceName(*src))
-		writeCardDAVUIDConflict(w, conflictHref)
+	if srcBookID == dest.id {
+		writeCardDAVUIDConflict(w, addressObjectConflictHref(srcBookID, contactResourceName(*src)))
 		return
 	}
-	if existingByName != nil && !overwrite {
+	if dest.existing != nil && !req.overwrite {
 		http.Error(w, "destination exists", http.StatusPreconditionFailed)
 		return
 	}
-	existingByUID, err := h.store.Contacts.GetByUID(r.Context(), destBookID, src.UID)
+	existingByUID, err := h.store.Contacts.GetByUID(r.Context(), dest.id, src.UID)
 	if err != nil {
 		writeServerFailure(w, err, "failed to load destination contact")
 		return
 	}
-	if existingByUID != nil {
-		sameSource := destBookID == srcBookID && existingByUID.UID == src.UID && contactResourceName(*existingByUID) == contactResourceName(*src)
-		if !sameSource && contactResourceName(*existingByUID) != destResourceName {
-			conflictHref := addressObjectConflictHref(destBookID, contactResourceName(*existingByUID))
-			writeCardDAVUIDConflict(w, conflictHref)
-			return
-		}
+	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcBookID, contactResourceName(*existingByUID), contactResourceName(*src), dest.name) {
+		writeCardDAVUIDConflict(w, addressObjectConflictHref(dest.id, contactResourceName(*existingByUID)))
+		return
 	}
-	etag := newCopyETag(src.RawVCard, destBookID)
+	etag := newCopyETag(src.RawVCard, dest.id)
 
-	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, srcPath(r), destPath)
+	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve resource state paths")
 		return
 	}
 	replacedUID := ""
-	if existingByName != nil {
-		replacedUID = existingByName.UID
+	if dest.existing != nil {
+		replacedUID = dest.existing.UID
 	}
 	expected := store.ContactTransferExpectation{
 		Source:      store.ContactDAVResourceState(src),
-		Destination: store.ContactDAVResourceState(existingByName),
+		Destination: store.ContactDAVResourceState(dest.existing),
 		ACL:         aclGuard,
-		Overwrite:   overwrite,
+		Overwrite:   req.overwrite,
 	}
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, destPath, path.Dir(destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
 	defer invalidateDAVRequestState(r.Context())
-	_, err = h.store.CopyContactAndState(r.Context(), srcBookID, destBookID, src.UID, destResourceName, etag, fromStatePath, toStatePath, replacedUID,
+	_, err = h.store.CopyContactAndState(r.Context(), srcBookID, dest.id, src.UID, dest.name, etag, fromStatePath, toStatePath, replacedUID,
 		expected, lockPreconditions)
 	if err != nil {
-		if errors.Is(err, store.ErrLockConflict) {
-			writeLocked(w)
-			return
-		}
-		if errors.Is(err, store.ErrConflict) {
-			h.writeContactCopyMoveConflict(w, r, destBookID, destResourceName, src.UID)
-			return
-		}
-		if errors.Is(err, store.ErrResourceStateChanged) {
-			if retries > 0 {
-				retriedUID, ok := h.retriedMember(w, r, user, srcBookID, srcPath(r), h.parseAddressBookResourcePath)
-				if !ok {
-					return
-				}
-				h.copyContactWithRetry(w, r, user, srcBookID, retriedUID, destPath, overwrite, retries-1)
+		if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
+			retriedUID, ok := h.retriedMember(w, r, user, srcBookID, req.srcPath, h.parseAddressBookResourcePath)
+			if !ok {
 				return
 			}
-			http.Error(w, "resource changed; retry the request", http.StatusConflict)
+			h.copyContact(w, r, req, srcBookID, retriedUID, retries-1)
 			return
 		}
-		if errors.Is(err, store.ErrPreconditionFailed) {
-			http.Error(w, "resource state changed", http.StatusPreconditionFailed)
-			return
-		}
-		if errors.Is(err, store.ErrDeadPropertyQuota) {
-			// RFC 4918 §11.5, as for a calendar object's copy.
-			writeInsufficientStorage(w)
+		if h.writeContactTransferError(w, r, err, dest.id, dest.name, src.UID) {
 			return
 		}
 		writeServerFailure(w, err, "failed to copy contact")
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf(`"%s"`, etag))
-	if existingByName != nil {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		location, _ := createdMemberLocation(destPath)
-		w.Header().Set("Location", location)
-		w.WriteHeader(http.StatusCreated)
-	}
+	writeTransferResult(w, dest.existing != nil, req.destPath)
 }
 
-func (h *DavServer) move(w http.ResponseWriter, r *http.Request) {
-	h.logger().Trace("Move", "MOVE %s -> %s", r.URL.Path, r.Header.Get("Destination"))
-	user, ok := auth.UserFromContext(r.Context())
-	if !ok {
-		http.Error(w, "missing user", http.StatusUnauthorized)
-		return
-	}
-
-	srcPath := path.Clean(r.URL.Path)
-	destPath, overwrite, err := h.parseDestinationHeader(r)
-	if err != nil {
-		if errors.Is(err, errCrossAuthorityDestination) {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if isBirthdayCalendarPath(r.Context(), destPath) {
-		http.Error(w, "birthday calendar is read-only", http.StatusForbidden)
-		return
-	}
-	if target := parsedDAVTarget(r.Context(), srcPath); target.Valid && target.Domain == davPathCalendar && !target.Resource && target.CollectionSegment != "" {
-		if err := calendarCollectionMoveDepth(r); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		h.moveCalendarCollection(w, r, user, target.CollectionSegment, srcPath, destPath, overwrite)
-		return
-	}
-
-	// Prefetch lock state now; source and destination handlers evaluate it only
-	// after resolving and authorizing the resources involved.
-	r = h.prefetchCopyMoveLocks(r, srcPath, destPath)
-
-	if srcCalID, srcUID, srcMatched, err := h.parseCalendarResourcePath(r.Context(), user, srcPath); err != nil {
-		writeResolutionError(w, err, "failed to resolve source")
-		return
-	} else if srcMatched && srcUID != "" {
-		h.moveCalendarEvent(w, r, user, srcCalID, srcUID, destPath, overwrite)
-		return
-	}
-
-	if srcBookID, srcUID, srcMatched, err := h.parseAddressBookResourcePath(r.Context(), user, srcPath); err != nil {
-		writeResolutionError(w, err, "failed to resolve source")
-		return
-	} else if srcMatched && srcUID != "" {
-		h.moveContact(w, r, user, srcBookID, srcUID, destPath, overwrite)
-		return
-	}
-
-	http.Error(w, "unsupported move source", http.StatusForbidden)
-}
-
+// calendarCollectionCopyDepth is the Depth of a calendar collection COPY:
+// RFC 4918 §9.8.3 allows 0 or infinity, the default.
 func calendarCollectionCopyDepth(r *http.Request) (string, error) {
 	depth := strings.TrimSpace(r.Header.Get("Depth"))
 	if depth == "" {
@@ -582,6 +437,8 @@ func calendarCollectionCopyDepth(r *http.Request) (string, error) {
 	return strings.ToLower(depth), nil
 }
 
+// calendarCollectionMoveDepth checks the Depth of a calendar collection MOVE:
+// RFC 4918 §9.9.2 allows only infinity.
 func calendarCollectionMoveDepth(r *http.Request) error {
 	depth := strings.TrimSpace(r.Header.Get("Depth"))
 	if depth != "" && !strings.EqualFold(depth, depthInfinity) {
@@ -590,18 +447,15 @@ func calendarCollectionMoveDepth(r *http.Request) error {
 	return nil
 }
 
-func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, user *store.User, srcCalID int64, srcUID, destPath string, overwrite bool) {
-	h.moveCalendarEventWithRetry(w, r, user, srcCalID, srcUID, destPath, overwrite, maxResourceStateRetries)
-}
-
-func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, srcCalID int64, srcUID, destPath string, overwrite bool, retries int) {
-	aclGuard, err := h.aclGuard(r.Context(), user, srcPath(r), destPath)
+func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, req copyMoveRequest, srcCalID int64, srcUID string, retries int) {
+	user := req.user
+	aclGuard, err := h.aclGuard(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
 	}
-	sourceParent := path.Dir(srcPath(r))
-	srcAccess, err := h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, path.Clean(r.URL.Path))
+	sourceParent := path.Dir(req.srcPath)
+	srcAccess, err := h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, req.srcPath)
 	if err != nil {
 		if errors.Is(err, errForbidden) {
 			http.Error(w, "source not found", http.StatusNotFound)
@@ -624,85 +478,49 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 		http.Error(w, "source event not found", http.StatusNotFound)
 		return
 	}
-	if !h.requireLocks(w, r, "source is locked", path.Clean(r.URL.Path), sourceParent) {
+	if !h.requireLocks(w, r, "source is locked", req.srcPath, sourceParent) {
 		return
 	}
 	if !h.requirePreconditions(w, r, eventValidators(src)) {
 		return
 	}
 
-	destCalID, destResourceName, destMatched, err := h.parseCalendarResourcePath(r.Context(), user, destPath)
-	if err != nil || !destMatched {
-		if writeStoreUnavailable(w, err) {
-			return
-		}
-		http.Error(w, "invalid destination", http.StatusForbidden)
+	dest, ok := h.resolveCalendarDestination(w, r, req, src, moveOverwritePrivileges(req.destPath))
+	if !ok {
 		return
 	}
-	if destinationNameRefused(destResourceName, eventResourceName(*src)) {
-		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
+	if !h.requireLocks(w, r, "destination is locked", req.destPath, path.Dir(req.destPath)) {
 		return
 	}
-
-	existing, err := h.store.Events.GetByResourceName(r.Context(), destCalID, destResourceName)
+	if srcCalID == dest.id && eventResourceName(*src) == dest.name {
+		writeSameResourceTransfer(w, req.overwrite, "")
+		return
+	}
+	existingByUID, err := h.store.Events.GetByUID(r.Context(), dest.id, src.UID)
 	if err != nil {
 		writeServerFailure(w, err, "failed to load destination event")
 		return
 	}
-	loadPrivilege := "bind"
-	loadPrivilegePath := path.Dir(destPath)
-	if existing != nil {
-		loadPrivilege = "unbind"
-	}
-	destCal, err := h.loadCalendarWithPrivilege(r.Context(), user, destCalID, loadPrivilegePath, loadPrivilege)
-	if err != nil {
-		h.writeCalendarDestinationRefusal(w, r, user, destCalID, destPath, existing, requirePrivilegeAt(err, loadPrivilegePath, loadPrivilege))
+	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcCalID, eventResourceName(*existingByUID), eventResourceName(*src), dest.name) {
+		writeCalDAVUIDConflict(w, calendarObjectConflictHref(dest.id, existingByUID))
 		return
 	}
-	if err := h.requireCalendarDestinationWritePrivileges(r.Context(), user, destCal, destPath, existing); err != nil {
-		h.writeCalendarDestinationRefusal(w, r, user, destCalID, destPath, existing, err)
-		return
-	}
-	if !h.requireLocks(w, r, "destination is locked", destPath, path.Dir(destPath)) {
-		return
-	}
-	sameResource := srcCalID == destCalID && eventResourceName(*src) == destResourceName
-	if sameResource {
-		if !overwrite {
-			http.Error(w, "destination exists", http.StatusPreconditionFailed)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	existingByUID, err := h.store.Events.GetByUID(r.Context(), destCalID, src.UID)
-	if err != nil {
-		writeServerFailure(w, err, "failed to load destination event")
-		return
-	}
-	if existingByUID != nil {
-		sameSource := destCalID == srcCalID && existingByUID.UID == src.UID && eventResourceName(*existingByUID) == eventResourceName(*src)
-		if !sameSource && eventResourceName(*existingByUID) != destResourceName {
-			writeCalDAVUIDConflict(w, calendarObjectConflictHref(destCalID, existingByUID))
-			return
-		}
-	}
-	if existing != nil && !overwrite {
+	if dest.existing != nil && !req.overwrite {
 		http.Error(w, "destination exists", http.StatusPreconditionFailed)
 		return
 	}
-	validated, fault := validateTransferredCalendarObject(src.RawICAL, destCal, nil)
+	validated, fault := validateTransferredCalendarObject(src.RawICAL, dest.access, nil)
 	if fault != nil {
 		writeCalendarObjectFault(w, fault)
 		return
 	}
 
-	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, srcPath(r), destPath)
+	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve resource state paths")
 		return
 	}
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, srcPath(r), path.Dir(srcPath(r)), destPath, path.Dir(destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.srcPath, sourceParent, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
@@ -713,10 +531,10 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 		SourceUID:               src.UID,
 		SourceResourceName:      eventResourceName(*src),
 		ExpectedSourceETag:      src.ETag,
-		DestinationCalendarID:   destCalID,
-		DestinationResourceName: destResourceName,
-		ExpectedDestination:     calendarObjectTransferState(existing),
-		Overwrite:               overwrite,
+		DestinationCalendarID:   dest.id,
+		DestinationResourceName: dest.name,
+		ExpectedDestination:     calendarObjectTransferState(dest.existing),
+		Overwrite:               req.overwrite,
 		ExpectedACL:             aclGuard,
 		RawICAL:                 validated.Body,
 		Metadata:                &validated.Analysis.Metadata,
@@ -726,27 +544,20 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
-			retriedUID, ok := h.retriedMember(w, r, user, srcCalID, srcPath(r), h.parseCalendarResourcePath)
+			retriedUID, ok := h.retriedMember(w, r, user, srcCalID, req.srcPath, h.parseCalendarResourcePath)
 			if !ok {
 				return
 			}
-			h.moveCalendarEventWithRetry(w, r, user, srcCalID, retriedUID, destPath, overwrite, retries-1)
+			h.moveCalendarEvent(w, r, req, srcCalID, retriedUID, retries-1)
 			return
 		}
-		if h.writeCalendarTransferError(w, r, err, result, destCalID, destResourceName, src.UID) {
+		if h.writeCalendarTransferError(w, r, err, result, dest.id, dest.name, src.UID) {
 			return
 		}
 		writeServerFailure(w, err, "failed to move event")
 		return
 	}
-
-	if result != nil && !result.Created {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		location, _ := createdMemberLocation(destPath)
-		w.Header().Set("Location", location)
-		w.WriteHeader(http.StatusCreated)
-	}
+	writeTransferResult(w, result != nil && !result.Created, req.destPath)
 }
 
 func calendarObjectTransferState(event *store.Event) store.CalendarObjectTransferState {
@@ -754,6 +565,59 @@ func calendarObjectTransferState(event *store.Event) store.CalendarObjectTransfe
 		return store.CalendarObjectTransferState{}
 	}
 	return store.CalendarObjectTransferState{Exists: true, UID: event.UID, ETag: event.ETag}
+}
+
+// writeSameResourceTransfer answers a COPY or MOVE whose source and
+// destination are one resource: 412 without Overwrite, else 204. etag, when
+// not empty, is sent as ETag (COPY only; MOVE passes "").
+func writeSameResourceTransfer(w http.ResponseWriter, overwrite bool, etag string) {
+	if !overwrite {
+		http.Error(w, "destination exists", http.StatusPreconditionFailed)
+		return
+	}
+	if etag != "" {
+		w.Header().Set("ETag", fmt.Sprintf(`"%s"`, etag))
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeTransferResult answers a COPY or MOVE that wrote: 204 when it replaced
+// the destination, else 201 with the new member's Location.
+func writeTransferResult(w http.ResponseWriter, replaced bool, destPath string) {
+	if replaced {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	location, _ := createdMemberLocation(destPath)
+	w.Header().Set("Location", location)
+	w.WriteHeader(http.StatusCreated)
+}
+
+// transferUIDHeldElsewhere reports whether the resource holding the source's
+// UID in the destination collection is neither the source itself (same
+// collection, same name) nor the destination being written.
+func transferUIDHeldElsewhere(sameCollection bool, holderName, srcName, destName string) bool {
+	return !(sameCollection && holderName == srcName) && holderName != destName
+}
+
+// writeCommonTransferError answers the store errors a member COPY or MOVE
+// meets alike for both kinds, and reports whether err was one.
+func writeCommonTransferError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrPreconditionFailed):
+		http.Error(w, "destination exists", http.StatusPreconditionFailed)
+	case errors.Is(err, store.ErrResourceStateChanged):
+		http.Error(w, "resource changed while transferring; retry the request", http.StatusConflict)
+	case errors.Is(err, store.ErrLockConflict):
+		writeLocked(w)
+	case errors.Is(err, store.ErrDeadPropertyQuota):
+		// RFC 4918 §11.5: the transfer's dead properties would pass the
+		// per-resource quotas, which the server lacks the space to record.
+		writeInsufficientStorage(w)
+	default:
+		return false
+	}
+	return true
 }
 
 func (h *DavServer) writeCalendarTransferError(w http.ResponseWriter, r *http.Request, err error, result *store.CalendarObjectTransferResult, calendarID int64, resourceName, uid string) bool {
@@ -765,28 +629,20 @@ func (h *DavServer) writeCalendarTransferError(w http.ResponseWriter, r *http.Re
 		}
 		h.writeCalendarCopyMoveConflict(w, r, calendarID, resourceName, uid)
 		return true
-	case errors.Is(err, store.ErrPreconditionFailed):
-		http.Error(w, "destination exists", http.StatusPreconditionFailed)
-		return true
-	case errors.Is(err, store.ErrResourceStateChanged):
-		http.Error(w, "resource changed while transferring; retry the request", http.StatusConflict)
-		return true
-	case errors.Is(err, store.ErrLockConflict):
-		writeLocked(w)
-		return true
 	case errors.Is(err, store.ErrConflict):
 		h.writeCalendarCopyMoveConflict(w, r, calendarID, resourceName, uid)
 		return true
-	case errors.Is(err, store.ErrDeadPropertyQuota):
-		// RFC 4918 §11.5: the copy's dead properties would pass the
-		// per-resource quotas, which the server lacks the space to record.
-		writeInsufficientStorage(w)
-		return true
-	default:
-		return false
 	}
+	return writeCommonTransferError(w, err)
 }
 
+func (h *DavServer) writeContactTransferError(w http.ResponseWriter, r *http.Request, err error, bookID int64, resourceName, uid string) bool {
+	if errors.Is(err, store.ErrConflict) {
+		h.writeContactCopyMoveConflict(w, r, bookID, resourceName, uid)
+		return true
+	}
+	return writeCommonTransferError(w, err)
+}
 func (h *DavServer) writeCalendarCopyMoveConflict(w http.ResponseWriter, r *http.Request, calendarID int64, resourceName, uid string) {
 	existing, resourceErr := h.store.Events.GetByResourceName(r.Context(), calendarID, resourceName)
 	byUID, uidErr := h.store.Events.GetByUID(r.Context(), calendarID, uid)
@@ -807,12 +663,9 @@ func (h *DavServer) writeCalendarCopyMoveConflict(w http.ResponseWriter, r *http
 	writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, conflict))
 }
 
-func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, user *store.User, srcBookID int64, srcUID, destPath string, overwrite bool) {
-	h.moveContactWithRetry(w, r, user, srcBookID, srcUID, destPath, overwrite, maxResourceStateRetries)
-}
-
-func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, srcBookID int64, srcUID, destPath string, overwrite bool, retries int) {
-	aclGuard, err := h.aclGuard(r.Context(), user, srcPath(r), destPath)
+func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copyMoveRequest, srcBookID int64, srcUID string, retries int) {
+	user := req.user
+	aclGuard, err := h.aclGuard(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
@@ -825,9 +678,8 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "source not found", http.StatusNotFound)
 		return
 	}
-	sourcePath := path.Clean(r.URL.Path)
-	sourceParent := path.Dir(sourcePath)
-	if err := h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, sourcePath); err != nil {
+	sourceParent := path.Dir(req.srcPath)
+	if err := h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, req.srcPath); err != nil {
 		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, sourceParent, "unbind"))
 		return
 	}
@@ -844,138 +696,79 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "source contact not found", http.StatusNotFound)
 		return
 	}
-	if !h.requireLocks(w, r, "source is locked", sourcePath, sourceParent) {
+	if !h.requireLocks(w, r, "source is locked", req.srcPath, sourceParent) {
 		return
 	}
 
 	if !h.requirePreconditions(w, r, contactValidators(src)) {
 		return
 	}
-	destBookID, destResourceName, destMatched, err := h.parseAddressBookResourcePath(r.Context(), user, destPath)
-	if err != nil || !destMatched {
-		if writeStoreUnavailable(w, err) {
-			return
-		}
-		http.Error(w, "invalid destination", http.StatusForbidden)
+	dest, ok := h.resolveContactDestination(w, r, req, src, moveOverwritePrivileges(req.destPath))
+	if !ok {
 		return
 	}
-	if destinationNameRefused(destResourceName, contactResourceName(*src)) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
-		return
-	}
-	destBook, err := h.getAddressBook(r.Context(), destBookID)
-	if err != nil {
-		if writeStoreUnavailable(w, err) {
-			return
-		}
-		http.Error(w, "destination not found", http.StatusNotFound)
-		return
-	}
-
-	existingByName, err := h.store.Contacts.GetByResourceName(r.Context(), destBookID, destResourceName)
-	if err != nil {
-		writeServerFailure(w, err, "failed to load destination contact")
-		return
-	}
-	if !h.authorizeAddressBookDestination(w, r, user, destBook, destPath, existingByName, privilegeAt{"unbind", path.Dir(destPath)}) {
-		return
-	}
-	if !h.requireLocks(w, r, "destination is locked", destPath, path.Dir(destPath)) {
+	if !h.requireLocks(w, r, "destination is locked", req.destPath, path.Dir(req.destPath)) {
 		return
 	}
 	if int64(len(src.RawVCard)) > maxDAVBodyBytes {
 		writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, conditionMaxResourceSize)
 		return
 	}
-	sameResource := srcBookID == destBookID && contactResourceName(*src) == destResourceName
-	if sameResource {
-		if !overwrite {
-			http.Error(w, "destination exists", http.StatusPreconditionFailed)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+	if srcBookID == dest.id && contactResourceName(*src) == dest.name {
+		writeSameResourceTransfer(w, req.overwrite, "")
 		return
 	}
-	if existingByName != nil && !overwrite {
+	if dest.existing != nil && !req.overwrite {
 		http.Error(w, "destination exists", http.StatusPreconditionFailed)
 		return
 	}
-	existingByUID, err := h.store.Contacts.GetByUID(r.Context(), destBookID, src.UID)
+	existingByUID, err := h.store.Contacts.GetByUID(r.Context(), dest.id, src.UID)
 	if err != nil {
 		writeServerFailure(w, err, "failed to load destination contact")
 		return
 	}
-	if existingByUID != nil {
-		sameSource := destBookID == srcBookID && existingByUID.UID == src.UID && contactResourceName(*existingByUID) == contactResourceName(*src)
-		if !sameSource && contactResourceName(*existingByUID) != destResourceName {
-			conflictHref := addressObjectConflictHref(destBookID, contactResourceName(*existingByUID))
-			writeCardDAVUIDConflict(w, conflictHref)
-			return
-		}
+	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcBookID, contactResourceName(*existingByUID), contactResourceName(*src), dest.name) {
+		writeCardDAVUIDConflict(w, addressObjectConflictHref(dest.id, contactResourceName(*existingByUID)))
+		return
 	}
 
-	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, srcPath(r), destPath)
+	fromStatePath, toStatePath, err := h.moveStatePaths(r.Context(), user, req.srcPath, req.destPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve resource state paths")
 		return
 	}
 	replacedUID := ""
-	if existingByName != nil {
-		replacedUID = existingByName.UID
+	if dest.existing != nil {
+		replacedUID = dest.existing.UID
 	}
 	expected := store.ContactTransferExpectation{
 		Source:      store.ContactDAVResourceState(src),
-		Destination: store.ContactDAVResourceState(existingByName),
+		Destination: store.ContactDAVResourceState(dest.existing),
 		ACL:         aclGuard,
-		Overwrite:   overwrite,
+		Overwrite:   req.overwrite,
 	}
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, srcPath(r), path.Dir(srcPath(r)), destPath, path.Dir(destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.srcPath, sourceParent, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
 	defer invalidateDAVRequestState(r.Context())
-	if err := h.store.MoveContactAndState(r.Context(), srcBookID, destBookID, src.UID, destResourceName, fromStatePath, toStatePath, replacedUID,
+	if err := h.store.MoveContactAndState(r.Context(), srcBookID, dest.id, src.UID, dest.name, fromStatePath, toStatePath, replacedUID,
 		expected, lockPreconditions); err != nil {
-		if errors.Is(err, store.ErrLockConflict) {
-			writeLocked(w)
-			return
-		}
-		if errors.Is(err, store.ErrConflict) {
-			h.writeContactCopyMoveConflict(w, r, destBookID, destResourceName, src.UID)
-			return
-		}
-		if errors.Is(err, store.ErrResourceStateChanged) {
-			if retries > 0 {
-				retriedUID, ok := h.retriedMember(w, r, user, srcBookID, srcPath(r), h.parseAddressBookResourcePath)
-				if !ok {
-					return
-				}
-				h.moveContactWithRetry(w, r, user, srcBookID, retriedUID, destPath, overwrite, retries-1)
+		if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
+			retriedUID, ok := h.retriedMember(w, r, user, srcBookID, req.srcPath, h.parseAddressBookResourcePath)
+			if !ok {
 				return
 			}
-			http.Error(w, "resource changed; retry the request", http.StatusConflict)
+			h.moveContact(w, r, req, srcBookID, retriedUID, retries-1)
 			return
 		}
-		if errors.Is(err, store.ErrPreconditionFailed) {
-			http.Error(w, "resource state changed", http.StatusPreconditionFailed)
-			return
-		}
-		if errors.Is(err, store.ErrDeadPropertyQuota) {
-			// RFC 4918 §11.5, as for a contact COPY.
-			writeInsufficientStorage(w)
+		if h.writeContactTransferError(w, r, err, dest.id, dest.name, src.UID) {
 			return
 		}
 		writeServerFailure(w, err, "failed to move contact")
 		return
 	}
-
-	if existingByName != nil {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		location, _ := createdMemberLocation(destPath)
-		w.Header().Set("Location", location)
-		w.WriteHeader(http.StatusCreated)
-	}
+	writeTransferResult(w, dest.existing != nil, req.destPath)
 }
 
 func (h *DavServer) writeContactCopyMoveConflict(w http.ResponseWriter, r *http.Request, addressBookID int64, resourceName, uid string) {
@@ -998,101 +791,185 @@ func (h *DavServer) writeContactCopyMoveConflict(w http.ResponseWriter, r *http.
 	writeCardDAVUIDConflict(w, addressObjectConflictHref(addressBookID, contactResourceName(*conflict)))
 }
 
-// writeCalendarDestinationRefusal answers a COPY or MOVE refused on its
-// destination. A principal that may not read an existing destination is
-// answered as for an absent one, as a PUT to it would be.
-func (h *DavServer) writeCalendarDestinationRefusal(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, destPath string, existing *store.Event, refusal error) {
-	if existing != nil {
-		refusal = h.existingObjectWriteRefusal(r.Context(), user, destPath, refusal, func() error {
-			return h.calendarMemberBindRefusal(r.Context(), user, calendarID, destPath)
-		})
-	}
-	_ = writePrivilegeRequirementError(w, refusal)
-}
-
 // privilegeAt names a privilege and the path it is needed on.
 type privilegeAt struct {
 	privilege, path string
 }
 
-// authorizeAddressBookDestination checks the privileges RFC 3744 Appendix B
-// makes a COPY or MOVE need on its destination in book, as calendars check
-// them, and answers a refusal: DAV:bind on the collection for an absent
-// destination, and for an existing one first overwrite, which is
-// DAV:write-content, DAV:write-properties and DAV:read on the destination for
-// a COPY and DAV:unbind on the collection for a MOVE, then DAV:bind and
-// DAV:unbind on the collection. A principal that may not read an existing destination is
-// answered as for an absent one.
-func (h *DavServer) authorizeAddressBookDestination(w http.ResponseWriter, r *http.Request, user *store.User, book *store.AddressBook, destPath string, existing *store.Contact, overwrite ...privilegeAt) bool {
-	needed := []privilegeAt{{"bind", path.Dir(destPath)}}
-	if existing != nil {
-		needed = overwrite
+// privilegeCheck decides one privilege at one path for a fixed principal and
+// collection.
+type privilegeCheck func(path, privilege string) error
+
+func (h *DavServer) calendarCheck(ctx context.Context, user *store.User, cal *store.CalendarAccess) privilegeCheck {
+	return func(privilegePath, privilege string) error {
+		return h.requireCalendarPrivilege(ctx, user, &cal.Calendar, privilegePath, privilege)
 	}
-	var refusal error
+}
+
+func (h *DavServer) addressBookCheck(ctx context.Context, user *store.User, book *store.AddressBook) privilegeCheck {
+	return func(privilegePath, privilege string) error {
+		return h.requireAddressBookPrivilege(ctx, user, book, privilegePath, privilege)
+	}
+}
+
+// firstPrivilegeRefusal is the refusal of the first of needed that require
+// denies, or nil.
+func firstPrivilegeRefusal(needed []privilegeAt, require privilegeCheck) error {
 	for _, need := range needed {
-		if err := h.requireAddressBookPrivilege(r.Context(), user, book, need.path, need.privilege); err != nil {
-			refusal = requirePrivilegeAt(err, need.path, need.privilege)
-			break
+		if err := require(need.path, need.privilege); err != nil {
+			return requirePrivilegeAt(err, need.path, need.privilege)
 		}
 	}
-	if refusal == nil {
-		refusal = h.requireAddressBookDestinationWritePrivileges(r.Context(), user, book, destPath, existing)
+	return nil
+}
+
+// memberBindRefusal is the refusal a write creating the member at cleanPath
+// meets: DAV:bind on its collection, or nil.
+func memberBindRefusal(cleanPath string, require privilegeCheck) error {
+	return firstPrivilegeRefusal([]privilegeAt{{"bind", path.Dir(cleanPath)}}, require)
+}
+
+// destinationWriteRefusal is memberBindRefusal plus DAV:unbind on the
+// collection when the destination exists.
+func destinationWriteRefusal(destPath string, replaces bool, require privilegeCheck) error {
+	parentPath := path.Dir(destPath)
+	needed := []privilegeAt{{"bind", parentPath}}
+	if replaces {
+		needed = append(needed, privilegeAt{"unbind", parentPath})
 	}
-	if refusal == nil {
-		return true
-	}
-	if existing != nil {
-		refusal = h.existingObjectWriteRefusal(r.Context(), user, destPath, refusal, func() error {
-			return h.addressBookMemberBindRefusal(r.Context(), user, book, destPath)
-		})
+	return firstPrivilegeRefusal(needed, require)
+}
+
+// copyOverwritePrivileges is what a COPY onto an existing destination needs
+// first (RFC 3744 Appendix B): it replaces the destination's body and
+// properties, and needs DAV:read on it too.
+func copyOverwritePrivileges(destPath string) []privilegeAt {
+	return []privilegeAt{{"write-content", destPath}, {"write-properties", destPath}, {"read", destPath}}
+}
+
+// moveOverwritePrivileges is what a MOVE onto an existing destination needs
+// first: DAV:unbind on its collection.
+func moveOverwritePrivileges(destPath string) []privilegeAt {
+	return []privilegeAt{{"unbind", path.Dir(destPath)}}
+}
+
+// writeDestinationRefusal answers a refused COPY/MOVE destination; for an
+// existing one a principal that cannot read it is answered as for an absent
+// one, as a PUT to it would be.
+func (h *DavServer) writeDestinationRefusal(w http.ResponseWriter, r *http.Request, user *store.User, destPath string, replaces bool, refusal error, bindRefusal func() error) {
+	if replaces {
+		refusal = h.existingObjectWriteRefusal(r.Context(), user, destPath, refusal, bindRefusal)
 	}
 	_ = writePrivilegeRequirementError(w, refusal)
-	return false
 }
 
-// addressBookMemberBindRefusal is the refusal a write creating the member at
-// cleanPath meets: DAV:bind on its address book, or nil when user holds it.
-func (h *DavServer) addressBookMemberBindRefusal(ctx context.Context, user *store.User, book *store.AddressBook, cleanPath string) error {
-	parentPath := path.Dir(cleanPath)
-	if err := h.requireAddressBookPrivilege(ctx, user, book, parentPath, "bind"); err != nil {
-		return requirePrivilegeAt(err, parentPath, "bind")
-	}
-	return nil
+type calendarDestination struct {
+	id       int64
+	name     string
+	access   *store.CalendarAccess
+	existing *store.Event
 }
 
-func (h *DavServer) requireAddressBookDestinationWritePrivileges(ctx context.Context, user *store.User, book *store.AddressBook, cleanPath string, existing *store.Contact) error {
-	parentPath := path.Dir(cleanPath)
-	if err := h.requireAddressBookPrivilege(ctx, user, book, parentPath, "bind"); err != nil {
-		return requirePrivilegeAt(err, parentPath, "bind")
+// resolveCalendarDestination resolves and authorizes the calendar destination
+// of a COPY or MOVE of src, answering the request itself when it refuses. RFC
+// 3744 Appendix B has an absent destination need DAV:bind on its collection,
+// and an existing one first overwrite, then DAV:bind and DAV:unbind on the
+// collection.
+func (h *DavServer) resolveCalendarDestination(w http.ResponseWriter, r *http.Request, req copyMoveRequest, src *store.Event, overwrite []privilegeAt) (calendarDestination, bool) {
+	ctx, user := r.Context(), req.user
+	id, name, matched, err := h.parseCalendarResourcePath(ctx, user, req.destPath)
+	if err != nil || !matched {
+		if writeStoreUnavailable(w, err) {
+			return calendarDestination{}, false
+		}
+		http.Error(w, "invalid destination", http.StatusForbidden)
+		return calendarDestination{}, false
 	}
-	if existing == nil {
-		return nil
+	if destinationNameRefused(name, eventResourceName(*src)) {
+		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
+		return calendarDestination{}, false
 	}
-	if err := h.requireAddressBookPrivilege(ctx, user, book, parentPath, "unbind"); err != nil {
-		return requirePrivilegeAt(err, parentPath, "unbind")
+	existing, err := h.store.Events.GetByResourceName(ctx, id, name)
+	if err != nil {
+		writeServerFailure(w, err, "failed to load destination event")
+		return calendarDestination{}, false
 	}
-	return nil
+	replaces := existing != nil
+	bindRefusal := func() error { return h.calendarMemberBindRefusal(ctx, user, id, req.destPath) }
+	needed := []privilegeAt{{"bind", path.Dir(req.destPath)}}
+	if replaces {
+		needed = overwrite
+	}
+	access, err := h.loadCalendarWithPrivilege(ctx, user, id, needed[0].path, needed[0].privilege)
+	if err != nil {
+		h.writeDestinationRefusal(w, r, user, req.destPath, replaces, requirePrivilegeAt(err, needed[0].path, needed[0].privilege), bindRefusal)
+		return calendarDestination{}, false
+	}
+	check := h.calendarCheck(ctx, user, access)
+	refusal := firstPrivilegeRefusal(needed[1:], check)
+	if refusal == nil {
+		refusal = destinationWriteRefusal(req.destPath, replaces, check)
+	}
+	if refusal != nil {
+		h.writeDestinationRefusal(w, r, user, req.destPath, replaces, refusal, bindRefusal)
+		return calendarDestination{}, false
+	}
+	return calendarDestination{id: id, name: name, access: access, existing: existing}, true
 }
 
-func (h *DavServer) requireCalendarDestinationWritePrivileges(ctx context.Context, user *store.User, cal *store.CalendarAccess, cleanPath string, existing *store.Event) error {
-	parentPath := path.Dir(cleanPath)
-	if err := h.requireCalendarPrivilege(ctx, user, &cal.Calendar, parentPath, "bind"); err != nil {
-		return requirePrivilegeAt(err, parentPath, "bind")
-	}
-	if existing == nil {
-		return nil
-	}
-	if err := h.requireCalendarPrivilege(ctx, user, &cal.Calendar, parentPath, "unbind"); err != nil {
-		return requirePrivilegeAt(err, parentPath, "unbind")
-	}
-	return nil
+type contactDestination struct {
+	id       int64
+	name     string
+	book     *store.AddressBook
+	existing *store.Contact
 }
 
-func srcPath(r *http.Request) string {
-	if r == nil || r.URL == nil {
-		return ""
+// resolveContactDestination is resolveCalendarDestination for an address
+// book destination, checked as calendars check theirs.
+func (h *DavServer) resolveContactDestination(w http.ResponseWriter, r *http.Request, req copyMoveRequest, src *store.Contact, overwrite []privilegeAt) (contactDestination, bool) {
+	ctx, user := r.Context(), req.user
+	id, name, matched, err := h.parseAddressBookResourcePath(ctx, user, req.destPath)
+	if err != nil || !matched {
+		if writeStoreUnavailable(w, err) {
+			return contactDestination{}, false
+		}
+		http.Error(w, "invalid destination", http.StatusForbidden)
+		return contactDestination{}, false
 	}
-	return path.Clean(r.URL.Path)
+	if destinationNameRefused(name, contactResourceName(*src)) {
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
+		return contactDestination{}, false
+	}
+	book, err := h.getAddressBook(ctx, id)
+	if err != nil {
+		if writeStoreUnavailable(w, err) {
+			return contactDestination{}, false
+		}
+		http.Error(w, "destination not found", http.StatusNotFound)
+		return contactDestination{}, false
+	}
+	existing, err := h.store.Contacts.GetByResourceName(ctx, id, name)
+	if err != nil {
+		writeServerFailure(w, err, "failed to load destination contact")
+		return contactDestination{}, false
+	}
+	replaces := existing != nil
+	needed := []privilegeAt{{"bind", path.Dir(req.destPath)}}
+	if replaces {
+		needed = overwrite
+	}
+	check := h.addressBookCheck(ctx, user, book)
+	refusal := firstPrivilegeRefusal(needed, check)
+	if refusal == nil {
+		refusal = destinationWriteRefusal(req.destPath, replaces, check)
+	}
+	if refusal != nil {
+		h.writeDestinationRefusal(w, r, user, req.destPath, replaces, refusal, func() error {
+			return h.addressBookMemberBindRefusal(ctx, user, book, req.destPath)
+		})
+		return contactDestination{}, false
+	}
+	return contactDestination{id: id, name: name, book: book, existing: existing}, true
 }
 
 func newCopyETag(raw string, destinationID int64) string {

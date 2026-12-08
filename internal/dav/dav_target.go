@@ -28,6 +28,11 @@ type davTarget struct {
 	Valid         bool
 }
 
+// isCalendarCollection reports whether t names a calendar collection.
+func (t davTarget) isCalendarCollection() bool {
+	return t.Valid && t.Domain == davPathCalendar && !t.Resource && t.CollectionSegment != ""
+}
+
 // parseDAVTarget and parsedDAVTarget take a decoded path, such as
 // r.URL.Path; a DAV:href from a body goes through normalizeDAVHref first.
 func parseDAVTarget(rawPath string) davTarget {

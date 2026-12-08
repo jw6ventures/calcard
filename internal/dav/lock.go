@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	defaultLockTimeout = 3600      // 1 hour
-	maxLockTimeout     = 86400 * 7 // 1 week
+	defaultLockTimeout = time.Hour
+	maxLockTimeout     = 7 * 24 * time.Hour
 )
 
 // conditionLockTokenMatchesRequestURI is the RFC 4918 precondition for a lock
@@ -36,7 +36,7 @@ func generateLockToken() string {
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func parseLockTimeout(header string) int {
+func parseLockTimeout(header string) time.Duration {
 	if header == "" {
 		return defaultLockTimeout
 	}
@@ -44,10 +44,10 @@ func parseLockTimeout(header string) int {
 		part = strings.TrimSpace(part)
 		if strings.HasPrefix(part, "Second-") {
 			if secs, err := strconv.Atoi(strings.TrimPrefix(part, "Second-")); err == nil && secs > 0 {
-				if secs > maxLockTimeout {
+				if secs > int(maxLockTimeout/time.Second) {
 					return maxLockTimeout
 				}
-				return secs
+				return time.Duration(secs) * time.Second
 			}
 		}
 		if part == "Infinite" {
@@ -114,7 +114,7 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 	}
 	createsMember := !targetExists && target.Valid && target.Resource
 	timeout := parseLockTimeout(r.Header.Get("Timeout"))
-	expiresAt := time.Now().Add(time.Duration(timeout) * time.Second)
+	expiresAt := time.Now().Add(timeout)
 
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
@@ -131,19 +131,9 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var info lockInfo
-	if err := safeUnmarshalXML(body, &info); err != nil {
-		http.Error(w, "invalid lock request", http.StatusBadRequest)
+	info, scope, ok := readLockInfo(w, body)
+	if !ok {
 		return
-	}
-	if info.LockType.Write == nil || (info.LockScope.Exclusive == nil && info.LockScope.Shared == nil) {
-		http.Error(w, "invalid lock request", http.StatusBadRequest)
-		return
-	}
-
-	scope := "exclusive"
-	if info.LockScope.Shared != nil {
-		scope = "shared"
 	}
 	// Some clients resend the lockinfo body when they refresh. As a leniency
 	// RFC 4918 does not ask for, a LOCK with a body that submits the
@@ -164,31 +154,20 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lockType := "write"
-
-	ownerInfo := ""
-	if info.Owner != nil {
-		if info.Owner.Href != "" {
-			ownerInfo = info.Owner.Href
-		} else {
-			ownerInfo = info.Owner.Text
-		}
-	}
-
 	token := generateLockToken()
 	newLock := store.Lock{
 		Token:          token,
 		ResourcePath:   canonicalPath,
 		UserID:         user.ID,
 		LockScope:      scope,
-		LockType:       lockType,
+		LockType:       "write",
 		Depth:          depth,
-		OwnerInfo:      ownerInfo,
-		TimeoutSeconds: timeout,
+		OwnerInfo:      ownerInfoText(info.Owner),
+		TimeoutSeconds: int(timeout / time.Second),
 		ExpiresAt:      expiresAt,
+
+		ExpectedTargetExists: &targetExists,
 	}
-	expectedExists := targetExists
-	newLock.ExpectedTargetExists = &expectedExists
 	if err := h.populateLockExpectation(r.Context(), user, cleanPath, targetState, &newLock); err != nil {
 		writeServerFailure(w, err, "failed to resolve lock target state")
 		return
@@ -199,17 +178,12 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 	// store re-checks the collection's locks as it creates this one.
 	var membershipPreconditions []store.LockPrecondition
 	if createsMember {
-		if !h.requireLock(w, r, path.Dir(cleanPath), "resource is locked") {
+		if !h.requireLock(w, r, path.Dir(cleanPath)) {
 			return
 		}
-		if membershipPreconditions, ok = h.writeLockPreconditions(w, r, path.Dir(cleanPath)); !ok {
+		if membershipPreconditions, ok = h.requireLockPreconditions(w, r, path.Dir(cleanPath)); !ok {
 			return
 		}
-	}
-
-	status := http.StatusOK
-	if !targetExists {
-		status = http.StatusCreated
 	}
 
 	defer invalidateDAVRequestState(r.Context())
@@ -226,18 +200,49 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 		writeServerFailure(w, err, "failed to create lock")
 		return
 	}
-	if created.ResourcePath != canonicalPath {
-		status = http.StatusOK
+	status := http.StatusOK
+	if !targetExists && created.ResourcePath == canonicalPath {
+		status = http.StatusCreated
 	}
 
 	w.Header().Set("Lock-Token", "<"+token+">")
 	writeLockResponse(w, created, status)
 }
 
+// readLockInfo decodes a LOCK body (RFC 4918 §9.10.1) and answers 400 for one
+// that is not a write lock of exclusive or shared scope.
+func readLockInfo(w http.ResponseWriter, body []byte) (info lockInfo, scope string, ok bool) {
+	if err := safeUnmarshalXML(body, &info); err != nil {
+		http.Error(w, "invalid lock request", http.StatusBadRequest)
+		return info, "", false
+	}
+	if info.LockType.Write == nil || (info.LockScope.Exclusive == nil && info.LockScope.Shared == nil) {
+		http.Error(w, "invalid lock request", http.StatusBadRequest)
+		return info, "", false
+	}
+	scope = "exclusive"
+	if info.LockScope.Shared != nil {
+		scope = "shared"
+	}
+	return info, scope, true
+}
+
+// ownerInfoText is what a lock records for DAV:owner: the href when one is
+// given, else the text.
+func ownerInfoText(owner *lockOwner) string {
+	if owner == nil {
+		return ""
+	}
+	if owner.Href != "" {
+		return owner.Href
+	}
+	return owner.Text
+}
+
 // refreshLock answers a LOCK without a body: RFC 4918 §9.10.2 makes it a
 // refresh of the one lock its If header submits, sent to a resource within
 // that lock's scope.
-func (h *DavServer) refreshLock(w http.ResponseWriter, r *http.Request, user *store.User, canonicalPath string, timeout int, expiresAt time.Time) {
+func (h *DavServer) refreshLock(w http.ResponseWriter, r *http.Request, user *store.User, canonicalPath string, timeout time.Duration, expiresAt time.Time) {
 	token := h.parseIfHeader(r).firstLockToken()
 	if token == "" {
 		http.Error(w, "a LOCK without a body refreshes a lock, and its If header names no lock token", http.StatusBadRequest)
@@ -272,9 +277,9 @@ func (h *DavServer) refreshLock(w http.ResponseWriter, r *http.Request, user *st
 // lockroot still the lock's own root. A lock an UNLOCK or its expiry removed
 // after it was found names no lock by the time it is refreshed, which §9.10.6
 // answers as for a token out of scope.
-func (h *DavServer) writeLockRefresh(w http.ResponseWriter, r *http.Request, token string, timeout int, expiresAt time.Time) {
+func (h *DavServer) writeLockRefresh(w http.ResponseWriter, r *http.Request, token string, timeout time.Duration, expiresAt time.Time) {
 	defer invalidateDAVRequestState(r.Context())
-	refreshed, err := h.store.Locks.Refresh(r.Context(), token, timeout, expiresAt)
+	refreshed, err := h.store.Locks.Refresh(r.Context(), token, int(timeout/time.Second), expiresAt)
 	if errors.Is(err, store.ErrNotFound) {
 		writeDAVError(w, http.StatusPreconditionFailed, conditionLockTokenMatchesRequestURI)
 		return

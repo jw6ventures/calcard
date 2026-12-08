@@ -89,8 +89,7 @@ func (h *DavServer) prefetchLockBatchIndex(ctx context.Context, responses []resp
 	if h == nil || h.store == nil || h.store.Locks == nil {
 		return ctx, nil
 	}
-	seen := make(map[string]struct{})
-	var union []string
+	var union orderedSet
 	for i := range responses {
 		if len(responses[i].Propstat) == 0 {
 			continue
@@ -101,21 +100,17 @@ func (h *DavServer) prefetchLockBatchIndex(ctx context.Context, responses []resp
 		}
 		_, paths := h.lockLookupPathsForResource(ctx, resourcePath)
 		for _, p := range paths {
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			union = append(union, p)
+			union.add(p)
 		}
 	}
-	if len(union) == 0 {
+	if len(union.items) == 0 {
 		return ctx, nil
 	}
-	locks, err := h.store.Locks.ListByResources(ctx, union)
+	locks, err := h.store.Locks.ListByResources(ctx, union.items)
 	if err != nil {
 		return nil, err
 	}
-	return withLockBatchIndex(ctx, newLockBatchIndex(union, locks)), nil
+	return withLockBatchIndex(ctx, newLockBatchIndex(union.items, locks)), nil
 }
 
 // sameLockRoot reports whether a lock stored at lockPath is rooted at the
@@ -142,25 +137,17 @@ func ancestorPaths(p string) []string {
 }
 
 func lockLookupPaths(canonicalPath string) []string {
-	seen := map[string]struct{}{}
-	var paths []string
-	addPath := func(p string) {
-		p = cleanDAVPath(p)
-		if p == "" {
-			return
+	var set orderedSet
+	add := func(p string) {
+		if p = cleanDAVPath(p); p != "" {
+			set.add(p)
 		}
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		paths = append(paths, p)
 	}
-
-	addPath(canonicalPath)
+	add(canonicalPath)
 	for _, ancestor := range ancestorPaths(canonicalPath) {
-		addPath(ancestor)
+		add(ancestor)
 	}
-	return paths
+	return set.items
 }
 
 func defaultSupportedLock() *supportedLockProp {

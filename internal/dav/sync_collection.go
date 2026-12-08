@@ -68,7 +68,7 @@ func (h *DavServer) fitSyncPage(limit int, build func(limit int) ([]response, st
 			if limit == 1 {
 				return reportAnswer{}, errMultistatusTooLarge
 			}
-			limit = max(1, min(limit-1, overflow.fitted*9/10))
+			limit = shrunkSyncLimit(limit, overflow.fitted)
 			continue
 		}
 		if err != nil {
@@ -89,7 +89,7 @@ func (h *DavServer) fitSyncPage(limit int, build func(limit int) ([]response, st
 			return reportAnswer{}, errMultistatusTooLarge
 		}
 		fitted := multistatusResponsesWithin(responses, token, maxBytes)
-		limit = max(1, min(limit-1, fitted*9/10))
+		limit = shrunkSyncLimit(limit, fitted)
 	}
 }
 
@@ -121,3 +121,7 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 	c.n += len(p)
 	return len(p), nil
 }
+
+// shrunkSyncLimit is the limit a sync page that passed the ceiling is read
+// again with: one fewer, scaled to nine tenths of what fitted.
+func shrunkSyncLimit(limit, fitted int) int { return max(1, min(limit-1, fitted*9/10)) }

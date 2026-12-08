@@ -167,3 +167,25 @@ func TestCopyWithinSameCollectionRejectsRebindingSameUID(t *testing.T) {
 		}
 	})
 }
+
+func TestTransferUIDHeldElsewhere(t *testing.T) {
+	tests := []struct {
+		name           string
+		sameCollection bool
+		holder         string
+		want           bool
+	}{
+		{"holder is the source in its own collection", true, "src", false},
+		{"holder is the destination in another collection", false, "dest", false},
+		{"holder is a third resource in another collection", false, "other", true},
+		{"holder is a third resource in the same collection", true, "other", true},
+		{"holder shares the source's name in another collection", false, "src", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := transferUIDHeldElsewhere(tt.sameCollection, tt.holder, "src", "dest"); got != tt.want {
+				t.Fatalf("transferUIDHeldElsewhere = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

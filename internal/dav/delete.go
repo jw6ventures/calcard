@@ -5,13 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"path"
-	"strings"
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
+// delete answers DELETE (RFC 4918 §9.6) of a calendar collection or a member.
 func (h *DavServer) delete(w http.ResponseWriter, r *http.Request) {
 	h.deleteWithRetry(w, r, maxResourceStateRetries)
 }
@@ -23,6 +23,7 @@ func (h *DavServer) delete(w http.ResponseWriter, r *http.Request) {
 // answers it: a refusal to answer with, answerAsAbsent=true for the request
 // to go on as for a missing member, to 404, or neither for the delete to go
 // ahead.
+//
 // holding reports what the principal holds at the path it is given: the
 // member's own ACL and its collection's at the member's path, the
 // collection's alone at the collection's. Whether the member exists is looked
@@ -138,7 +139,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 	}
 
 	cleanPath := path.Clean(r.URL.Path)
-	if target := parsedDAVTarget(r.Context(), cleanPath); target.Valid && target.Domain == davPathCalendar && !target.Resource && target.CollectionSegment != "" {
+	if target := parsedDAVTarget(r.Context(), cleanPath); target.isCalendarCollection() {
 		h.deleteCalendarCollection(w, r, user, target.CollectionSegment, cleanPath)
 		return
 	}
@@ -146,184 +147,175 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		writeResolutionError(w, err, "failed to load calendar")
 		return
 	} else if matched {
-		aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
-		if err != nil {
-			writeServerFailure(w, err, "failed to evaluate ACL")
-			return
-		}
-		refusal, answerAsAbsent, err := h.calendarMemberRemoval(r.Context(), user, calendarID, cleanPath, func() (bool, error) {
-			event, err := h.store.Events.GetByResourceName(r.Context(), calendarID, uid)
-			return event != nil, err
-		})
-		if err != nil {
-			writeServerFailure(w, err, "failed to evaluate ACL")
-			return
-		}
-		if refusal != nil {
-			_ = writePrivilegeRequirementError(w, refusal)
-			return
-		}
-		var existing *store.Event
-		if !answerAsAbsent {
-			existing, err = h.store.Events.GetByResourceName(r.Context(), calendarID, uid)
-			if err != nil {
-				writeServerFailure(w, err, "failed to load event")
-				return
-			}
-		}
-		// RFC 9110 §13.2.1: preconditions are not evaluated when the request
-		// would otherwise fail, so a missing member answers 404 under If-Match.
-		if existing == nil {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		lockPaths := []string{cleanPath, path.Dir(cleanPath)}
-		if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
-			return
-		}
-		if !h.requirePreconditions(w, r, eventValidators(existing)) {
-			return
-		}
-		canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
-		if err != nil {
-			writeServerFailure(w, err, "failed to resolve resource state")
-			return
-		}
-		lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)
-		if !ok {
-			return
-		}
-		defer invalidateDAVRequestState(r.Context())
-		expected := store.EventDAVResourceState(existing)
-		expected.ACL = aclGuard
-		if err := h.store.DeleteEventAndState(r.Context(), calendarID, expected, canonicalPath, lockPreconditions); err != nil {
-			if errors.Is(err, store.ErrLockConflict) {
-				writeLocked(w)
-				return
-			}
-			if errors.Is(err, store.ErrResourceStateChanged) {
-				if retries > 0 {
-					if err := h.invalidateRequestResolution(r); err != nil {
-						writeServerFailure(w, err, "failed to resolve resource")
-						return
-					}
-					h.deleteWithRetry(w, r, retries-1)
-					return
-				}
-				http.Error(w, "resource changed while deleting; retry the request", http.StatusConflict)
-				return
-			}
-			h.logger().Error("Delete", "failed to delete event %q from calendar %d: %v", existing.UID, calendarID, err)
-			writeServerFailure(w, err, "failed to delete")
-			return
-		}
-		h.logger().Info("Delete", "deleted event %q from calendar %d", existing.UID, calendarID)
-		w.WriteHeader(http.StatusNoContent)
+		h.deleteCalendarObject(w, r, user, calendarID, uid, cleanPath, retries)
 		return
 	}
 	if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(r.Context(), user, cleanPath); err != nil {
 		writeResolutionError(w, err, "failed to load address book")
 		return
 	} else if matched {
-		aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
-		if err != nil {
-			writeServerFailure(w, err, "failed to evaluate ACL")
-			return
-		}
-		book, err := h.getAddressBook(r.Context(), addressBookID)
-		if err != nil {
-			status := serverFailureStatus(err)
-			if errors.Is(err, store.ErrNotFound) {
-				status = http.StatusNotFound
-			}
-			writeStatusText(w, status)
-			return
-		}
-		existing, err := h.store.Contacts.GetByResourceName(r.Context(), addressBookID, resourceName)
-		if err != nil {
-			writeServerFailure(w, err, "failed to load contact")
-			return
-		}
-		refusal, answerAsAbsent, err := h.addressBookMemberRemoval(r.Context(), user, book, cleanPath, func() (bool, error) { return existing != nil, nil })
-		if err != nil {
-			writeServerFailure(w, err, "failed to evaluate ACL")
-			return
-		}
-		if refusal != nil {
-			_ = writePrivilegeRequirementError(w, refusal)
-			return
-		}
-		if answerAsAbsent {
-			existing = nil
-		}
-		if existing == nil {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		lockPaths := []string{cleanPath, path.Dir(cleanPath)}
-		if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
-			return
-		}
-		if !h.requirePreconditions(w, r, contactValidators(existing)) {
-			return
-		}
-		canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
-		if err != nil {
-			writeServerFailure(w, err, "failed to resolve resource state")
-			return
-		}
-		lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)
-		if !ok {
-			return
-		}
-		defer invalidateDAVRequestState(r.Context())
-		expected := store.ContactDAVResourceState(existing)
-		expected.ACL = aclGuard
-		if err := h.store.DeleteContactAndState(r.Context(), addressBookID, expected, canonicalPath, lockPreconditions); err != nil {
-			if errors.Is(err, store.ErrLockConflict) {
-				writeLocked(w)
-				return
-			}
-			if errors.Is(err, store.ErrResourceStateChanged) {
-				if retries > 0 {
-					if err := h.invalidateRequestResolution(r); err != nil {
-						writeServerFailure(w, err, "failed to resolve resource")
-						return
-					}
-					h.deleteWithRetry(w, r, retries-1)
-					return
-				}
-				http.Error(w, "resource changed while deleting; retry the request", http.StatusConflict)
-				return
-			}
-			h.logger().Error("Delete", "failed to delete contact %q from address book %d: %v", existing.UID, addressBookID, err)
-			writeServerFailure(w, err, "failed to delete")
-			return
-		}
-		h.logger().Info("Delete", "deleted contact %q from address book %d", existing.UID, addressBookID)
-		w.WriteHeader(http.StatusNoContent)
+		h.deleteContact(w, r, user, addressBookID, resourceName, cleanPath, retries)
 		return
 	}
 	http.Error(w, "unsupported path", http.StatusBadRequest)
 }
 
+// deleteCalendarObject answers a DELETE of the calendar object stored as uid
+// in calendarID.
+func (h *DavServer) deleteCalendarObject(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, uid, cleanPath string, retries int) {
+	aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
+	if err != nil {
+		writeServerFailure(w, err, "failed to evaluate ACL")
+		return
+	}
+	var existing *store.Event
+	loaded := false
+	refusal, answerAsAbsent, err := h.calendarMemberRemoval(r.Context(), user, calendarID, cleanPath, func() (bool, error) {
+		event, err := h.store.Events.GetByResourceName(r.Context(), calendarID, uid)
+		if err != nil {
+			return false, err
+		}
+		existing, loaded = event, true
+		return event != nil, nil
+	})
+	if err != nil {
+		writeServerFailure(w, err, "failed to evaluate ACL")
+		return
+	}
+	if refusal != nil {
+		_ = writePrivilegeRequirementError(w, refusal)
+		return
+	}
+	if answerAsAbsent {
+		existing = nil
+	} else if !loaded {
+		existing, err = h.store.Events.GetByResourceName(r.Context(), calendarID, uid)
+		if err != nil {
+			writeServerFailure(w, err, "failed to load event")
+			return
+		}
+	}
+	// RFC 9110 §13.2.1: preconditions are not evaluated when the request
+	// would otherwise fail, so a missing member answers 404 under If-Match.
+	if existing == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	lockPreconditions, canonicalPath, ok := h.requireMemberDelete(w, r, user, cleanPath, eventValidators(existing))
+	if !ok {
+		return
+	}
+	defer invalidateDAVRequestState(r.Context())
+	expected := store.EventDAVResourceState(existing)
+	expected.ACL = aclGuard
+	err = h.store.DeleteEventAndState(r.Context(), calendarID, expected, canonicalPath, lockPreconditions)
+	h.writeMemberDeleteResult(w, r, err, retries, "event", "calendar", existing.UID, calendarID)
+}
+
+// deleteContact answers a DELETE of the contact stored as resourceName in
+// addressBookID.
+func (h *DavServer) deleteContact(w http.ResponseWriter, r *http.Request, user *store.User, addressBookID int64, resourceName, cleanPath string, retries int) {
+	aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
+	if err != nil {
+		writeServerFailure(w, err, "failed to evaluate ACL")
+		return
+	}
+	book, err := h.getAddressBook(r.Context(), addressBookID)
+	if err != nil {
+		writeCollectionLoadError(w, err)
+		return
+	}
+	existing, err := h.store.Contacts.GetByResourceName(r.Context(), addressBookID, resourceName)
+	if err != nil {
+		writeServerFailure(w, err, "failed to load contact")
+		return
+	}
+	refusal, answerAsAbsent, err := h.addressBookMemberRemoval(r.Context(), user, book, cleanPath, func() (bool, error) { return existing != nil, nil })
+	if err != nil {
+		writeServerFailure(w, err, "failed to evaluate ACL")
+		return
+	}
+	if refusal != nil {
+		_ = writePrivilegeRequirementError(w, refusal)
+		return
+	}
+	if answerAsAbsent {
+		existing = nil
+	}
+	if existing == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	lockPreconditions, canonicalPath, ok := h.requireMemberDelete(w, r, user, cleanPath, contactValidators(existing))
+	if !ok {
+		return
+	}
+	defer invalidateDAVRequestState(r.Context())
+	expected := store.ContactDAVResourceState(existing)
+	expected.ACL = aclGuard
+	err = h.store.DeleteContactAndState(r.Context(), addressBookID, expected, canonicalPath, lockPreconditions)
+	h.writeMemberDeleteResult(w, r, err, retries, "contact", "address book", existing.UID, addressBookID)
+}
+
+// requireMemberDelete makes the checks every member DELETE makes once
+// authorized, in this order: locks on the member and its collection, the
+// request's preconditions against validators, the canonical path, and the
+// lock preconditions for the store to re-check.
+func (h *DavServer) requireMemberDelete(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, validators resourceValidators) (lockPreconditions []store.LockPrecondition, canonicalPath string, ok bool) {
+	lockPaths := []string{cleanPath, path.Dir(cleanPath)}
+	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
+		return nil, "", false
+	}
+	if !h.requirePreconditions(w, r, validators) {
+		return nil, "", false
+	}
+	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
+	if err != nil {
+		writeServerFailure(w, err, "failed to resolve resource state")
+		return nil, "", false
+	}
+	lockPreconditions, ok = h.requireLockPreconditions(w, r, lockPaths...)
+	return lockPreconditions, canonicalPath, ok
+}
+
+// writeMemberDeleteResult answers the store's outcome for a member DELETE:
+// 204, 423, 409 once retries are spent (otherwise it re-runs the request
+// after invalidateRequestResolution), else a server failure with a log entry.
+func (h *DavServer) writeMemberDeleteResult(w http.ResponseWriter, r *http.Request, err error, retries int, memberKind, collectionKind, uid string, collectionID int64) {
+	switch {
+	case err == nil:
+		h.logger().Info("Delete", "deleted %s %q from %s %d", memberKind, uid, collectionKind, collectionID)
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, store.ErrLockConflict):
+		writeLocked(w)
+	case errors.Is(err, store.ErrResourceStateChanged):
+		if retries <= 0 {
+			http.Error(w, "resource changed while deleting; retry the request", http.StatusConflict)
+			return
+		}
+		if err := h.invalidateRequestResolution(r); err != nil {
+			writeServerFailure(w, err, "failed to resolve resource")
+			return
+		}
+		h.deleteWithRetry(w, r, retries-1)
+	default:
+		h.logger().Error("Delete", "failed to delete %s %q from %s %d: %v", memberKind, uid, collectionKind, collectionID, err)
+		writeServerFailure(w, err, "failed to delete")
+	}
+}
+
 func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, cleanPath string) {
 	sourceID, resolved, err := h.resolveCalendarID(r.Context(), user, sourceSegment)
-	if err != nil || !resolved {
-		if errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous calendar path", http.StatusConflict)
-			return
-		}
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			writeServerFailure(w, err, "failed to resolve calendar")
-			return
-		}
-		http.Error(w, "calendar not found", http.StatusNotFound)
+	if err == nil && !resolved {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		writeResolutionError(w, err, "failed to resolve calendar")
 		return
 	}
 	sourceCalendar, err := h.getCalendar(r.Context(), sourceID)
 	if err != nil {
-		writeCalendarCollectionAccessError(w, err)
+		writeCollectionLoadError(w, err)
 		return
 	}
 	if sourceCalendar.UserID != user.ID {
@@ -349,7 +341,7 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	}
 	lockPaths := []string{cleanPath, path.Dir(cleanPath)}
 	for i := range members {
-		lockPaths = append(lockPaths, strings.TrimSuffix(cleanPath, "/")+"/"+members[i].ResourceName+".ics")
+		lockPaths = append(lockPaths, calendarMemberLockPath(cleanPath, members[i].ResourceName))
 	}
 	lockedBelow, err := h.lockedPathsBelow(r.Context(), calendarCollectionResourcePath(source.ID))
 	if err != nil {
@@ -357,13 +349,13 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	lockPaths = append(lockPaths, lockedBelow...)
-	if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
+	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
 		return
 	}
 	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt))) {
 		return
 	}
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, lockPaths...)
 	if !ok {
 		return
 	}

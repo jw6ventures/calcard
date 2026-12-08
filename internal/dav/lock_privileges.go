@@ -23,10 +23,10 @@ func (h *DavServer) canLockPath(ctx context.Context, user *store.User, cleanPath
 	}
 }
 
-// objectLockPrivilege names the privilege RFC 3744 Appendix B makes a LOCK on
+// objectWritePrivilege names the privilege RFC 3744 Appendix B makes a LOCK on
 // an object resource need, and the path it is checked on: DAV:write-content on
 // an existing object and DAV:bind on the parent of an absent one.
-func objectLockPrivilege(cleanPath string, targetExists bool) (privilegePath, privilege string) {
+func objectWritePrivilege(cleanPath string, targetExists bool) (privilegePath, privilege string) {
 	if targetExists {
 		return cleanPath, "write-content"
 	}
@@ -139,19 +139,10 @@ func (h *DavServer) canLockAddressBookPath(ctx context.Context, user *store.User
 	} else if matched {
 		book, err := h.getAddressBook(ctx, addressBookID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return false, nil
-			}
-			return false, err
+			return privilegeHeld(err)
 		}
-		privilegePath, privilege := objectLockPrivilege(cleanPath, targetExists)
-		if err := h.requireAddressBookPrivilege(ctx, user, book, privilegePath, privilege); err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-				return false, nil
-			}
-			return false, err
-		}
-		return true, nil
+		privilegePath, privilege := objectWritePrivilege(cleanPath, targetExists)
+		return privilegeHeld(h.requireAddressBookPrivilege(ctx, user, book, privilegePath, privilege))
 	}
 
 	segment := singleCollectionSegment(cleanPath, addressBookPrefix+"/")
@@ -173,18 +164,9 @@ func (h *DavServer) canLockAddressBookPath(ctx context.Context, user *store.User
 	}
 	book, err := h.getAddressBook(ctx, addressBookID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		return false, err
+		return privilegeHeld(err)
 	}
-	if err := h.requireAddressBookPrivilege(ctx, user, book, cleanPath, "write-content"); err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return privilegeHeld(h.requireAddressBookPrivilege(ctx, user, book, cleanPath, "write-content"))
 }
 
 func (h *DavServer) canLockCalendarPath(ctx context.Context, user *store.User, cleanPath string, targetExists bool) (bool, error) {
@@ -199,19 +181,10 @@ func (h *DavServer) canLockCalendarPath(ctx context.Context, user *store.User, c
 		}
 		cal, err := h.getCalendar(ctx, calendarID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-				return false, nil
-			}
-			return false, err
+			return privilegeHeld(err)
 		}
-		privilegePath, privilege := objectLockPrivilege(cleanPath, targetExists)
-		if err := h.requireCalendarPrivilege(ctx, user, cal, privilegePath, privilege); err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-				return false, nil
-			}
-			return false, err
-		}
-		return true, nil
+		privilegePath, privilege := objectWritePrivilege(cleanPath, targetExists)
+		return privilegeHeld(h.requireCalendarPrivilege(ctx, user, cal, privilegePath, privilege))
 	}
 
 	segment := singleCollectionSegment(cleanPath, calendarPrefix+"/")
@@ -236,18 +209,9 @@ func (h *DavServer) canLockCalendarPath(ctx context.Context, user *store.User, c
 	}
 	cal, err := h.loadCalendar(ctx, user, calendarID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-			return false, nil
-		}
-		return false, err
+		return privilegeHeld(err)
 	}
-	if err := h.requireCalendarPrivilege(ctx, user, &cal.Calendar, cleanPath, "write-content"); err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return privilegeHeld(h.requireCalendarPrivilege(ctx, user, &cal.Calendar, cleanPath, "write-content"))
 }
 
 func singleCollectionSegment(cleanPath, prefix string) string {

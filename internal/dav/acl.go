@@ -68,7 +68,7 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 		_ = writePrivilegeRequirementError(w, refusal)
 		return
 	}
-	if !h.requireLock(w, r, cleanPath, "resource is locked") {
+	if !h.requireLock(w, r, cleanPath) {
 		return
 	}
 	if !h.requireRequestPreconditions(w, r) {
@@ -102,7 +102,7 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lockPreconditions, ok := h.writeLockPreconditions(w, r, cleanPath)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, cleanPath)
 	if !ok {
 		return
 	}

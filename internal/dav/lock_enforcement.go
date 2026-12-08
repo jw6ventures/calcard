@@ -39,33 +39,23 @@ func (h *DavServer) resolveLockTarget(r *http.Request, resourcePath string) (res
 // resolveLockTargets resolves each distinct write target among resourcePaths
 // and returns them with the union of their lookup paths.
 func (h *DavServer) resolveLockTargets(r *http.Request, resourcePaths []string) ([]resolvedLockTarget, []string, error) {
-	seen := make(map[string]struct{}, len(resourcePaths))
+	var resources, lookups orderedSet
 	targets := make([]resolvedLockTarget, 0, len(resourcePaths))
-	seenLookup := make(map[string]struct{})
-	var union []string
 	for _, resourcePath := range resourcePaths {
 		resourcePath = path.Clean(resourcePath)
-		if resourcePath == "." || resourcePath == "/" {
+		if resourcePath == "." || resourcePath == "/" || !resources.add(resourcePath) {
 			continue
 		}
-		if _, ok := seen[resourcePath]; ok {
-			continue
-		}
-		seen[resourcePath] = struct{}{}
 		target, err := h.resolveLockTarget(r, resourcePath)
 		if err != nil {
 			return nil, nil, err
 		}
 		targets = append(targets, target)
 		for _, p := range target.lookupPaths {
-			if _, ok := seenLookup[p]; ok {
-				continue
-			}
-			seenLookup[p] = struct{}{}
-			union = append(union, p)
+			lookups.add(p)
 		}
 	}
-	return targets, union, nil
+	return targets, lookups.items, nil
 }
 
 // lockAllowsWrite reports whether the write may proceed given the locks that
@@ -183,20 +173,15 @@ func (h *DavServer) submittedOwnLockTokens(r *http.Request, lookupPaths []string
 		return nil, err
 	}
 	now := time.Now()
-	seen := make(map[string]struct{})
-	var tokens []string
+	var tokens orderedSet
 	for i := range locks {
 		lock := &locks[i]
 		if lock.UserID != user.ID || lock.ExpiresAt.Before(now) || !ifHeader.submitsLockToken(lock.Token) {
 			continue
 		}
-		if _, ok := seen[lock.Token]; ok {
-			continue
-		}
-		seen[lock.Token] = struct{}{}
-		tokens = append(tokens, lock.Token)
+		tokens.add(lock.Token)
 	}
-	return tokens, nil
+	return tokens.items, nil
 }
 
 // lockedPathsBelow lists, as request paths, the resources below the collection
@@ -222,9 +207,9 @@ func (h *DavServer) lockedPathsBelow(ctx context.Context, collectionPath string)
 	return paths, nil
 }
 
-// writeLockPreconditions is lockPreconditions for a handler: it answers the
+// requireLockPreconditions is lockPreconditions for a handler: it answers the
 // failure and reports false when the preconditions cannot be captured.
-func (h *DavServer) writeLockPreconditions(w http.ResponseWriter, r *http.Request, resourcePaths ...string) ([]store.LockPrecondition, bool) {
+func (h *DavServer) requireLockPreconditions(w http.ResponseWriter, r *http.Request, resourcePaths ...string) ([]store.LockPrecondition, bool) {
 	preconditions, err := h.lockPreconditions(r, resourcePaths...)
 	if err != nil {
 		writeResolutionError(w, err, "failed to verify lock state")
@@ -233,8 +218,8 @@ func (h *DavServer) writeLockPreconditions(w http.ResponseWriter, r *http.Reques
 	return preconditions, true
 }
 
-func (h *DavServer) requireLock(w http.ResponseWriter, r *http.Request, resourcePath, lockedMessage string) bool {
-	return h.requireLocks(w, r, lockedMessage, resourcePath)
+func (h *DavServer) requireLock(w http.ResponseWriter, r *http.Request, resourcePath string) bool {
+	return h.requireLocks(w, r, resourceLockedMessage, resourcePath)
 }
 
 // requireLocks answers a malformed If header with 400 before checking any

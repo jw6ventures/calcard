@@ -81,7 +81,7 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		h.writeProppatchError(w, cleanPath, err)
 		return
 	}
-	if !h.requireLock(w, r, cleanPath, "resource is locked") {
+	if !h.requireLock(w, r, cleanPath) {
 		return
 	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
@@ -102,25 +102,31 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	// writes back the properties held before nor checks the locks of a
 	// collection other than the one it writes.
 	invalidateDAVRequestState(r.Context())
+	h.proppatchWithRetry(w, r, user, cleanPath, target, &request, maxResourceStateRetries)
+}
 
+// proppatchWithRetry applies request once and, when the store reports the
+// state it read changed, re-reads and applies it again until retries are
+// spent.
+func (h *DavServer) proppatchWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, target davTarget, request *proppatchRequest, retries int) {
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, cleanPath)
+	if !ok {
+		return
+	}
 	var responses []response
-	for attempt := 0; ; attempt++ {
-		lockPreconditions, ok := h.writeLockPreconditions(w, r, cleanPath)
-		if !ok {
-			return
-		}
-		switch target.Domain {
-		case davPathCalendar:
-			responses, err = h.proppatchCalendar(r.Context(), user, cleanPath, target, &request, lockPreconditions)
-		case davPathAddressBook:
-			responses, err = h.proppatchAddressBook(r.Context(), user, cleanPath, target, &request, lockPreconditions)
-		}
-		if !errors.Is(err, store.ErrResourceStateChanged) || attempt == maxResourceStateRetries {
-			break
-		}
+	var err error
+	switch target.Domain {
+	case davPathCalendar:
+		responses, err = h.proppatchCalendar(r.Context(), user, cleanPath, target, request, lockPreconditions)
+	case davPathAddressBook:
+		responses, err = h.proppatchAddressBook(r.Context(), user, cleanPath, target, request, lockPreconditions)
+	}
+	if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
 		// The member or its ACL changed after this attempt read them; the next
 		// one re-reads both instead of the request's cached copies.
 		invalidateDAVRequestState(r.Context())
+		h.proppatchWithRetry(w, r, user, cleanPath, target, request, retries-1)
+		return
 	}
 	if err != nil {
 		h.writeProppatchError(w, cleanPath, err)
@@ -133,6 +139,47 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	}
 	setCollectionContentLocation(w, r)
 	writeMultiStatus(w, newMultistatus(responses, ""))
+}
+
+// proppatchPaths is the canonical path of the resource href names and the
+// request path its privileges are decided at.
+func (h *DavServer) proppatchPaths(ctx context.Context, user *store.User, href string) (canonicalPath, requestPath string, err error) {
+	canonicalPath, err = h.canonicalDAVPath(ctx, user, href)
+	if err != nil {
+		return "", "", err
+	}
+	return canonicalPath, requestPathForCanonical(canonicalPath), nil
+}
+
+// writablePropertiesCalendar loads calendarID under DAV:write-properties; a
+// refusal is errForbidden.
+func (h *DavServer) writablePropertiesCalendar(ctx context.Context, user *store.User, calendarID int64, requestPath string) (*store.CalendarAccess, error) {
+	cal, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, requestPath, "write-properties")
+	if err != nil {
+		if isPrivilegeRefusal(err) {
+			return nil, errForbidden
+		}
+		return nil, err
+	}
+	return cal, nil
+}
+
+// writablePropertiesAddressBook is the address-book form:
+// getAddressBook then requireAddressBookPrivilege(write-properties).
+func (h *DavServer) writablePropertiesAddressBook(ctx context.Context, user *store.User, bookID int64, requestPath string) (*store.AddressBook, error) {
+	book, err := h.getAddressBook(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.requireAddressBookPrivilege(ctx, user, book, requestPath, "write-properties"); err != nil {
+		// errPrivilegeNotGranted wraps store.ErrNotFound, which is how a
+		// refusal arrives from the privilege decision.
+		if errors.Is(err, errForbidden) || errors.Is(err, store.ErrNotFound) {
+			return nil, errForbidden
+		}
+		return nil, err
+	}
+	return book, nil
 }
 
 // authorizeProppatch checks, before a PROPPATCH body is read, that user holds
@@ -152,14 +199,11 @@ func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, hr
 		if !ok {
 			return store.ErrNotFound
 		}
-		canonicalPath, err := h.canonicalDAVPath(ctx, user, href)
+		_, requestPath, err := h.proppatchPaths(ctx, user, href)
 		if err != nil {
 			return err
 		}
-		if _, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, requestPathForCanonical(canonicalPath), "write-properties"); err != nil {
-			if isPrivilegeRefusal(err) {
-				return errForbidden
-			}
+		if _, err := h.writablePropertiesCalendar(ctx, user, calendarID, requestPath); err != nil {
 			return err
 		}
 	case davPathAddressBook:
@@ -170,18 +214,11 @@ func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, hr
 		if !ok {
 			return store.ErrNotFound
 		}
-		canonicalPath, err := h.canonicalDAVPath(ctx, user, href)
+		_, requestPath, err := h.proppatchPaths(ctx, user, href)
 		if err != nil {
 			return err
 		}
-		book, err := h.getAddressBook(ctx, bookID)
-		if err != nil {
-			return err
-		}
-		if err := h.requireAddressBookPrivilege(ctx, user, book, requestPathForCanonical(canonicalPath), "write-properties"); err != nil {
-			if errors.Is(err, errForbidden) || errors.Is(err, store.ErrNotFound) {
-				return errForbidden
-			}
+		if _, err := h.writablePropertiesAddressBook(ctx, user, bookID, requestPath); err != nil {
 			return err
 		}
 	}
@@ -271,6 +308,45 @@ func (p *proppatchPreflight) recordProtected(property proppatchProperty) {
 	p.protected[property.Name] = struct{}{}
 }
 
+// queueDead queues property's dead-property mutation and returns the status it
+// fails with before anything is written, or 0.
+func (p *proppatchPreflight) queueDead(property proppatchProperty, remove bool) int {
+	p.dead = append(p.dead, deadPropertyMutation(property, remove))
+	return deadPropertyNameStatus(property, remove)
+}
+
+// recordUnsettable records a property that is not a settable live one:
+// protected ones through recordProtected, the rest as dead properties.
+func (p *proppatchPreflight) recordUnsettable(property proppatchProperty, remove bool) {
+	if _, protected := protectedLiveProperties[property.Name]; protected {
+		p.recordProtected(property)
+		return
+	}
+	p.record(property, p.queueDead(property, remove))
+}
+
+// failedWith is preflight with every instruction's status replaced: names fail
+// with status and the rest 424.
+func (p proppatchPreflight) failedWith(status int, names []xml.Name) proppatchPreflight {
+	return proppatchPreflight{all: p.all, failures: map[int][]xml.Name{status: names}}
+}
+
+// finishProppatch turns the store's answer to a patch into the PROPPATCH
+// response, invalidating the request state on success.
+func finishProppatch(ctx context.Context, href string, preflight proppatchPreflight, err error) ([]response, error) {
+	switch {
+	case err == nil:
+		invalidateDAVRequestState(ctx)
+		return successfulProppatchResponse(href, preflight.all), nil
+	case errors.Is(err, store.ErrConflict):
+		return failedProppatchResponse(href, preflight.failedWith(http.StatusConflict, preflight.all)), nil
+	case errors.Is(err, store.ErrDeadPropertyQuota):
+		return quotaFailedProppatchResponse(href, preflight, err), nil
+	default:
+		return nil, err
+	}
+}
+
 func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, href string, target davTarget, request *proppatchRequest, lockPreconditions []store.LockPrecondition) ([]response, error) {
 	calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
 	if err != nil {
@@ -282,20 +358,16 @@ func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, hre
 		}
 		return nil, store.ErrNotFound
 	}
-	canonicalPath, err := h.canonicalDAVPath(ctx, user, href)
+	canonicalPath, requestPath, err := h.proppatchPaths(ctx, user, href)
 	if err != nil {
 		return nil, err
 	}
-	requestPath := requestPathForCanonical(canonicalPath)
 	aclGuard, err := h.aclGuard(ctx, user, requestPath)
 	if err != nil {
 		return nil, err
 	}
-	cal, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, requestPath, "write-properties")
+	cal, err := h.writablePropertiesCalendar(ctx, user, calendarID, requestPath)
 	if err != nil {
-		if isPrivilegeRefusal(err) {
-			return nil, errForbidden
-		}
 		return nil, err
 	}
 	var event *store.Event
@@ -321,38 +393,22 @@ func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, hre
 	} else {
 		err = h.store.PatchCalendarProperties(ctx, calendarID, state.properties(), canonicalPath, preflight.dead, lockPreconditions, aclGuard)
 	}
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			failed := proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusConflict: preflight.all}}
-			return failedProppatchResponse(href, failed), nil
-		}
-		if errors.Is(err, store.ErrDeadPropertyQuota) {
-			return quotaFailedProppatchResponse(href, preflight, err), nil
-		}
-		return nil, err
-	}
-	invalidateDAVRequestState(ctx)
-	return successfulProppatchResponse(href, preflight.all), nil
+	return finishProppatch(ctx, href, preflight, err)
 }
 
 func preflightCalendarPatch(request *proppatchRequest, object bool, state *calendarPatchState) proppatchPreflight {
 	var result proppatchPreflight
 	for _, instruction := range request.Instructions {
 		for _, property := range instruction.Properties {
-			status := 0
 			kind, settable := settableLiveProperties[property.Name]
-			if object && settable {
-				status = http.StatusForbidden
-			} else if settable {
-				status = applyCalendarLivePatch(state, kind, property, instruction.Remove)
-			} else if _, protected := protectedLiveProperties[property.Name]; protected {
-				result.recordProtected(property)
-				continue
-			} else {
-				result.dead = append(result.dead, deadPropertyMutation(property, instruction.Remove))
-				status = deadPropertyNameStatus(property, instruction.Remove)
+			switch {
+			case !settable:
+				result.recordUnsettable(property, instruction.Remove)
+			case object:
+				result.record(property, http.StatusForbidden)
+			default:
+				result.record(property, applyCalendarLivePatch(state, kind, property, instruction.Remove))
 			}
-			result.record(property, status)
 		}
 	}
 	return result
@@ -405,23 +461,16 @@ func (h *DavServer) proppatchAddressBook(ctx context.Context, user *store.User, 
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	canonicalPath, err := h.canonicalDAVPath(ctx, user, href)
+	canonicalPath, requestPath, err := h.proppatchPaths(ctx, user, href)
 	if err != nil {
 		return nil, err
 	}
-	requestPath := requestPathForCanonical(canonicalPath)
 	aclGuard, err := h.aclGuard(ctx, user, requestPath)
 	if err != nil {
 		return nil, err
 	}
-	book, err := h.getAddressBook(ctx, bookID)
+	book, err := h.writablePropertiesAddressBook(ctx, user, bookID, requestPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := h.requireAddressBookPrivilege(ctx, user, book, requestPath, "write-properties"); err != nil {
-		if errors.Is(err, errForbidden) || errors.Is(err, store.ErrNotFound) {
-			return nil, errForbidden
-		}
 		return nil, err
 	}
 	var contact *store.Contact
@@ -447,55 +496,46 @@ func (h *DavServer) proppatchAddressBook(ctx context.Context, user *store.User, 
 	} else {
 		err = h.store.PatchAddressBookProperties(ctx, bookID, state.name, state.description, canonicalPath, preflight.dead, lockPreconditions, aclGuard)
 	}
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			failed := proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusConflict: preflight.all}}
-			return failedProppatchResponse(href, failed), nil
-		}
-		if errors.Is(err, store.ErrDeadPropertyQuota) {
-			return quotaFailedProppatchResponse(href, preflight, err), nil
-		}
-		return nil, err
-	}
-	invalidateDAVRequestState(ctx)
-	return successfulProppatchResponse(href, preflight.all), nil
+	return finishProppatch(ctx, href, preflight, err)
 }
 
 func preflightAddressBookPatch(request *proppatchRequest, object bool, state *addressBookPatchState) proppatchPreflight {
 	var result proppatchPreflight
 	for _, instruction := range request.Instructions {
 		for _, property := range instruction.Properties {
-			status := 0
 			kind, settable := settableLiveProperties[property.Name]
 			switch {
-			case object && settable:
-				status = http.StatusForbidden
-			case settable && kind == "displayname":
-				if instruction.Remove || property.HasElement || property.Text == "" {
-					status = http.StatusConflict
-				} else {
-					state.name = property.Text
-				}
-			case settable && kind == "addressbook-description":
-				if property.HasElement {
-					status = http.StatusConflict
-				} else {
-					state.description = optionalPatchedText(property.Text, instruction.Remove)
-				}
-			case settable:
-				status = http.StatusForbidden
+			case !settable:
+				result.recordUnsettable(property, instruction.Remove)
+			case object:
+				result.record(property, http.StatusForbidden)
 			default:
-				if _, protected := protectedLiveProperties[property.Name]; protected {
-					result.recordProtected(property)
-					continue
-				}
-				result.dead = append(result.dead, deadPropertyMutation(property, instruction.Remove))
-				status = deadPropertyNameStatus(property, instruction.Remove)
+				result.record(property, applyAddressBookLivePatch(state, kind, property, instruction.Remove))
 			}
-			result.record(property, status)
 		}
 	}
 	return result
+}
+
+// applyAddressBookLivePatch applies a settable live property to an address
+// book's patch state and returns the status it fails with, or 0. A calendar
+// live property addressed to an address book is 403.
+func applyAddressBookLivePatch(state *addressBookPatchState, kind string, property proppatchProperty, remove bool) int {
+	switch kind {
+	case "displayname":
+		if remove || property.HasElement || property.Text == "" {
+			return http.StatusConflict
+		}
+		state.name = property.Text
+	case "addressbook-description":
+		if property.HasElement {
+			return http.StatusConflict
+		}
+		state.description = optionalPatchedText(property.Text, remove)
+	default:
+		return http.StatusForbidden
+	}
+	return 0
 }
 
 func optionalPatchedText(value string, remove bool) *string {
@@ -550,7 +590,7 @@ func quotaFailedProppatchResponse(href string, preflight proppatchPreflight, err
 			}
 		}
 	}
-	return failedProppatchResponse(href, proppatchPreflight{all: preflight.all, failures: map[int][]xml.Name{http.StatusInsufficientStorage: set}})
+	return failedProppatchResponse(href, preflight.failedWith(http.StatusInsufficientStorage, set))
 }
 
 func requestedProppatchPropertyNames(request *proppatchRequest) []xml.Name {

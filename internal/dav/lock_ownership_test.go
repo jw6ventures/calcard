@@ -299,7 +299,7 @@ func TestLockCheckFailsWhenTheTargetCannotBeResolved(t *testing.T) {
 		t.Fatalf("lockPreconditions = %#v with no error, want the resolution failure", preconditions)
 	}
 	rr := httptest.NewRecorder()
-	if h.requireLock(rr, newRequest(), target, "resource is locked") || rr.Code != http.StatusInternalServerError {
+	if h.requireLock(rr, newRequest(), target) || rr.Code != http.StatusInternalServerError {
 		t.Fatalf("requireLock answered %d, want 500: %s", rr.Code, rr.Body.String())
 	}
 }

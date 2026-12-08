@@ -1174,6 +1174,37 @@ func TestStoreCreateCalendarAndStateRunsInSingleTransaction(t *testing.T) {
 	}
 }
 
+func TestStoreCreateCalendarAndStateMapsSlugConflict(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	st := New(db)
+	slug := "work"
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
+		WithArgs(int64(4), "Work", &slug, nil, nil, nil, nil, nil).
+		WillReturnError(&pq.Error{Code: "23505", Constraint: "calendars_slug_ci_unique"})
+	mock.ExpectRollback()
+
+	_, err = st.CreateCalendarAndState(
+		context.Background(),
+		Calendar{UserID: 4, Name: "Work", Slug: &slug},
+		nil,
+		nil,
+		"/dav/calendars/work",
+		func(id int64) string { return "/dav/calendars/" + strconv.FormatInt(id, 10) },
+	)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("CreateCalendarAndState() error = %v, want ErrConflict", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestStoreCreateCalendarAndStateRechecksLocksInsideTransaction(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

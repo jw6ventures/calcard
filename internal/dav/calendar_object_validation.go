@@ -26,6 +26,18 @@ type validatedCalendarObject struct {
 // editor and import through ValidateCalendarObject. COPY and MOVE, which write
 // an object the store already holds, go through
 // validateTransferredCalendarObject.
+//
+// The store keeps the body it returns: the submitted octets less a leading
+// byte order mark, completed as completeCalendarObject describes. A DATE
+// DTEND on its DTSTART's date is written as the next day, and a TZID
+// parameter on a date property is trimmed of white space. While the object
+// stays within the resource size limit, a TZID naming UTC is rewritten as the
+// UTC value, VERSION, PRODID and DTSTAMP are added where missing, and the
+// host's definition of each zone the object names without defining is added,
+// replacing any definition of that zone the server wrote before. A fold that
+// splits a character is moved to the boundary before it. The ETag names the
+// stored octets, and a PUT response withholds it when they differ from the
+// submitted ones.
 func validateCalendarObjectForStorage(raw string, cal *store.CalendarAccess) (*validatedCalendarObject, *calendarObjectFault) {
 	return validateCalendarObjectReadAs(raw, cal, readSubmitted, nil)
 }
