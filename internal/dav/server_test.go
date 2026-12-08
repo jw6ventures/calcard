@@ -3,6 +3,8 @@ package dav
 import (
 	"context"
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/lib/pq"
 )
 
 type extensionFunc func(*Registry)
@@ -475,46 +478,92 @@ func TestExtensionOptionsAuthPolicyIsExplicit(t *testing.T) {
 }
 
 func TestExtensionPutValidatorRejectsCalendarObject(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
-		},
-		calendars: map[int64]*store.Calendar{
-			2: {ID: 2, UserID: 1, Name: "Work"},
-		},
-	}
-	eventRepo := &fakeEventRepo{
-		events: map[string]*store.Event{
-			"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: validCalendarObject("event"), ETag: "old"},
-		},
-	}
-	s := NewDavServer(Options{
-		Config: &config.Config{},
-		Store:  &store.Store{Calendars: calRepo, Events: eventRepo},
-		Extensions: []Extension{extensionFunc(func(r *Registry) {
-			r.RegisterPutValidator("/dav/calendars", func(v PutValidation) error {
-				if v.ResourceType != ResourceTypeCalendarObject {
-					t.Fatalf("resource type = %q", v.ResourceType)
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		checkBody  func(t *testing.T, body string)
+	}{
+		{
+			name:       "ResponseError",
+			err:        &ResponseError{Status: http.StatusForbidden, Body: "blocked by extension"},
+			wantStatus: http.StatusForbidden,
+			checkBody: func(t *testing.T, body string) {
+				if !strings.Contains(body, "blocked by extension") {
+					t.Fatalf("PUT body = %q", body)
 				}
-				return &ResponseError{Status: http.StatusForbidden, Body: "blocked by extension"}
+			},
+		},
+		{
+			name:       "WrappedResponseError",
+			err:        fmt.Errorf("ctx: %w", &ResponseError{Status: http.StatusConflict, Body: "conflict by extension"}),
+			wantStatus: http.StatusConflict,
+			checkBody: func(t *testing.T, body string) {
+				if !strings.Contains(body, "conflict by extension") {
+					t.Fatalf("PUT body = %q", body)
+				}
+			},
+		},
+		{
+			name:       "PlainError",
+			err:        errors.New("secret internal detail"),
+			wantStatus: http.StatusBadRequest,
+			checkBody: func(t *testing.T, body string) {
+				if strings.TrimSpace(body) != "Bad Request" || strings.Contains(body, "secret") {
+					t.Fatalf("PUT body = %q, want the generic Bad Request text", body)
+				}
+			},
+		},
+		{
+			name:       "StoreUnavailable",
+			err:        &pq.Error{Code: "53300"},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calRepo := &fakeCalendarRepo{
+				accessible: []store.CalendarAccess{
+					{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
+				},
+				calendars: map[int64]*store.Calendar{
+					2: {ID: 2, UserID: 1, Name: "Work"},
+				},
+			}
+			eventRepo := &fakeEventRepo{
+				events: map[string]*store.Event{
+					"2:event": {CalendarID: 2, UID: "event", ResourceName: "event", RawICAL: validCalendarObject("event"), ETag: "old"},
+				},
+			}
+			s := NewDavServer(Options{
+				Config: &config.Config{},
+				Store:  &store.Store{Calendars: calRepo, Events: eventRepo},
+				Extensions: []Extension{extensionFunc(func(r *Registry) {
+					r.RegisterPutValidator("/dav/calendars", func(v PutValidation) error {
+						if v.ResourceType != ResourceTypeCalendarObject {
+							t.Fatalf("resource type = %q", v.ResourceType)
+						}
+						return tc.err
+					})
+				})},
 			})
-		})},
-	})
 
-	req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(validCalendarObject("event")))
-	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
-	rec := httptest.NewRecorder()
+			req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(validCalendarObject("event")))
+			req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
+			rec := httptest.NewRecorder()
 
-	s.Put(rec, req)
+			s.Put(rec, req)
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("PUT status = %d, want %d: %s", rec.Code, http.StatusForbidden, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "blocked by extension") {
-		t.Fatalf("PUT body = %q", rec.Body.String())
-	}
-	if eventRepo.events["2:event"].ETag != "old" {
-		t.Fatalf("validator rejection should prevent persistence")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("PUT status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.checkBody != nil {
+				tc.checkBody(t, rec.Body.String())
+			}
+			if eventRepo.events["2:event"].ETag != "old" {
+				t.Fatalf("validator rejection should prevent persistence")
+			}
+		})
 	}
 }
 

@@ -95,6 +95,13 @@ func TestRFC6352_AddressbookMultigetReport(t *testing.T) {
 			},
 		},
 		{
+			name:   "Section8_7_MultigetRejectsMalformedDepth",
+			target: collection,
+			depth:  "foo",
+			body:   aliceHref,
+			want:   directResponseExpect{why: "RFC 4918 §10.2: Depth is 0, 1 or infinity", status: http.StatusBadRequest},
+		},
+		{
 			name:   "Section8_7_MultigetRequiresDepthHeader",
 			target: collection,
 			body:   aliceHref,

@@ -152,4 +152,33 @@ func TestRFC6352_QueryFilters(t *testing.T) {
 			wantOut: []string{"grouped-b.vcf", "plain.vcf"},
 		},
 	)
+	paramQuery := func(matchType, value string) string {
+		return addressbookQuery(getetagProp, `<card:filter><card:prop-filter name="EMAIL"><card:param-filter name="TYPE"><card:text-match collation="i;unicode-casemap" match-type="`+matchType+`">`+value+`</card:text-match></card:param-filter></card:prop-filter></card:filter>`)
+	}
+	runCardQuerySteps(t, "Section10_5_QuotedParameterValuesAreOneToken",
+		map[string]*store.Contact{
+			"5:quoted": {AddressBookID: 5, UID: "quoted", ETag: "etag-quoted", LastModified: store.Now(), RawVCard: buildVCard("3.0", "UID:quoted", "FN:Quoted", `TEL;ALTID="a:b";TYPE="work":555-0100`, `EMAIL;ALTID="x;TYPE=home";TYPE=work:q@example.com`)},
+		},
+		cardQueryCase{
+			depth:      "1",
+			body:       propTextMatchQuery("TEL", `collation="i;unicode-casemap" match-type="equals"`, "555-0100"),
+			why:        "RFC 6350 Section 3.3: a colon inside a quoted parameter value does not end the property name and parameters",
+			wantStatus: http.StatusMultiStatus,
+			wantIn:     []string{"quoted.vcf"},
+		},
+		cardQueryCase{
+			depth:      "1",
+			body:       paramQuery("equals", "work"),
+			why:        "RFC 6352 Section 10.5.2: a quoted parameter value is matched without its quotes",
+			wantStatus: http.StatusMultiStatus,
+			wantIn:     []string{"quoted.vcf"},
+		},
+		cardQueryCase{
+			depth:      "1",
+			body:       paramQuery("contains", "home"),
+			why:        "RFC 6350 Section 3.3: a semicolon inside a quoted parameter value does not start another parameter",
+			wantStatus: http.StatusMultiStatus,
+			wantOut:    []string{"quoted.vcf"},
+		},
+	)
 }

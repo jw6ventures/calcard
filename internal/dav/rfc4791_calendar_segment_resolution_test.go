@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -76,5 +77,18 @@ func TestCalendarSegmentBoundEquallyByTwoSharesIsAmbiguous(t *testing.T) {
 	h, user := segmentResolutionServer()
 	if rr := serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/calendars/team/", "0", getetagPropfind); rr.Code != http.StatusConflict {
 		t.Errorf("PROPFIND /dav/calendars/team/ = %d, want 409: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestResolveCollectionIDWithoutAUserFindsNothing(t *testing.T) {
+	for name, resolve := range map[string]func(*DavServer) (int64, bool, error){
+		"calendar":    func(h *DavServer) (int64, bool, error) { return h.resolveCalendarID(t.Context(), nil, "work") },
+		"addressbook": func(h *DavServer) (int64, bool, error) { return h.resolveAddressBookID(t.Context(), nil, "work") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, ok, err := resolve(&DavServer{}); ok || !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("ok=%v err=%v, want not found", ok, err)
+			}
+		})
 	}
 }

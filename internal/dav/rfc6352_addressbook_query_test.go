@@ -120,6 +120,21 @@ func TestRFC6352_AddressbookQueryReport(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 		},
 		{
+			name:       "Section8_6_QueryRejectsMalformedDepth",
+			depth:      "foo",
+			body:       addressbookQuery(anyFNFilter),
+			why:        "RFC 4918 §10.2: Depth is 0, 1 or infinity",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "Section8_6_QueryDepthIsCaseInsensitive",
+			depth:      "Infinity",
+			body:       addressbookQuery(getetagProp, anyFNFilter),
+			why:        "RFC 4918 §10.2: the Depth value infinity is matched without regard to case",
+			wantStatus: http.StatusMultiStatus,
+			wantIn:     []string{"alice.vcf"},
+		},
+		{
 			name:       "Section8_QueryReportsSupportedOnAddressObjectResources",
 			target:     "/dav/addressbooks/5/alice.vcf",
 			depth:      "0",

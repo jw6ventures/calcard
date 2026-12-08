@@ -271,7 +271,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 		ContentType:  contentType,
 		Body:         body,
 		ETag:         etag,
-	}); writeResponseError(w, err) {
+	}); h.writeResponseError(w, err) {
 		return
 	}
 
@@ -651,7 +651,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		ContentType:  req.contentType,
 		Body:         req.body,
 		ETag:         req.etag,
-	}); writeResponseError(w, err) {
+	}); h.writeResponseError(w, err) {
 		return
 	}
 

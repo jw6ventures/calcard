@@ -403,14 +403,13 @@ func (h *DavServer) resolveCalendarID(ctx context.Context, user *store.User, seg
 	if id, err := strconv.ParseInt(segment, 10, 64); err == nil {
 		return id, true, nil
 	}
+	if user == nil {
+		return 0, false, store.ErrNotFound
+	}
 	if h.store == nil || h.store.Calendars == nil {
 		return 0, false, nil
 	}
-	userID := int64(0)
-	if user != nil {
-		userID = user.ID
-	}
-	key := collectionResolutionKey{userID: userID, prefix: calendarPrefix, segment: segment}
+	key := collectionResolutionKey{userID: user.ID, prefix: calendarPrefix, segment: segment}
 	if state := davRequestStateFromContext(ctx); state != nil {
 		if result, ok := state.collectionResolution(key); ok {
 			return result.id, result.ok, result.err

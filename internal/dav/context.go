@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"net/http"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -90,7 +91,8 @@ const (
 )
 
 // ResponseError lets extensions reject a request with a specific HTTP status
-// and response body.
+// and response body. A validator error that is not a ResponseError is logged
+// and answered 400 Bad Request without its text.
 type ResponseError struct {
 	Status int
 	Body   string
@@ -106,11 +108,12 @@ func (e *ResponseError) Error() string {
 	return http.StatusText(e.Status)
 }
 
-func writeResponseError(w http.ResponseWriter, err error) bool {
+func (h *DavServer) writeResponseError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
 	}
-	if responseErr, ok := err.(*ResponseError); ok {
+	var responseErr *ResponseError
+	if errors.As(err, &responseErr) {
 		status := responseErr.Status
 		if status == 0 {
 			status = http.StatusBadRequest
@@ -125,6 +128,7 @@ func writeResponseError(w http.ResponseWriter, err error) bool {
 	if writeStoreUnavailable(w, err) {
 		return true
 	}
-	http.Error(w, err.Error(), http.StatusBadRequest)
+	h.logger().Error("Put", "extension put validator refused the request with an unclassified error: %v", err)
+	http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 	return true
 }

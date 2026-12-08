@@ -735,3 +735,25 @@ func TestContactWritesFailClosedOnLookupErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestContactCopyMoveReportQuotaAsInsufficientStorage(t *testing.T) {
+	for _, method := range []string{"COPY", "MOVE"} {
+		t.Run(method, func(t *testing.T) {
+			contactRepo := &fakeContactRepo{contacts: map[string]*store.Contact{
+				"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: "etag-source"},
+			}}
+			if method == "COPY" {
+				contactRepo.copyErr = store.ErrDeadPropertyQuota
+			} else {
+				contactRepo.moveErr = store.ErrDeadPropertyQuota
+			}
+			h := &DavServer{store: &store.Store{AddressBooks: twoAddressBooks("Contacts", "Archive", time.Time{}), Contacts: contactRepo}}
+
+			rr := serveCopyMove(h, newCopyMoveRequest(method, "/dav/addressbooks/5/alice.vcf", "/dav/addressbooks/6/moved.vcf", &store.User{ID: 1}))
+
+			if rr.Code != http.StatusInsufficientStorage {
+				t.Fatalf("%s status = %d, want 507: %s", method, rr.Code, rr.Body.String())
+			}
+		})
+	}
+}

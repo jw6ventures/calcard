@@ -2,6 +2,7 @@ package dav
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -92,4 +93,29 @@ func TestRFC6352_QueryPartialRetrieval(t *testing.T) {
 			wantOut: []string{"TEL:222", "X-DEF.TEL:333"},
 		},
 	)
+}
+
+func TestRFC6352_QuotedParametersSurviveNovalue(t *testing.T) {
+	runCardQuerySteps(t, "Section10_4_2_QuotedParametersSurviveNovalue",
+		map[string]*store.Contact{
+			"5:quoted": {AddressBookID: 5, UID: "quoted", ETag: "etag-quoted", LastModified: store.Now(), RawVCard: buildVCard("3.0", "UID:quoted", "FN:Quoted", `TEL;ALTID="a:b";TYPE="work":555-0100`)},
+		},
+		cardQueryCase{
+			depth:   "1",
+			body:    addressbookQuery(`<D:prop><card:address-data><card:prop name="TEL" novalue="yes"/></card:address-data></D:prop>`, uidEqualsFilter("quoted")),
+			why:     "RFC 6352 Section 10.4.2: novalue drops only the value, keeping a quoted parameter that holds a colon",
+			wantIn:  []string{`TEL;ALTID="a:b";TYPE="work":`},
+			wantOut: []string{"555-0100"},
+		},
+	)
+}
+
+func TestFilterVCardDataKeepsEveryVersionLine(t *testing.T) {
+	for _, versionLine := range []string{"VERSION:3.0", "VERSION;X-A=1:3.0", "item1.VERSION:3.0", "version:3.0"} {
+		raw := "BEGIN:VCARD\r\n" + versionLine + "\r\nUID:a\r\nFN:A\r\nEND:VCARD\r\n"
+		got := filterVCardData(raw, &addressDataQuery{Prop: []addressDataProp{{Name: "FN"}}})
+		if !strings.Contains(got, versionLine) || !strings.Contains(got, "FN:A") || strings.Contains(got, "UID:a") {
+			t.Errorf("filterVCardData(%q) = %q, want the VERSION line and FN without UID", versionLine, got)
+		}
+	}
 }

@@ -595,3 +595,50 @@ func TestDeleteCalendarCollectionConcealsNonOwnedSource(t *testing.T) {
 		t.Fatalf("DELETE reached backend for non-owned source: %#v", backend.transfers)
 	}
 }
+
+func TestCalendarCollectionTransferStoreRefusals(t *testing.T) {
+	cases := []struct {
+		name          string
+		err           error
+		wantStatus    int
+		wantTransfers int
+		wantBody      string
+	}{
+		{name: "StateKeepsChanging", err: store.ErrResourceStateChanged, wantStatus: http.StatusConflict, wantTransfers: maxResourceStateRetries + 1, wantBody: "retry the request"},
+		{name: "PreconditionFailed", err: store.ErrPreconditionFailed, wantStatus: http.StatusPreconditionFailed, wantTransfers: 1},
+	}
+	for _, tc := range cases {
+		for _, method := range []string{"COPY", "MOVE"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				sourceSlug := "source"
+				source := store.Calendar{ID: 1, UserID: 1, Name: "Source", Slug: &sourceSlug, CTag: 7}
+				calendars := &fakeCalendarRepo{
+					accessible: []store.CalendarAccess{{Calendar: source, Editor: true}},
+					calendars:  map[int64]*store.Calendar{1: &source},
+				}
+				events := &fakeEventRepo{events: map[string]*store.Event{
+					"1:first":  {ID: 11, CalendarID: 1, UID: "first", ResourceName: "first", RawICAL: buildCalendarObject(buildVEvent("first")), ETag: "etag-first"},
+					"1:second": {ID: 12, CalendarID: 1, UID: "second", ResourceName: "custom-name", RawICAL: buildCalendarObject(buildVTodo("second")), ETag: "etag-second"},
+				}}
+				backend := &recordingCalendarCollectionBackend{err: tc.err}
+				h := NewDavServer(Options{Store: &store.Store{Calendars: calendars, Events: events, CalendarCollections: backend}})
+
+				req := httptest.NewRequest(method, "https://calcard.example/dav/calendars/source/", nil)
+				req.Header.Set("Destination", "/dav/calendars/copied")
+				req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, req)
+
+				if rr.Code != tc.wantStatus {
+					t.Fatalf("%s status = %d, want %d: %s", method, rr.Code, tc.wantStatus, rr.Body.String())
+				}
+				if len(backend.transfers) != tc.wantTransfers {
+					t.Fatalf("backend calls = %d, want %d", len(backend.transfers), tc.wantTransfers)
+				}
+				if tc.wantBody != "" && !strings.Contains(rr.Body.String(), tc.wantBody) {
+					t.Fatalf("body = %q, want it to contain %q", rr.Body.String(), tc.wantBody)
+				}
+			})
+		}
+	}
+}

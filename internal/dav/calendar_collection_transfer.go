@@ -213,8 +213,10 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	}
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrPreconditionFailed), errors.Is(err, store.ErrResourceStateChanged):
+		case errors.Is(err, store.ErrPreconditionFailed):
 			http.Error(w, "collection changed while transferring", http.StatusPreconditionFailed)
+		case errors.Is(err, store.ErrResourceStateChanged):
+			http.Error(w, "collection changed while transferring; retry the request", http.StatusConflict)
 		case errors.Is(err, store.ErrLockConflict):
 			http.Error(w, "resource is locked", http.StatusLocked)
 		case errors.Is(err, store.ErrConflict):

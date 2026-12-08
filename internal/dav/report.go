@@ -515,13 +515,15 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, report reportRequest) {
-	_, hasDepth := r.Header["Depth"]
+	// An empty Depth is no legal value (RFC 4918 §10.2), so it counts as absent.
+	hasDepth := strings.TrimSpace(r.Header.Get("Depth")) != ""
+	depth, depthValid := reportDepth(r) // case-insensitive; "" when malformed
 	if report.XMLName.Local == "addressbook-query" && report.CardFilter == nil {
 		http.Error(w, "filter required", http.StatusBadRequest)
 		return
 	}
 	if report.XMLName.Local == "addressbook-multiget" {
-		if !hasDepth || strings.TrimSpace(r.Header.Get("Depth")) != "0" {
+		if !hasDepth || depth != "0" {
 			http.Error(w, "Depth: 0 required", http.StatusBadRequest)
 			return
 		}
@@ -596,6 +598,10 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 		http.Error(w, "Depth header required", http.StatusBadRequest)
 		return
 	}
+	if report.XMLName.Local == "addressbook-query" && !depthValid {
+		http.Error(w, "invalid Depth header", http.StatusBadRequest)
+		return
+	}
 
 	book, err := h.loadAddressBookWithPrivilege(r.Context(), user, bookID, cleanPath, "read")
 	if err != nil {
@@ -616,7 +622,6 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	}
 	// Depth:0 on a collection for addressbook-query means only the collection
 	// itself, not its children — return empty multistatus after access checks.
-	depth := strings.TrimSpace(r.Header.Get("Depth"))
 	if report.XMLName.Local == "addressbook-query" && !target.Resource && depth == "0" {
 		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
 		return

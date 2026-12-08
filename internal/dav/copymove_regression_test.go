@@ -68,7 +68,7 @@ func TestMoveContactMapsTransactionalUIDConflictToCardDAVPrecondition(t *testing
 	}
 }
 
-func TestCalendarCopyMoveDoNotEmitNoUIDConflictWithoutHref(t *testing.T) {
+func TestCalendarCopyMoveUnidentifiedConflictNamesTheDestination(t *testing.T) {
 	calendars := &fakeCalendarRepo{accessible: []store.CalendarAccess{
 		{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Source"}, Editor: true},
 		{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Destination"}, Editor: true},
@@ -83,7 +83,7 @@ func TestCalendarCopyMoveDoNotEmitNoUIDConflictWithoutHref(t *testing.T) {
 			} else {
 				events.moveErr = store.ErrConflict
 			}
-			h := NewDavServer(Options{Store: &store.Store{Calendars: calendars, Events: events}})
+			h := NewDavServer(Options{Store: &store.Store{Calendars: calendars, Events: events, CalendarTransfers: events}})
 			request := httptest.NewRequest(method, "/dav/calendars/1/event.ics", nil)
 			request.Header.Set("Destination", "/dav/calendars/2/destination.ics")
 			request = request.WithContext(auth.WithUser(request.Context(), &store.User{ID: 1}))
@@ -91,11 +91,13 @@ func TestCalendarCopyMoveDoNotEmitNoUIDConflictWithoutHref(t *testing.T) {
 
 			h.ServeHTTP(response, request)
 
-			if response.Code != http.StatusInternalServerError {
-				t.Fatalf("%s unidentified conflict = %d, want 500: %s", method, response.Code, response.Body.String())
+			if response.Code != http.StatusConflict {
+				t.Fatalf("%s unidentified conflict = %d, want 409: %s", method, response.Code, response.Body.String())
 			}
-			if strings.Contains(response.Body.String(), "no-uid-conflict") {
-				t.Fatalf("%s emitted no-uid-conflict without its required DAV:href: %s", method, response.Body.String())
+			for _, want := range []string{"no-uid-conflict", "/dav/calendars/2/destination.ics"} {
+				if !strings.Contains(response.Body.String(), want) {
+					t.Fatalf("%s conflict response missing %q: %s", method, want, response.Body.String())
+				}
 			}
 		})
 	}

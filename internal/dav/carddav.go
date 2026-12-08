@@ -11,6 +11,7 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/vcard"
 	"golang.org/x/text/cases"
 )
 
@@ -60,10 +61,23 @@ var supportedCardDAVFilterProps = map[string]struct{}{
 }
 
 type vcardProperty struct {
-	Name   string
-	Params map[string][]string
+	Name   string              // upper-cased, group prefix kept
+	Params map[string][]string // upper-cased names, unquoted values
 	Value  string
-	Raw    string
+}
+
+func isVCardEnvelope(text string) bool {
+	upper := strings.ToUpper(text)
+	return upper == "BEGIN:VCARD" || upper == "END:VCARD"
+}
+
+// vcardLineName is the upper-cased property name with its group prefix, the form
+// vcardNameMatches compares (RFC 6352 §10.4.2, §10.5.1).
+func vcardLineName(line vcard.Line) string {
+	if line.Group == "" {
+		return strings.ToUpper(line.Name)
+	}
+	return strings.ToUpper(line.Group + "." + line.Name)
 }
 
 func validateAddressDataRequest(query *addressDataQuery) error {
@@ -283,49 +297,31 @@ var supportedCardDAVFilterParams = map[string]struct{}{
 }
 
 func parseVCardProperties(raw string) []vcardProperty {
-	lines := ical.UnfoldLines(raw)
+	lines := vcard.ContentLines(raw)
 	props := make([]vcardProperty, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	for _, text := range lines {
+		text = strings.TrimSpace(text)
+		if isVCardEnvelope(text) {
 			continue
 		}
-		upper := strings.ToUpper(line)
-		if upper == "BEGIN:VCARD" || upper == "END:VCARD" {
+		line, ok := vcard.ParseLine(text)
+		if !ok {
 			continue
 		}
-		colonIdx := strings.IndexByte(line, ':')
-		if colonIdx == -1 {
-			continue
-		}
-		head := line[:colonIdx]
-		value := line[colonIdx+1:]
-		parts := strings.Split(head, ";")
-		if len(parts) == 0 {
-			continue
-		}
-		name := strings.ToUpper(strings.TrimSpace(parts[0]))
-		params := make(map[string][]string)
-		for _, rawParam := range parts[1:] {
-			if rawParam == "" {
+		params := make(map[string][]string, len(line.Params))
+		for _, param := range line.Params {
+			key, _, hasValue := strings.Cut(param, "=")
+			name := strings.ToUpper(strings.TrimSpace(key))
+			if name == "" {
 				continue
 			}
-			paramParts := strings.SplitN(rawParam, "=", 2)
-			paramName := strings.ToUpper(strings.TrimSpace(paramParts[0]))
-			if len(paramParts) == 1 {
-				params[paramName] = append(params[paramName], "")
-				continue
-			}
-			for _, valuePart := range strings.Split(paramParts[1], ",") {
-				params[paramName] = append(params[paramName], strings.TrimSpace(valuePart))
+			if !hasValue { // vCard 2.1 bare parameter, kept as before
+				params[name] = append(params[name], "")
+			} else if _, seen := params[name]; !seen {
+				params[name] = line.ParamValues(name) // splits on quote-aware commas, unquotes
 			}
 		}
-		props = append(props, vcardProperty{
-			Name:   name,
-			Params: params,
-			Value:  value,
-			Raw:    line,
-		})
+		props = append(props, vcardProperty{Name: vcardLineName(line), Params: params, Value: line.Value})
 	}
 	return props
 }
@@ -370,27 +366,22 @@ func filterVCardData(raw string, query *addressDataQuery) string {
 		})
 	}
 
-	lines := ical.UnfoldLines(raw)
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	out := make([]string, 0, 16)
+	for _, text := range vcard.ContentLines(raw) {
+		text = strings.TrimSpace(text)
+		if isVCardEnvelope(text) {
+			out = append(out, text)
 			continue
 		}
-		upper := strings.ToUpper(line)
-		if upper == "BEGIN:VCARD" || upper == "END:VCARD" || strings.HasPrefix(upper, "VERSION:") {
-			out = append(out, line)
+		line, ok := vcard.ParseLine(text)
+		if !ok {
 			continue
 		}
-		colonIdx := strings.IndexByte(line, ':')
-		if colonIdx == -1 {
+		if line.Is("VERSION") { // any group or parameters: a card must keep its VERSION
+			out = append(out, text)
 			continue
 		}
-		head := line[:colonIdx]
-		name := strings.ToUpper(head)
-		if semi := strings.IndexByte(name, ';'); semi >= 0 {
-			name = name[:semi]
-		}
+		name := vcardLineName(line)
 		matched := false
 		noValue := ""
 		for _, entry := range entries {
@@ -404,10 +395,10 @@ func filterVCardData(raw string, query *addressDataQuery) string {
 			continue
 		}
 		if noValue == "yes" {
-			out = append(out, head+":")
+			out = append(out, text[:len(text)-len(line.Value)]) // head and ':' exactly as written
 			continue
 		}
-		out = append(out, line)
+		out = append(out, text)
 	}
 	if len(out) == 0 {
 		return raw

@@ -815,7 +815,7 @@ func (h *DavServer) writeCalendarCopyMoveConflict(w http.ResponseWriter, r *http
 		conflict = byUID
 	}
 	if conflict == nil {
-		http.Error(w, "failed to resolve event conflict", http.StatusInternalServerError)
+		writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, &store.Event{ResourceName: resourceName}))
 		return
 	}
 	writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, conflict))
@@ -972,6 +972,11 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		}
 		if errors.Is(err, store.ErrPreconditionFailed) {
 			http.Error(w, "resource state changed", http.StatusPreconditionFailed)
+			return
+		}
+		if errors.Is(err, store.ErrDeadPropertyQuota) {
+			// RFC 4918 §11.5, as for a contact COPY.
+			writeInsufficientStorage(w)
 			return
 		}
 		writeServerFailure(w, err, "failed to move contact")
