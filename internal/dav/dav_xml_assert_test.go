@@ -1710,7 +1710,7 @@ func TestDecodeMultistatusAgainstHandlerResponse(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/1/")

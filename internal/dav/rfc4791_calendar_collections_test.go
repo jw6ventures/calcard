@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +29,7 @@ func TestRFC4791_CalendarCollectionMustHaveResourceType(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	resp.assertPropChildNames(t, davQN("resourcetype"), davQN("collection"), calQN("calendar"))
@@ -68,7 +67,7 @@ func TestRFC4791_SupportedCalendarComponentSetAdvertisedValue(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -94,7 +93,7 @@ func TestRFC4791_CalendarDataContentTypeTextCalendar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// §2 and §5.2.4: iCalendar is the calendar object resource media type. The
 	// parameters are the server's business — RFC 5545 §3.1 admits charset and
@@ -126,7 +125,7 @@ func TestRFC4791_SupportedReportSetProperty(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/1/")
@@ -167,7 +166,7 @@ func TestRFC4791_NoNestedCalendarCollections(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Mkcalendar(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusForbidden {
 				t.Errorf("MKCALENDAR inside a calendar collection = %d, want 403 Forbidden; body: %s", rr.Code, rr.Body.String())
@@ -205,7 +204,7 @@ func TestRFC4791_CalendarDescriptionProperty(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -252,7 +251,7 @@ func TestRFC4791_CalendarCollection_CalendarTimezoneIsWrappedICalendarObject(t *
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		timezone := decodeMultistatus(t, rr).
 			responseForHref(t, href).
@@ -287,7 +286,7 @@ func TestRFC4791_CalendarCollection_CalendarTimezone_NotInAllprop(t *testing.T) 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -316,7 +315,7 @@ func TestRFC4791_CalendarCollection_Propfind_SupportedCalendarData_Advertised(t 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	supported := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -356,7 +355,7 @@ func TestRFC4791_CalendarCollection_SupportedCalendarData_NotInAllprop(t *testin
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -385,7 +384,7 @@ func TestRFC4791_CalendarCollection_Propfind_MaxResourceSizeAdvertised(t *testin
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// helpers.go advertises the limit unconditionally, so the RFC's "or 404"
 	// alternative is not a branch this server can take.
@@ -421,7 +420,7 @@ func TestRFC4791_CalendarCollection_Propfind_MinMaxDateTimeAdvertised(t *testing
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	minTime := resp.assertPropDateTime(t, calQN("min-date-time"))
@@ -455,7 +454,7 @@ func TestRFC4791_MaxAttendeesPerInstanceProperty(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// §5.2.9 makes the property a MAY, but CalCard enforces the limit, so the
 	// value it advertises must match the one it enforces.
@@ -490,7 +489,7 @@ func TestRFC4791_MaxInstancesProperty(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// §5.2.8 makes the property a MAY, but CalCard enforces the limit, so the
 	// value it advertises must match the one it enforces.
@@ -532,7 +531,7 @@ func TestRFC4791_ProppatchOnReadOnlyProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/1/")
@@ -548,7 +547,7 @@ func allpropCalendarResponse(t *testing.T, h *DavServer, user *store.User) davRe
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 	return decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 }
 
@@ -601,14 +600,14 @@ func TestRFC4791_CalendarDescriptionRoundTripsXMLLang(t *testing.T) {
 	req := httptest.NewRequest("PROPPATCH", "/dav/calendars/1/", strings.NewReader(patch))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
 		assertPropstatNames(t, http.StatusOK, calQN("calendar-description"))
 
 	rr = httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:calendar-description"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:calendar-description"))
 
 	description := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -637,7 +636,7 @@ func TestRFC4791_CalendarDescriptionWithoutXMLLangCarriesNoAttribute(t *testing.
 	h, _, user := calendarPropertyServer(store.Calendar{Description: &description})
 
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:calendar-description"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:calendar-description"))
 
 	element := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -686,7 +685,7 @@ END:VCALENDAR</cal:calendar-data>`},
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Proppatch(rr, req)
+			h.ServeHTTP(rr, req)
 
 			resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 			resp.assertPropstatNames(t, http.StatusForbidden, tc.name)
@@ -705,7 +704,7 @@ func TestRFC4791_SupportedCalendarComponentSetOmitsVTimezone(t *testing.T) {
 	h, _, user := calendarPropertyServer(store.Calendar{})
 
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-component-set"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-component-set"))
 
 	set := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -724,7 +723,7 @@ func TestRFC4791_SupportedCalendarComponentSetOmitsVTimezone(t *testing.T) {
 	req := newCalendarPutRequest("/dav/calendars/1/tz.ics", strings.NewReader(timezoneOnly))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code < 400 {
 		t.Errorf("PUT of a VTIMEZONE-only resource = %d, want a refusal; body: %s", rr.Code, rr.Body.String())
 	}
@@ -732,7 +731,7 @@ func TestRFC4791_SupportedCalendarComponentSetOmitsVTimezone(t *testing.T) {
 	rr = httptest.NewRecorder()
 	getReq := httptest.NewRequest(http.MethodGet, "/dav/calendars/1/tz.ics", nil)
 	getReq = getReq.WithContext(auth.WithUser(getReq.Context(), user))
-	h.Get(rr, getReq)
+	h.ServeHTTP(rr, getReq)
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("GET after the refused PUT = %d, want 404: the resource must not have been stored", rr.Code)
 	}
@@ -741,10 +740,6 @@ func TestRFC4791_SupportedCalendarComponentSetOmitsVTimezone(t *testing.T) {
 // Section 5.2.3: with no CALDAV:supported-calendar-component-set of its own, a
 // collection accepts every component type the server implements.
 func TestRFC4791_CollectionWithoutComponentSetAcceptsEveryComponentType(t *testing.T) {
-	if got := calendarSupportedComponents(nil); !slices.Equal(got, store.DefaultSupportedCalendarComponents) {
-		t.Fatalf("calendarSupportedComponents(nil) = %v, want the server default %v", got, store.DefaultSupportedCalendarComponents)
-	}
-
 	objects := map[string]string{
 		"VEVENT":    buildCalendarObject(buildVEvent("absent-set-event")),
 		"VTODO":     buildCalendarObject(buildVTodo("absent-set-todo")),
@@ -759,7 +754,7 @@ func TestRFC4791_CollectionWithoutComponentSetAcceptsEveryComponentType(t *testi
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusCreated {
 				t.Errorf("PUT of a %s object into a collection defining no component set = %d, want 201; body: %s", component, rr.Code, rr.Body.String())
@@ -775,7 +770,7 @@ func TestRFC4791_SupportedCalendarDataIsTextCalendarVersionTwo(t *testing.T) {
 	h, _, user := calendarPropertyServer(store.Calendar{})
 
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-data"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-data"))
 
 	advertised := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -799,7 +794,7 @@ func TestRFC4791_SupportedCalendarDataIsTextCalendarVersionTwo(t *testing.T) {
 			req.Header.Set("Content-Type", contentType)
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-data"))
 		})
 	}
@@ -879,7 +874,7 @@ func TestRFC4791_ProppatchCalendarTimezoneRequiresOneVTimezone(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Proppatch(rr, req)
+			h.ServeHTTP(rr, req)
 
 			decodeMultistatus(t, rr).
 				responseForHref(t, "/dav/calendars/1/").
@@ -904,7 +899,7 @@ func TestRFC4791_CalendarDataIsNotReturnedByPropfind(t *testing.T) {
 	user := &store.User{ID: 1}
 
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/event.ics", "cal:calendar-data", "d:getetag"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/event.ics", "cal:calendar-data", "d:getetag"))
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
 	resp.assertPropstatNames(t, http.StatusNotFound, calQN("calendar-data"))
@@ -915,7 +910,7 @@ func TestRFC4791_CalendarDataIsNotReturnedByPropfind(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/event.ics").
 		assertPropAbsent(t, calQN("calendar-data"))

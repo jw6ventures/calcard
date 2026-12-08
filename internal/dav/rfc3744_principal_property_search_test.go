@@ -65,7 +65,7 @@ func TestPrincipalPropertySearchMatching(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(principalSearchServer().ServeHTTP, &store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"}, "REPORT", "/dav/principals/", "0", tc.body)
+			rr := serveDirectAs(principalSearchServer(), &store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"}, "REPORT", "/dav/principals/", "0", tc.body)
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("REPORT = %d, want 207: %s", rr.Code, rr.Body.String())
 			}
@@ -98,7 +98,7 @@ func TestPrincipalPropertySearchScopeFollowsTheRequestURI(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(principalSearchServer().ServeHTTP, &store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"}, "REPORT", tc.target, "", tc.body)
+			rr := serveDirectAs(principalSearchServer(), &store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"}, "REPORT", tc.target, "", tc.body)
 			if rr.Code != tc.status {
 				t.Fatalf("REPORT %s = %d, want %d: %s", tc.target, rr.Code, tc.status, rr.Body.String())
 			}
@@ -117,7 +117,7 @@ func TestPrincipalPropertySearchScopeFollowsTheRequestURI(t *testing.T) {
 func TestPrincipalSearchPropertySetListsTheSearchableProperties(t *testing.T) {
 	const body = `<D:principal-search-property-set xmlns:D="DAV:"/>`
 	user := &store.User{ID: 1, FullName: "Owner"}
-	rr := serveDirectAs(principalSearchServer().ServeHTTP, user, "REPORT", "/dav/principals/", "", body)
+	rr := serveDirectAs(principalSearchServer(), user, "REPORT", "/dav/principals/", "", body)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("REPORT = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
@@ -142,6 +142,6 @@ func TestPrincipalSearchPropertySetListsTheSearchableProperties(t *testing.T) {
 	}
 
 	for _, target := range []string{"/dav/calendars/", "/dav/calendars/5/", "/dav/principals/1/"} {
-		assertErrorConditions(t, serveDirectAs(principalSearchServer().ServeHTTP, user, "REPORT", target, "", body), http.StatusForbidden, davQN("supported-report"))
+		assertErrorConditions(t, serveDirectAs(principalSearchServer(), user, "REPORT", target, "", body), http.StatusForbidden, davQN("supported-report"))
 	}
 }

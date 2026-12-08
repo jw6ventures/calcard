@@ -386,10 +386,6 @@ func (h *DavServer) loadCalendarForObjectRead(ctx context.Context, user *store.U
 	return cal, nil
 }
 
-func (h *DavServer) canReadCalendarObject(ctx context.Context, user *store.User, cal *store.CalendarAccess, resourceName string) (bool, error) {
-	return h.canAccessCalendarObject(ctx, user, cal, resourceName, "read")
-}
-
 func (h *DavServer) prefetchCalendarACLEntries(ctx context.Context, user *store.User, calendarID int64, events []store.Event) (map[string][]store.ACLEntry, error) {
 	collectionPath := calendarCollectionResourcePath(calendarID)
 	relevantPaths := make([]string, 0, 1+len(events))
@@ -415,10 +411,6 @@ func (h *DavServer) filterCalendarEventsByPrivilege(ctx context.Context, user *s
 		}
 	}
 	return visible, nil
-}
-
-func (h *DavServer) filterReadableCalendarEvents(ctx context.Context, user *store.User, cal *store.CalendarAccess, events []store.Event) ([]store.Event, error) {
-	return h.filterCalendarEventsByPrivilege(ctx, user, cal, events, "read")
 }
 
 func (h *DavServer) loadCalendarWithAnyPrivilege(ctx context.Context, user *store.User, id int64, cleanPath string) (*store.CalendarAccess, error) {

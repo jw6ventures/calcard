@@ -31,7 +31,7 @@ func TestRFC4791_CalendarObjectETagIsStrongEverywhereItAppears(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/dav/calendars/1/etag.ics", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET = %d, want 200; body: %s", rr.Code, rr.Body.String())
 	}
@@ -57,7 +57,7 @@ func TestRFC4791_CalendarObjectETagIsStrongEverywhereItAppears(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Propfind(rr, req)
+			h.ServeHTTP(rr, req)
 
 			value := decodeMultistatus(t, rr).
 				responseForHref(t, "/dav/calendars/1/etag.ics").

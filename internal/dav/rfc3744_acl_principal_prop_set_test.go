@@ -51,7 +51,7 @@ func TestACLPrincipalPropSetAnswersForEveryPrincipalTheACLNames(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(aclPrincipalPropSetServer(tc.extra...).ServeHTTP, &store.User{ID: 1, FullName: "Owner"}, "REPORT", "/dav/calendars/5/", "0", body)
+			rr := serveDirectAs(aclPrincipalPropSetServer(tc.extra...), &store.User{ID: 1, FullName: "Owner"}, "REPORT", "/dav/calendars/5/", "0", body)
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("REPORT = %d, want 207: %s", rr.Code, rr.Body.String())
 			}
@@ -82,7 +82,7 @@ func TestACLPrincipalPropSetBodyGrammar(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(aclPrincipalPropSetServer().ServeHTTP, &store.User{ID: 1, FullName: "Owner"}, "REPORT", "/dav/calendars/5/", "", tc.body)
+			rr := serveDirectAs(aclPrincipalPropSetServer(), &store.User{ID: 1, FullName: "Owner"}, "REPORT", "/dav/calendars/5/", "", tc.body)
 			if rr.Code != tc.status {
 				t.Fatalf("REPORT = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
 			}

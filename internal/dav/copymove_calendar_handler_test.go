@@ -36,9 +36,9 @@ func TestCalendarCopyAndMoveToSameDestinationAreNoOps(t *testing.T) {
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusNoContent {
@@ -82,9 +82,9 @@ func TestCopyMoveRejectBirthdayCalendarEndpointsExplicitly(t *testing.T) {
 				rr := httptest.NewRecorder()
 
 				if method == "COPY" {
-					h.Copy(rr, req)
+					h.ServeHTTP(rr, req)
 				} else {
-					h.Move(rr, req)
+					h.ServeHTTP(rr, req)
 				}
 
 				if rr.Code != http.StatusForbidden {
@@ -207,7 +207,7 @@ func TestMoveCalendarEventDoesNotRequireSourceReadPrivilege(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Move(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("MOVE status = %d, want 201 without source read privilege: %s", rr.Code, rr.Body.String())
@@ -349,9 +349,9 @@ func TestCalendarCopyAndMoveRejectDestinationUIDConflict(t *testing.T) {
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusConflict {
@@ -395,7 +395,7 @@ func TestMoveCalendarEventOverwriteWithinSameCalendarReplacesDestination(t *test
 	req.Header.Set("Destination", "https://example.com/dav/calendars/2/renamed.ics")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Move(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected overwrite MOVE within same calendar to return 204, got %d: %s", rr.Code, rr.Body.String())
@@ -439,7 +439,7 @@ func TestMoveCalendarEventOverwriteClearsDestinationTombstone(t *testing.T) {
 	req.Header.Set("Destination", "https://example.com/dav/calendars/2/renamed.ics")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Move(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected overwrite MOVE within same calendar to return 204, got %d: %s", rr.Code, rr.Body.String())
@@ -486,7 +486,7 @@ func TestCalendarCopyRequiresReadAccessToSource(t *testing.T) {
 	req.Header.Set("Destination", "https://example.com/dav/calendars/2/copied.ics")
 	req = req.WithContext(auth.WithUser(req.Context(), attacker))
 	rr := httptest.NewRecorder()
-	h.Copy(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected unauthorized source COPY to return 404, got %d: %s", rr.Code, rr.Body.String())
@@ -530,7 +530,7 @@ func TestCalendarMoveRejectsUnauthorizedSourceBeforeEventLookup(t *testing.T) {
 	req.Header.Set("Destination", "https://example.com/dav/calendars/2/copied.ics")
 	req = req.WithContext(auth.WithUser(req.Context(), attacker))
 	rr := httptest.NewRecorder()
-	h.Move(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected unauthorized source MOVE to return 404, got %d: %s", rr.Code, rr.Body.String())
@@ -655,7 +655,7 @@ func TestCopyCalendarOverwriteClearsDestinationDAVState(t *testing.T) {
 	copyReq.Header.Set("If", "</dav/calendars/6/renamed.ics> (<"+destToken+">)")
 	copyReq = copyReq.WithContext(auth.WithUser(copyReq.Context(), owner))
 	copyRR := httptest.NewRecorder()
-	h.Copy(copyRR, copyReq)
+	h.ServeHTTP(copyRR, copyReq)
 
 	if copyRR.Code != http.StatusNoContent {
 		t.Fatalf("expected overwrite COPY to succeed, got %d: %s", copyRR.Code, copyRR.Body.String())
@@ -683,9 +683,9 @@ func TestCopyMoveAmbiguousSourceCalendarReturns409(t *testing.T) {
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusConflict {

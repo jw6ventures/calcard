@@ -21,7 +21,7 @@ func calendarQueryMatches(t *testing.T, h *DavServer, filter string) []string {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("calendar-query = %d, want 207; body: %s", rr.Code, rr.Body.String())
 	}

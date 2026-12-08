@@ -91,21 +91,6 @@ func (h *DavServer) requirePreconditions(w http.ResponseWriter, r *http.Request,
 // requireRequestPreconditions is requirePreconditions for a handler that has
 // not read the Request-URI's state: it is read here as an If header's tagged
 // resources are, as nothing for a resource the requester may not read.
-func (h *DavServer) requireRequestPreconditions(w http.ResponseWriter, r *http.Request) bool {
-	if !preconditionsPresent(r) {
-		return true
-	}
-	user, _ := auth.UserFromContext(r.Context())
-	requestURI, err := h.readableValidators(r.Context(), user, path.Clean(r.URL.Path))
-	if err != nil {
-		writeServerFailure(w, err, "failed to evaluate preconditions")
-		return false
-	}
-	return h.requirePreconditions(w, r, requestURI)
-}
-
-// requireReadPreconditions is requireRequestPreconditions for a PROPFIND or
-// REPORT, called once the read has its answer and before it writes it.
 //
 // RFC 4918 §10.4 gives the If header its meaning on every method, reads
 // included, and RFC 9110 §13.2.2 evaluates If-Match, If-None-Match and
@@ -117,8 +102,17 @@ func (h *DavServer) requireRequestPreconditions(w http.ResponseWriter, r *http.R
 // not there, answers exactly as it does without conditions, so the conditions
 // disclose nothing (§20.7); one that would succeed answers 412 unless they
 // hold against the state the requester may read.
-func (h *DavServer) requireReadPreconditions(w http.ResponseWriter, r *http.Request) bool {
-	return h.requireRequestPreconditions(w, r)
+func (h *DavServer) requireRequestPreconditions(w http.ResponseWriter, r *http.Request) bool {
+	if !preconditionsPresent(r) {
+		return true
+	}
+	user, _ := auth.UserFromContext(r.Context())
+	requestURI, err := h.readableValidators(r.Context(), user, path.Clean(r.URL.Path))
+	if err != nil {
+		writeServerFailure(w, err, "failed to evaluate preconditions")
+		return false
+	}
+	return h.requirePreconditions(w, r, requestURI)
 }
 
 func (h *DavServer) evaluatePreconditions(r *http.Request, requestURI resourceValidators) (httpcond.Result, error) {

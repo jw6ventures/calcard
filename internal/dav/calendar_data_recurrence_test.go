@@ -119,7 +119,7 @@ func alarmQueryMatches(t *testing.T, h *DavServer, n int) bool {
   </C:filter>
 </C:calendar-query>`
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("status = %d, want 207: %.500s", rr.Code, rr.Body.String())
 	}

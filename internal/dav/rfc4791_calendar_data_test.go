@@ -44,7 +44,7 @@ func TestRFC4791_ReportCalendarData_ReturnsValidICalendar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// The payload must be the value of CALDAV:calendar-data in the requested
 	// resource's own 200 propstat. Searching the whole multistatus for the
@@ -111,7 +111,7 @@ func TestRFC4791_CalendarQuery_CalendarDataComponentFiltering_Works(t *testing.T
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// Both halves are asserted against the value of CALDAV:calendar-data in the
 	// matching resource's 200 propstat. The negative half is the reason this
@@ -201,7 +201,7 @@ func TestRFC4791_PartialCalendarDataRetrieval(t *testing.T) {
 
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
-			rr := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/", "1", body)
+			rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "1", body)
 
 			data := decodeMultistatus(t, rr).
 				responseForHref(t, "/dav/calendars/1/event.ics").
@@ -351,7 +351,7 @@ func TestRFC4791_LimitRecurrenceSetInCalendarData(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	el := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/recurring.ics").
@@ -419,7 +419,7 @@ func TestRFC4791_ExpandRecurringEventsInCalendarData(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	el := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/recurring.ics").
@@ -495,7 +495,7 @@ func TestRFC4791_LimitFreeBusySetInCalendarData(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	el := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/busy.ics").
@@ -546,7 +546,7 @@ func TestRFC4791_ExpandResolvesFloatingValuesThroughTheReportTimezone(t *testing
 
 	expandedStarts := func(t *testing.T, h *DavServer, body string) []string {
 		t.Helper()
-		rr := serveDirectAs(h.Report, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
+		rr := serveDirectAs(h, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
 
 		el := decodeMultistatus(t, rr).
 			responseForHref(t, "/dav/calendars/1/floating.ics").

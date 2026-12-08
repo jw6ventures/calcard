@@ -233,15 +233,15 @@ func applyEventMetadataProperty(metadata *store.EventWriteMetadata, times *ical.
 	switch name {
 	case "SUMMARY":
 		if metadata.Summary == nil {
-			metadata.Summary = stringPtr(unescapeCalendarText(value))
+			metadata.Summary = stringPtr(ical.UnescapeText(value))
 		}
 	case "DESCRIPTION":
 		if metadata.Description == nil {
-			metadata.Description = stringPtr(unescapeCalendarText(value))
+			metadata.Description = stringPtr(ical.UnescapeText(value))
 		}
 	case "LOCATION":
 		if metadata.Location == nil {
-			metadata.Location = stringPtr(unescapeCalendarText(value))
+			metadata.Location = stringPtr(ical.UnescapeText(value))
 		}
 	case "DTSTART":
 		if metadata.DTStart == nil {
@@ -278,10 +278,6 @@ func applyRecurrenceMetadata(metadata *store.EventWriteMetadata, times *ical.Obj
 		value := ical.RecurrenceUntilSentinel
 		metadata.RecurrenceUntil = &value
 	}
-}
-
-func unescapeCalendarText(value string) string {
-	return ical.UnescapeText(value)
 }
 
 func (a calendarAnalysis) uid() (string, error) {

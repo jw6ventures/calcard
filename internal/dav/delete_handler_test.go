@@ -29,7 +29,7 @@ func TestDeleteRemovesContactFromAddressBook(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d", rr.Code)
@@ -58,7 +58,7 @@ func TestDeleteAddressBookContactPropagatesLookupErrors(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Delete(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNoContent {
 			t.Fatalf("expected successful delete to return 204, got %d: %s", rr.Code, rr.Body.String())
@@ -81,7 +81,7 @@ func TestDeleteAddressBookContactPropagatesLookupErrors(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Delete(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("expected lookup failure to return 500, got %d: %s", rr.Code, rr.Body.String())
@@ -117,7 +117,7 @@ func TestDeleteCalendarEventHonorsEditor(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 without editor, got %d", rr.Code)
@@ -131,7 +131,7 @@ func TestDeleteCalendarEventHonorsEditor(t *testing.T) {
 		Privilege:     "unbind",
 	})
 	rr = httptest.NewRecorder()
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d", rr.Code)
 	}
@@ -146,7 +146,7 @@ func TestDeleteUnsupportedPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported delete path, got %d", rr.Code)
@@ -158,7 +158,7 @@ func TestDeleteRequiresUser(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/1/e.ics", nil)
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
@@ -170,7 +170,7 @@ func TestDeleteCalendarNotFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/1/e.ics", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 when calendar missing, got %d", rr.Code)
 	}
@@ -181,7 +181,7 @@ func TestDeleteAddressBookNotFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/9/alice.vcf", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rr.Code)
 	}
@@ -210,7 +210,7 @@ func TestDeleteRejectsCanonicalResourceLockAcrossExtensionCase(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusLocked {
 		t.Fatalf("expected canonical lock check to block DELETE with 423, got %d: %s", rr.Code, rr.Body.String())
@@ -249,7 +249,7 @@ func TestDeleteContactRemovesDirectLockState(t *testing.T) {
 	deleteReq.Header.Set("If", "(<"+lockToken+">)")
 	deleteReq = deleteReq.WithContext(auth.WithUser(deleteReq.Context(), user))
 	deleteRR := httptest.NewRecorder()
-	h.Delete(deleteRR, deleteReq)
+	h.ServeHTTP(deleteRR, deleteReq)
 
 	if deleteRR.Code != http.StatusNoContent {
 		t.Fatalf("expected DELETE to succeed, got %d: %s", deleteRR.Code, deleteRR.Body.String())
@@ -258,7 +258,7 @@ func TestDeleteContactRemovesDirectLockState(t *testing.T) {
 	putReq := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:replacement", "FN:Replacement Alice")))
 	putReq = putReq.WithContext(auth.WithUser(putReq.Context(), user))
 	putRR := httptest.NewRecorder()
-	h.Put(putRR, putReq)
+	h.ServeHTTP(putRR, putReq)
 
 	if putRR.Code != http.StatusCreated {
 		t.Fatalf("expected deleted path to be reusable without stale lock token, got %d: %s", putRR.Code, putRR.Body.String())
@@ -288,7 +288,7 @@ func TestDeleteContactRemovesResourceACLState(t *testing.T) {
 	deleteReq := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.vcf", nil)
 	deleteReq = deleteReq.WithContext(auth.WithUser(deleteReq.Context(), owner))
 	deleteRR := httptest.NewRecorder()
-	h.Delete(deleteRR, deleteReq)
+	h.ServeHTTP(deleteRR, deleteReq)
 
 	if deleteRR.Code != http.StatusNoContent {
 		t.Fatalf("expected DELETE to succeed, got %d: %s", deleteRR.Code, deleteRR.Body.String())
@@ -297,7 +297,7 @@ func TestDeleteContactRemovesResourceACLState(t *testing.T) {
 	recreateReq := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:replacement", "FN:Replacement Alice")))
 	recreateReq = recreateReq.WithContext(auth.WithUser(recreateReq.Context(), owner))
 	recreateRR := httptest.NewRecorder()
-	h.Put(recreateRR, recreateReq)
+	h.ServeHTTP(recreateRR, recreateReq)
 
 	if recreateRR.Code != http.StatusCreated {
 		t.Fatalf("expected owner to recreate deleted path, got %d: %s", recreateRR.Code, recreateRR.Body.String())
@@ -306,7 +306,7 @@ func TestDeleteContactRemovesResourceACLState(t *testing.T) {
 	getReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
 	getReq = getReq.WithContext(auth.WithUser(getReq.Context(), delegate))
 	getRR := httptest.NewRecorder()
-	h.Get(getRR, getReq)
+	h.ServeHTTP(getRR, getReq)
 
 	if getRR.Code != http.StatusNotFound {
 		t.Fatalf("expected deleted ACL state to be cleared before recreation, got %d: %s", getRR.Code, getRR.Body.String())
@@ -331,7 +331,7 @@ func TestDeleteWithIfMatchSuccess(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("expected 204, got %d", rr.Code)
@@ -356,7 +356,7 @@ func TestDeleteWithIfMatchFailure(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("expected 412, got %d", rr.Code)
@@ -394,7 +394,7 @@ func TestDeleteEventAnswersAHeldLockBeforeAFailedIfMatch(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Delete(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != tc.want {
 				t.Fatalf("DELETE answered %d, want %d: %s", rr.Code, tc.want, rr.Body.String())
@@ -421,7 +421,7 @@ func TestDeleteOfAMissingEventIsNotFoundUnderALockAndAnIfMatch(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("DELETE answered %d, want 404: %s", rr.Code, rr.Body.String())
@@ -446,7 +446,7 @@ func TestDeleteEventWeakIfMatchPreconditionFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Fatalf("DELETE event with weak If-Match = %d, want 412: %s", rr.Code, rr.Body.String())
@@ -471,7 +471,7 @@ func TestDeleteContactWeakIfMatchPreconditionFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Fatalf("DELETE contact with weak If-Match = %d, want 412: %s", rr.Code, rr.Body.String())
@@ -501,7 +501,7 @@ func TestDeleteEventWithoutUnbindReturns403WithConsistentBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("DELETE without unbind = %d, want 403: %s", rr.Code, rr.Body.String())

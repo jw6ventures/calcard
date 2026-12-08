@@ -153,7 +153,7 @@ func TestFreeBusyPublishesTheInstanceOnASkippedLocalTime(t *testing.T) {
 				}},
 			}}}
 			rr := httptest.NewRecorder()
-			h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+			h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 			}
@@ -671,7 +671,7 @@ func TestPaddedTZIDCrossesAGapLikeTheUnpaddedSpellingInDAV(t *testing.T) {
 		events: map[string]*store.Event{"1:series": {CalendarID: 1, UID: "series", ResourceName: "series", ETag: "e1", RawICAL: raw}},
 	}}}
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">
   <C:time-range start="20260301T000000Z" end="20260501T000000Z"/>
 </C:free-busy-query>`, &store.User{ID: 1}))
 	if rr.Code != http.StatusOK {
@@ -753,7 +753,7 @@ func TestReadersFindTheInstancesAGapReordersAroundUNTILAndAWindow(t *testing.T) 
 			}}}
 			body := `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="` + tt.start + `" end="` + tt.end + `"/></C:free-busy-query>`
 			rr := httptest.NewRecorder()
-			h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+			h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 			}

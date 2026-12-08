@@ -29,13 +29,11 @@ const (
 // condition. Each call site carries the status its own section names.
 const conditionLockTokenMatchesRequestURI = "lock-token-matches-request-uri"
 
-func generateLockToken() (string, error) {
+func generateLockToken() string {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate lock token: %w", err)
-	}
+	_, _ = rand.Read(b)
 	return fmt.Sprintf("opaquelocktoken:%08x-%04x-%04x-%04x-%012x",
-		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func parseLockTimeout(header string) int {
@@ -421,11 +419,7 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	token, err := generateLockToken()
-	if err != nil {
-		http.Error(w, "failed to generate lock token", http.StatusInternalServerError)
-		return
-	}
+	token := generateLockToken()
 	newLock := store.Lock{
 		Token:          token,
 		ResourcePath:   canonicalPath,
@@ -1048,13 +1042,6 @@ func (h *DavServer) lockAllowsWrite(r *http.Request, target resolvedLockTarget, 
 
 	// If there are active locks but none matched the token, block the write.
 	return !hasActiveLock
-}
-
-// checkLock verifies that a write operation is allowed on a resource.
-// Returns true if the operation can proceed, false if the resource is locked
-// and the request doesn't include a valid lock token.
-func (h *DavServer) checkLock(r *http.Request, resourcePath string) (bool, error) {
-	return h.checkLocks(r, resourcePath)
 }
 
 // checkLocks verifies several write targets at once, fetching the union of

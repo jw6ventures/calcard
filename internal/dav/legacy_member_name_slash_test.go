@@ -18,25 +18,25 @@ func TestLegacySlashMemberIsReadableAtItsEscapedHref(t *testing.T) {
 	h.store.Contacts.(*fakeContactRepo).contacts["5:legacy-team"] = &store.Contact{ID: 9, AddressBookID: 5, UID: "legacy-team", ResourceName: "team/alice", RawVCard: buildVCard("3.0", "UID:legacy-team", "FN:Alice"), ETag: "team-etag"}
 	const href = "/dav/addressbooks/5/team%2Falice.vcf"
 
-	propfind := serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/addressbooks/5/", "1", getetagPropfind)
+	propfind := serveDirectAs(h, user, "PROPFIND", "/dav/addressbooks/5/", "1", getetagPropfind)
 	decodeMultistatus(t, propfind).responseForHref(t, href).assertPropstatNames(t, http.StatusOK, davQN("getetag"))
 
-	get := serveDirectAs(h.Get, user, http.MethodGet, href, "", "")
+	get := serveDirectAs(h, user, http.MethodGet, href, "", "")
 	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "UID:legacy-team") {
 		t.Fatalf("GET %s = %d, want the stored card: %s", href, get.Code, get.Body.String())
 	}
-	head := serveDirectAs(h.Head, user, http.MethodHead, href, "", "")
+	head := serveDirectAs(h, user, http.MethodHead, href, "", "")
 	if head.Code != http.StatusOK || head.Header().Get("ETag") != get.Header().Get("ETag") || head.Header().Get("ETag") == "" {
 		t.Fatalf("HEAD %s = %d with ETag %q, want 200 with GET's ETag %q", href, head.Code, head.Header().Get("ETag"), get.Header().Get("ETag"))
 	}
 
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/addressbooks/5/team/alice.vcf", "", ""); rr.Code != http.StatusNotFound {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/addressbooks/5/team/alice.vcf", "", ""); rr.Code != http.StatusNotFound {
 		t.Errorf("GET with a literal slash = %d, want 404: %s", rr.Code, rr.Body.String())
 	}
 	if rr := putMember(h, user, href, "legacy-team"); rr.Code != http.StatusForbidden {
 		t.Errorf("PUT %s = %d, want 403: %s", href, rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Delete, user, http.MethodDelete, href, "", ""); rr.Code != http.StatusForbidden {
+	if rr := serveDirectAs(h, user, http.MethodDelete, href, "", ""); rr.Code != http.StatusForbidden {
 		t.Errorf("DELETE %s = %d, want 403: %s", href, rr.Code, rr.Body.String())
 	}
 }

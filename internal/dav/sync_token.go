@@ -196,11 +196,3 @@ func (h *DavServer) syncHistoryRetention() time.Duration {
 	}
 	return 0
 }
-
-func (h *DavServer) calendarSyncTokenValue(cal *store.CalendarAccess) (string, time.Time) {
-	return buildSyncToken("cal", cal.ID, cal.UpdatedAt), cal.UpdatedAt
-}
-
-func (h *DavServer) addressBookSyncTokenValue(book *store.AddressBook) (string, time.Time) {
-	return buildSyncToken("card", book.ID, book.UpdatedAt), book.UpdatedAt
-}

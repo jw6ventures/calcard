@@ -84,14 +84,13 @@ func BenchmarkCalendarQueryTimeRangeNestedAlarm(b *testing.B) {
 // published periods from the same parse.
 func BenchmarkFreeBusyPeriods(b *testing.B) {
 	events := benchTimeRangeEvents(200)
-	rangeStart := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
-	rangeEnd := time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC)
 
 	b.ReportAllocs()
 	for b.Loop() {
-		budget := newFreeBusyBudget()
-		for _, candidate := range freeBusyCandidates(events, floatingZone{}, ical.NewRequestWork(b.Context(), reportWorkBudget)) {
-			if _, err := freeBusyIntervals(candidate, rangeStart, rangeEnd, budget); err != nil {
+		periods := newFreeBusyAccumulator(&timeRange{Start: "20240601T000000Z", End: "20240701T000000Z"})
+		work := ical.NewRequestWork(b.Context(), reportWorkBudget)
+		for _, event := range events {
+			if err := periods.consider(b.Context(), event, floatingZone{}, work); err != nil {
 				b.Fatal(err)
 			}
 		}

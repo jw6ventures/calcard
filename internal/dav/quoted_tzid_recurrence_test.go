@@ -55,7 +55,7 @@ func TestFreeBusyAppliesAnExDateWithAQuotedTZIDContainingAColon(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())

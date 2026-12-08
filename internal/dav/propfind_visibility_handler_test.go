@@ -37,7 +37,7 @@ func TestPropfindCalendarCollectionDoesNotOverAdvertisePartialWritePrivileges(t 
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/5/")
@@ -107,7 +107,7 @@ func TestPropfindHidesBindOnlyCalendarCollections(t *testing.T) {
 	rootReq = rootReq.WithContext(auth.WithUser(rootReq.Context(), delegate))
 	rootRR := httptest.NewRecorder()
 
-	h.Propfind(rootRR, rootReq)
+	h.ServeHTTP(rootRR, rootReq)
 
 	decodeMultistatus(t, rootRR).assertHrefs(t, "/dav/calendars/", birthdayCalendarHref())
 
@@ -116,7 +116,7 @@ func TestPropfindHidesBindOnlyCalendarCollections(t *testing.T) {
 	calReq = calReq.WithContext(auth.WithUser(calReq.Context(), delegate))
 	calRR := httptest.NewRecorder()
 
-	h.Propfind(calRR, calReq)
+	h.ServeHTTP(calRR, calReq)
 
 	if calRR.Code != http.StatusNotFound {
 		t.Fatalf("bind-only direct PROPFIND status = %d, want 404: %s", calRR.Code, calRR.Body.String())
@@ -167,7 +167,7 @@ func TestPropfindHidesCalendarCollectionsWithoutRead(t *testing.T) {
 	rootReq = rootReq.WithContext(auth.WithUser(rootReq.Context(), delegate))
 	rootRR := httptest.NewRecorder()
 
-	h.Propfind(rootRR, rootReq)
+	h.ServeHTTP(rootRR, rootReq)
 
 	decodeMultistatus(t, rootRR).assertHrefs(t,
 		"/dav/calendars/",
@@ -190,7 +190,7 @@ func TestPropfindHidesCalendarCollectionsWithoutRead(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), delegate))
 			rr := httptest.NewRecorder()
 
-			h.Propfind(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusNotFound {
 				t.Fatalf("PROPFIND status = %d, want 404: %s", rr.Code, rr.Body.String())
@@ -237,7 +237,7 @@ func TestPropfindObjectGrantDoesNotExposeParentCalendar(t *testing.T) {
 	rootReq = rootReq.WithContext(auth.WithUser(rootReq.Context(), delegate))
 	rootRR := httptest.NewRecorder()
 
-	h.Propfind(rootRR, rootReq)
+	h.ServeHTTP(rootRR, rootReq)
 
 	decodeMultistatus(t, rootRR).assertHrefs(t, "/dav/calendars/", birthdayCalendarHref())
 
@@ -246,7 +246,7 @@ func TestPropfindObjectGrantDoesNotExposeParentCalendar(t *testing.T) {
 	calReq = calReq.WithContext(auth.WithUser(calReq.Context(), delegate))
 	calRR := httptest.NewRecorder()
 
-	h.Propfind(calRR, calReq)
+	h.ServeHTTP(calRR, calReq)
 
 	if calRR.Code != http.StatusNotFound {
 		t.Fatalf("collection PROPFIND status = %d, want 404: %s", calRR.Code, calRR.Body.String())
@@ -256,7 +256,7 @@ func TestPropfindObjectGrantDoesNotExposeParentCalendar(t *testing.T) {
 	objectReq.Header.Set("Depth", "0")
 	objectReq = objectReq.WithContext(auth.WithUser(objectReq.Context(), delegate))
 	objectRR := httptest.NewRecorder()
-	h.Propfind(objectRR, objectReq)
+	h.ServeHTTP(objectRR, objectReq)
 	decodeMultistatus(t, objectRR).assertHrefs(t, "/dav/calendars/12/special.ics")
 }
 
@@ -295,7 +295,7 @@ func TestPropfindDiscoveryExcludesCalendarsWithOnlyObjectLevelDenyACE(t *testing
 	rootReq = rootReq.WithContext(auth.WithUser(rootReq.Context(), delegate))
 	rootRR := httptest.NewRecorder()
 
-	h.Propfind(rootRR, rootReq)
+	h.ServeHTTP(rootRR, rootReq)
 
 	decodeMultistatus(t, rootRR).assertHrefs(t, "/dav/calendars/", birthdayCalendarHref())
 }
@@ -329,7 +329,7 @@ func TestPropfindAddressBookCurrentUserPrivilegeSetForDelegate(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -379,7 +379,7 @@ func TestPropfindCalendarCurrentUserPrivilegeSetForDelegate(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -479,7 +479,7 @@ func TestPropfindCalendarDiscoveryExcludesReadFreeBusyOnlyCalendars(t *testing.T
 		req = req.WithContext(auth.WithUser(req.Context(), delegate))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/", birthdayCalendarHref())
 	})
@@ -490,7 +490,7 @@ func TestPropfindCalendarDiscoveryExcludesReadFreeBusyOnlyCalendars(t *testing.T
 		req = req.WithContext(auth.WithUser(req.Context(), delegate))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404: %s", rr.Code, rr.Body.String())
@@ -526,7 +526,7 @@ func TestPropfindCalendarDiscoveryIncludesACLGrantedCalendars(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/", birthdayCalendarHref(), "/dav/calendars/5/")
 }
@@ -567,7 +567,7 @@ func TestPropfindAddressBookObjectACLUsesCanonicalStoredPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/addressbooks/5/alice.vcf")
 	aces := resp.aces(t)
@@ -617,7 +617,7 @@ func TestPropfindCalendarObjectHidesDeniedEvent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5/event.ics")
 	resp.assertPropAbsent(t, davQN("getetag"))
@@ -662,7 +662,7 @@ func TestPropfindAddressBookDepthOneFiltersDeniedContacts(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		newHandler(false).Propfind(rr, req)
+		newHandler(false).ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -681,7 +681,7 @@ func TestPropfindAddressBookDepthOneFiltersDeniedContacts(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		newHandler(true).Propfind(rr, req)
+		newHandler(true).ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -729,7 +729,7 @@ func TestPropfindAddressBookHomeSetIncludesACLSharedBooks(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t,
 		"/dav/addressbooks/",
@@ -759,13 +759,13 @@ func TestPropfindObjectGrantDoesNotExposeParentAddressBook(t *testing.T) {
 	homeReq.Header.Set("Depth", "1")
 	homeReq = homeReq.WithContext(auth.WithUser(homeReq.Context(), user))
 	homeRR := httptest.NewRecorder()
-	h.Propfind(homeRR, homeReq)
+	h.ServeHTTP(homeRR, homeReq)
 	decodeMultistatus(t, homeRR).assertHrefs(t, "/dav/addressbooks/")
 
 	objectReq := httptest.NewRequest("PROPFIND", "/dav/addressbooks/5/shared.vcf", nil)
 	objectReq.Header.Set("Depth", "0")
 	objectReq = objectReq.WithContext(auth.WithUser(objectReq.Context(), user))
 	objectRR := httptest.NewRecorder()
-	h.Propfind(objectRR, objectReq)
+	h.ServeHTTP(objectRR, objectReq)
 	decodeMultistatus(t, objectRR).assertHrefs(t, "/dav/addressbooks/5/shared.vcf")
 }

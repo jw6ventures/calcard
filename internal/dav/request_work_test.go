@@ -243,7 +243,7 @@ func reportOver(t *testing.T, h *DavServer, body string) (*httptest.ResponseReco
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
 	started := time.Now()
-	h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 	return rr, time.Since(started)
 }
 
@@ -530,7 +530,7 @@ func TestReportDeadlineIsToldApartFromADisconnect(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body)).WithContext(ctx)
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != statusClientClosedRequest {
 		t.Errorf("status = %d, want %d for a client that left", rr.Code, statusClientClosedRequest)
 	}

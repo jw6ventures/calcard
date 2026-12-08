@@ -29,7 +29,7 @@ func TestGetServesCalendarEvent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -63,7 +63,7 @@ func TestGetServesContact(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -104,7 +104,7 @@ func TestGetRejectsWildcardAcceptRangeWithZeroQuality(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotAcceptable {
 		t.Fatalf("expected 406, got %d: %s", rr.Code, rr.Body.String())
@@ -138,7 +138,7 @@ func TestGetAddressBookResourceReturnsInternalServerErrorWhenACLLookupFails(t *t
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 2, PrimaryEmail: "reader@example.com"}))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("expected ACL lookup failure to return 500, got %d: %s", rr.Code, rr.Body.String())
@@ -150,7 +150,7 @@ func TestGetRequiresUser(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/dav/calendars/1/e.ics", nil)
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
@@ -177,7 +177,7 @@ func TestGetRequiresUserEvenForDAVAllAddressBookRead(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
@@ -203,7 +203,7 @@ func TestHeadDelegatesToGet(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Head(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -224,7 +224,7 @@ func TestGetNotFoundReturns404(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing event, got %d", rr.Code)
@@ -237,7 +237,7 @@ func TestGetRejectsUnsupportedPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unsupported path, got %d", rr.Code)
@@ -254,7 +254,7 @@ func TestGetAddressBookNotFoundForWrongUser(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for foreign address book, got %d", rr.Code)
 	}
@@ -283,7 +283,7 @@ func TestGetRejectsCanonicalResourceACLAcrossExtensions(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected canonical ACL check to reject GET with non-disclosing 404, got %d: %s", rr.Code, rr.Body.String())
@@ -326,7 +326,7 @@ func TestGetCalendarObjectUsesCollectionACLFallback(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected GET to succeed via collection ACL, got %d: %s", rr.Code, rr.Body.String())
@@ -373,7 +373,7 @@ func TestGetCalendarObjectUsesCollectionACLFallbackDespiteUnrelatedObjectACL(t *
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected GET to succeed via collection ACL fallback, got %d: %s", rr.Code, rr.Body.String())
@@ -419,7 +419,7 @@ func TestGetCalendarObjectAllowsObjectReadGrantWithoutCollectionAccess(t *testin
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected GET to succeed via object ACL, got %d: %s", rr.Code, rr.Body.String())
@@ -468,7 +468,7 @@ func TestGetCalendarObjectHonorsExplicitObjectReadDeny(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected GET to hide explicitly denied object, got %d: %s", rr.Code, rr.Body.String())

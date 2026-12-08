@@ -49,7 +49,7 @@ func calendarAcceptsComponents(cal *store.CalendarAccess, components []calendarT
 	if cal != nil {
 		stored = cal.SupportedComponents
 	}
-	allowed := calendarSupportedComponents(stored)
+	allowed := store.SupportedComponentsOrDefault(stored)
 	for _, component := range components {
 		if !slices.Contains(allowed, component.Type) {
 			return false

@@ -67,7 +67,7 @@ func TestLockedWriteRejectsAPrincipalThatIsNotTheLockCreator(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), bob))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusLocked {
 		t.Fatalf("RFC 4918 Section 6.4: a principal that did not create the lock must not write through it even holding its token, got %d: %s", rr.Code, rr.Body.String())
@@ -84,7 +84,7 @@ func TestLockedWriteAllowsTheLockCreator(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), alice))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent && rr.Code != http.StatusCreated {
 		t.Fatalf("the lock creator submitting its own token must be allowed to write, got %d: %s", rr.Code, rr.Body.String())
@@ -105,7 +105,7 @@ func TestLockDiscoveryWithholdsTheTokenFromOtherPrincipals(t *testing.T) {
 		req.Header.Set("Content-Type", "application/xml")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("PROPFIND lockdiscovery: got %d: %s", rr.Code, rr.Body.String())
 		}
@@ -146,14 +146,14 @@ func TestLockedWriteFindsTheLockWhateverTheTargetsSpelling(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPut, "/dav/calendars/5/event.ics", nil)
 			req = req.WithContext(auth.WithUser(withDAVRequestState(req.Context()), owner))
-			if allowed, err := h.checkLock(req, target); err != nil || allowed {
-				t.Fatalf("checkLock(%s) without the token = %v, %v; want the lock to bind it", target, allowed, err)
+			if allowed, err := h.checkLocks(req, target); err != nil || allowed {
+				t.Fatalf("checkLocks(%s) without the token = %v, %v; want the lock to bind it", target, allowed, err)
 			}
 			req = httptest.NewRequest(http.MethodPut, "/dav/calendars/5/event.ics", nil)
 			req.Header.Set("If", "(<"+token+">)")
 			req = req.WithContext(auth.WithUser(withDAVRequestState(req.Context()), owner))
-			if allowed, err := h.checkLock(req, target); err != nil || !allowed {
-				t.Fatalf("checkLock(%s) with the lock's token = %v, %v; want it allowed", target, allowed, err)
+			if allowed, err := h.checkLocks(req, target); err != nil || !allowed {
+				t.Fatalf("checkLocks(%s) with the lock's token = %v, %v; want it allowed", target, allowed, err)
 			}
 		})
 	}
@@ -289,7 +289,7 @@ func TestLockCheckFailsWhenTheTargetCannotBeResolved(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPut, target, nil)
 		return req.WithContext(auth.WithUser(withDAVRequestState(req.Context()), owner))
 	}
-	if allowed, err := h.checkLock(newRequest(), target); err == nil {
+	if allowed, err := h.checkLocks(newRequest(), target); err == nil {
 		t.Fatalf("checkLock = %v with no error, want the resolution failure", allowed)
 	}
 	if allowed, err := h.checkLocks(newRequest(), target, "/dav/calendars/Owner"); err == nil {

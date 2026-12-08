@@ -89,7 +89,7 @@ func TestReportFailsWhenABodyReadMissesAListedMember(t *testing.T) {
 				DeletedResources: &fakeDeletedResourceRepo{},
 				Locks:            &fakeLockRepo{},
 			}})
-			rr := serveDirectAs(h.ServeHTTP, owner, "REPORT", tc.target, tc.depth, tc.body)
+			rr := serveDirectAs(h, owner, "REPORT", tc.target, tc.depth, tc.body)
 			if rr.Code != http.StatusInternalServerError {
 				t.Fatalf("status = %d, want 500 for a member the body read missed: %s", rr.Code, rr.Body.String())
 			}
@@ -146,7 +146,7 @@ func TestSyncCollectionPassesOverUnaddressableMembers(t *testing.T) {
 			h := unaddressableSyncFixture()
 			since := buildSyncToken(tc.kind, tc.id, limitsFixtureModified.Add(-time.Hour))
 
-			rr := serveDirectAs(h.ServeHTTP, owner, "REPORT", tc.target, "", syncCollectionBody(since))
+			rr := serveDirectAs(h, owner, "REPORT", tc.target, "", syncCollectionBody(since))
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("status = %d, want 207 with the token accepted: %s", rr.Code, rr.Body.String())

@@ -53,7 +53,7 @@ func TestCalendarQueryMatchesAYearlyEventCenturiesAfterItsDTStart(t *testing.T) 
   <C:filter><C:comp-filter name="VCALENDAR">` + filter + `</C:comp-filter></C:filter>
 </C:calendar-query>`
 				rr := httptest.NewRecorder()
-				ancientEventServer(year).Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+				ancientEventServer(year).ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 				if rr.Code != http.StatusMultiStatus {
 					t.Fatalf("status = %d, want 207: %.500s", rr.Code, rr.Body.String())
 				}
@@ -91,7 +91,7 @@ func TestFreeBusyPublishesAYearlyEventCenturiesAfterItsDTStart(t *testing.T) {
   <C:time-range start="20260101T000000Z" end="20270101T000000Z"/>
 </C:free-busy-query>`
 			rr := httptest.NewRecorder()
-			ancientEventServer(year).Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+			ancientEventServer(year).ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %.500s", rr.Code, rr.Body.String())
 			}

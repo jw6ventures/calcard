@@ -83,7 +83,7 @@ func TestRFC6352_AddressBookCollectionProperties(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newAddressBookPropertiesServer()
 
-			rr := serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/addressbooks/5/", "0", cardDAVPropfindBody(tc.props...))
+			rr := serveDirectAs(h, user, "PROPFIND", "/dav/addressbooks/5/", "0", cardDAVPropfindBody(tc.props...))
 
 			assertDirectResponse(t, rr, tc.want)
 			if tc.numeric != "" {
@@ -112,7 +112,7 @@ func TestRFC6352_AddressBookPropertiesNotInAllprop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newAddressBookPropertiesServer()
 
-			rr := serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/addressbooks/5/", "0", "")
+			rr := serveDirectAs(h, user, "PROPFIND", "/dav/addressbooks/5/", "0", "")
 
 			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, omits: []string{tc.prop}})
 		})
@@ -133,7 +133,7 @@ func TestRFC6352_AddressBookDescriptionProppatch(t *testing.T) {
   </D:set>
 </D:propertyupdate>`
 
-		rr := serveDirectAs(h.Proppatch, user, "PROPPATCH", "/dav/addressbooks/5", "", body)
+		rr := serveDirectAs(h, user, "PROPPATCH", "/dav/addressbooks/5", "", body)
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:    "RFC 6352 Section 6.2.1: PROPPATCH should return 207 Multi-Status",
@@ -143,7 +143,7 @@ func TestRFC6352_AddressBookDescriptionProppatch(t *testing.T) {
 			t.Errorf("RFC 6352 Section 6.2.1: addressbook-description SHOULD NOT be protected against user updates, got %s", rr.Body.String())
 		}
 
-		followUp := serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/addressbooks/5/", "0", cardDAVPropfindBody("<card:addressbook-description/>"))
+		followUp := serveDirectAs(h, user, "PROPFIND", "/dav/addressbooks/5/", "0", cardDAVPropfindBody("<card:addressbook-description/>"))
 
 		assertDirectResponse(t, followUp, directResponseExpect{
 			why:      "RFC 6352 Section 6.2.1: PROPPATCH on addressbook-description must persist the change; follow-up PROPFIND",
@@ -214,7 +214,7 @@ func TestRFC6352_ProtectedCardDAVProperties(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Proppatch(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("protected property PROPPATCH should return 207, got %d", rr.Code)
@@ -316,7 +316,7 @@ func TestRFC6352_ProppatchOnAddressBook(t *testing.T) {
 			}
 			h := &DavServer{store: st}
 
-			rr := serveDirectAs(h.Proppatch, tc.user, "PROPPATCH", "/dav/addressbooks/5/", "", tc.body)
+			rr := serveDirectAs(h, tc.user, "PROPPATCH", "/dav/addressbooks/5/", "", tc.body)
 
 			assertDirectResponse(t, rr, tc.want)
 			if got := bookRepo.books[5].Name; tc.wantName != "" && got != tc.wantName {

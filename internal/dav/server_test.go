@@ -64,7 +64,7 @@ func TestExtensionHandlesAdditiveReportOnDefaultPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Report(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("REPORT status = %d, want %d", rec.Code, http.StatusAccepted)
@@ -92,7 +92,7 @@ func TestExtensionReportDoesNotOverrideCoreReportByDefault(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Report(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code == http.StatusAccepted {
 		t.Fatalf("core calendar-query was overridden by additive report registration")
@@ -121,7 +121,7 @@ func TestExtensionAddsPropfindCollection(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Propfind(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND status = %d, want %d: %s", rec.Code, http.StatusMultiStatus, rec.Body.String())
@@ -159,7 +159,7 @@ func TestExtensionPropfindCustomXMLPropertyCanBeRequestedExplicitly(t *testing.T
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Propfind(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND status = %d, want %d: %s", rec.Code, http.StatusMultiStatus, rec.Body.String())
@@ -190,7 +190,7 @@ func TestExtensionPropfindDecoratorReceivesRequestAndContributesPropname(t *test
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Propfind(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND status = %d, want %d: %s", rec.Code, http.StatusMultiStatus, rec.Body.String())
@@ -247,7 +247,7 @@ func TestExtensionRegisteredCollectionHandlesPropfind(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Propfind(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND status = %d, want %d: %s", rec.Code, http.StatusMultiStatus, rec.Body.String())
@@ -279,7 +279,7 @@ func TestCollectionContributorAddsDynamicCollection(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Propfind(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND status = %d, want %d: %s", rec.Code, http.StatusMultiStatus, rec.Body.String())
@@ -310,7 +310,7 @@ func TestCollectionContributorOnlyAppliesToExactParent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Propfind(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND status = %d, want %d: %s", rec.Code, http.StatusMultiStatus, rec.Body.String())
@@ -334,7 +334,7 @@ func TestMethodHandlerDoesNotOverrideDefaultDAVPath(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/dav/calendars/2/event.ics", strings.NewReader(validCalendarObject("event")))
 	rec := httptest.NewRecorder()
 
-	s.Put(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code == http.StatusAccepted {
 		t.Fatalf("method handler bypassed default DAV path checks")
@@ -378,7 +378,7 @@ func TestMethodHandlerRequiresAuthenticatedRequest(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/dav/pro/resource", nil)
 	rec := httptest.NewRecorder()
 
-	s.Get(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code == http.StatusAccepted {
 		t.Fatalf("extension method handler accepted unauthenticated request")
@@ -401,7 +401,7 @@ func TestMethodHandlerHandlesAuthenticatedExtensionPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Get(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("extension method status = %d, want %d", rec.Code, http.StatusAccepted)
@@ -424,7 +424,7 @@ func TestHeadFallsBackToExtensionGetHandler(t *testing.T) {
 	req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 	rec := httptest.NewRecorder()
 
-	s.Head(rec, req)
+	s.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("extension HEAD status = %d, want %d", rec.Code, http.StatusAccepted)
@@ -447,7 +447,7 @@ func TestExtensionOptionsAuthPolicyIsExplicit(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/dav/pro", nil)
 		rec := httptest.NewRecorder()
 
-		s.Options(rec, req)
+		s.ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("OPTIONS status = %d, want %d", rec.Code, http.StatusUnauthorized)
@@ -469,7 +469,7 @@ func TestExtensionOptionsAuthPolicyIsExplicit(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/dav/pro", nil)
 		rec := httptest.NewRecorder()
 
-		s.Options(rec, req)
+		s.ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusAccepted {
 			t.Fatalf("OPTIONS status = %d, want %d", rec.Code, http.StatusAccepted)
@@ -552,7 +552,7 @@ func TestExtensionPutValidatorRejectsCalendarObject(t *testing.T) {
 			req = req.WithContext(auth.WithUser(context.Background(), &store.User{ID: 1}))
 			rec := httptest.NewRecorder()
 
-			s.Put(rec, req)
+			s.ServeHTTP(rec, req)
 
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("PUT status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())

@@ -16,7 +16,7 @@ func TestProppatchRequiresAuth(t *testing.T) {
 	h := &DavServer{}
 	req := httptest.NewRequest("PROPPATCH", "/dav/calendars/1", nil)
 	rr := httptest.NewRecorder()
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
 	}
@@ -48,7 +48,7 @@ func TestProppatchCalendarUpdatesProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -70,7 +70,7 @@ func TestProppatchCalendarRejectsSlugPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for an unresolved slug calendar path, got %d", rr.Code)
@@ -112,7 +112,7 @@ func TestProppatchIgnoresParentCollectionLock(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPPATCH to ignore parent collection lock and return 207, got %d: %s", rr.Code, rr.Body.String())
@@ -144,7 +144,7 @@ func TestProppatchAddressBookUpdatesProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -178,7 +178,7 @@ func TestProppatchAddressBookRejectsDuplicateDisplayName(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -213,7 +213,7 @@ func TestProppatchAddressBookProtectedPropertyIsAtomic(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -257,7 +257,7 @@ func TestProppatchRejectsForbidden(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", rr.Code)
@@ -296,7 +296,7 @@ func TestProppatchSharedCalendarWritePropertiesGrantPersistsChange(t *testing.T)
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -338,7 +338,7 @@ func TestProppatchCalendarColorPersistsChange(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -380,7 +380,7 @@ func TestProppatchCalendarColorRemoveClearsChange(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())

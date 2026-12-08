@@ -31,7 +31,7 @@ func TestRFC6352_DeploymentAndSecurityRequirements(t *testing.T) {
 		mkcolReq := httptest.NewRequest("MKCOL", "/dav/addressbooks/ProvisionedBook", nil)
 		mkcolReq = mkcolReq.WithContext(auth.WithUser(mkcolReq.Context(), owner))
 		mkcolRR := httptest.NewRecorder()
-		h.Mkcol(mkcolRR, mkcolReq)
+		h.ServeHTTP(mkcolRR, mkcolReq)
 		if mkcolRR.Code != http.StatusCreated {
 			t.Fatalf("RFC 6352 Section 13: provisioning a new address book should succeed, got %d: %s", mkcolRR.Code, mkcolRR.Body.String())
 		}
@@ -39,7 +39,7 @@ func TestRFC6352_DeploymentAndSecurityRequirements(t *testing.T) {
 		putReq := newAddressBookPutRequest("/dav/addressbooks/ProvisionedBook/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:alice", "FN:Alice Example")))
 		putReq = putReq.WithContext(auth.WithUser(putReq.Context(), owner))
 		putRR := httptest.NewRecorder()
-		h.Put(putRR, putReq)
+		h.ServeHTTP(putRR, putReq)
 		if putRR.Code != http.StatusCreated {
 			t.Fatalf("RFC 6352 Section 13: owner should be able to populate a newly provisioned private address book, got %d: %s", putRR.Code, putRR.Body.String())
 		}
@@ -47,14 +47,14 @@ func TestRFC6352_DeploymentAndSecurityRequirements(t *testing.T) {
 		authenticatedReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/1/alice.vcf", nil)
 		authenticatedReq = authenticatedReq.WithContext(auth.WithUser(authenticatedReq.Context(), reader))
 		authenticatedRR := httptest.NewRecorder()
-		h.Get(authenticatedRR, authenticatedReq)
+		h.ServeHTTP(authenticatedRR, authenticatedReq)
 		if authenticatedRR.Code != http.StatusNotFound {
 			t.Fatalf("RFC 6352 Section 13: newly provisioned private address books must not be readable by other authenticated users, got %d: %s", authenticatedRR.Code, authenticatedRR.Body.String())
 		}
 
 		unauthenticatedReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/1/alice.vcf", nil)
 		unauthenticatedRR := httptest.NewRecorder()
-		h.Get(unauthenticatedRR, unauthenticatedReq)
+		h.ServeHTTP(unauthenticatedRR, unauthenticatedReq)
 		if unauthenticatedRR.Code != http.StatusUnauthorized {
 			t.Fatalf("RFC 6352 Section 13: newly provisioned private address books must not be readable by unauthenticated users, got %d: %s", unauthenticatedRR.Code, unauthenticatedRR.Body.String())
 		}
@@ -116,7 +116,7 @@ func TestRFC6352_AddressBookSecuritySemantics(t *testing.T) {
 			}
 			h := &DavServer{store: st}
 
-			rr := serveDirectAs(h.Get, tc.user, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
+			rr := serveDirectAs(h, tc.user, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
 
 			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, status: tc.wantStatus})
 		})
@@ -186,7 +186,7 @@ func TestRFC6352_ACLDenyBlocksPutDelete(t *testing.T) {
 			if tc.put != "" {
 				rr = putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", tc.put, nil)
 			} else {
-				rr = serveDirectAs(h.Delete, user, http.MethodDelete, "/dav/addressbooks/5/alice.vcf", "", "")
+				rr = serveDirectAs(h, user, http.MethodDelete, "/dav/addressbooks/5/alice.vcf", "", "")
 			}
 
 			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, status: tc.wantStatus})

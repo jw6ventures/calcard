@@ -35,7 +35,7 @@ func TestRFC6638_ScheduleCalendarTranspIsOpaqueOrTransparent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/1/")
@@ -78,7 +78,7 @@ func TestRFC6638_ScheduleTagHeader(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	scheduleTag := rr.Header().Get("Schedule-Tag")
 	if scheduleTag != "" {

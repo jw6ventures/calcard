@@ -73,7 +73,7 @@ func TestDAVVCardPutNormalisesWhatTheStoreCannotKeepAsSent(t *testing.T) {
 			if stored.ETag == "" || strings.Contains(stored.ETag, `"`) {
 				t.Errorf("stored ETag = %q, want the bare tag of the stored octets", stored.ETag)
 			}
-			get := serveDirect(h.Get, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/normalised.vcf", nil, nil))
+			get := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/normalised.vcf", nil, nil))
 			if get.Code != http.StatusOK || get.Body.String() != tt.want {
 				t.Errorf("GET = %d %q, want 200 with %q", get.Code, get.Body.String(), tt.want)
 			}
@@ -95,7 +95,7 @@ func TestDAVVCardPutStoresControlCharactersAsSent(t *testing.T) {
 	if stored := storedContact(h, "controls"); stored == nil || stored.RawVCard != card {
 		t.Fatalf("stored card = %+v, want it as sent", stored)
 	}
-	report := serveDirectAs(h.Report, &store.User{ID: 1}, "REPORT", queryCollection, "0",
+	report := serveDirectAs(h, &store.User{ID: 1}, "REPORT", queryCollection, "0",
 		multigetBody(getetagAndAddressDataProp, "/dav/addressbooks/5/controls.vcf"))
 	if report.Code != http.StatusMultiStatus {
 		t.Fatalf("multiget = %d, want 207; body: %s", report.Code, report.Body.String())

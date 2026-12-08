@@ -41,7 +41,7 @@ func TestRFC3253_ExpandPropertyInlinesReferencedResourceProperties(t *testing.T)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/")
@@ -90,7 +90,7 @@ func runExpandProperty(t *testing.T, h *DavServer, user *store.User, target, bod
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 

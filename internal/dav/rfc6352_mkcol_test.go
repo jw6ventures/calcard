@@ -14,7 +14,7 @@ func TestRFC6352_AddressBookCreation(t *testing.T) {
 		bookRepo := &fakeAddressBookRepo{}
 		h := &DavServer{store: &store.Store{AddressBooks: bookRepo}}
 
-		rr := serveDirectAs(h.Mkcol, user, "MKCOL", "/dav/addressbooks/NewBook", "", "")
+		rr := serveDirectAs(h, user, "MKCOL", "/dav/addressbooks/NewBook", "", "")
 
 		if rr.Code != http.StatusCreated {
 			t.Errorf("RFC 6352 Section 6.3.1: MKCOL-based address book creation should return 201 when supported, got %d", rr.Code)
@@ -27,7 +27,7 @@ func TestRFC6352_AddressBookCreation(t *testing.T) {
 			t.Fatalf("expected one address book to be created, got %d", len(bookRepo.books))
 		}
 
-		rr = serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/addressbooks/NewBook/", "0", "")
+		rr = serveDirectAs(h, user, "PROPFIND", "/dav/addressbooks/NewBook/", "0", "")
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:      "created address book should be accessible via the request URI and PROPFIND should preserve the request-URI collection href",
@@ -52,7 +52,7 @@ func TestRFC6352_AddressBookCreation(t *testing.T) {
   </D:set>
 </D:mkcol>`
 
-		rr := serveDirectAs(h.Mkcol, user, "MKCOL", "/dav/addressbooks/StrictSuite", "", body)
+		rr := serveDirectAs(h, user, "MKCOL", "/dav/addressbooks/StrictSuite", "", body)
 
 		if rr.Code != http.StatusCreated && rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Section 6.3.1: extended MKCOL should return 201 or 207, got %d", rr.Code)
@@ -63,7 +63,7 @@ func TestRFC6352_AddressBookCreation(t *testing.T) {
 		}
 
 		propfindBody := cardDAVPropfindBody("<d:resourcetype/>", "<d:displayname/>", "<card:addressbook-description/>")
-		rr = serveDirectAs(h.Propfind, user, "PROPFIND", location, "0", propfindBody)
+		rr = serveDirectAs(h, user, "PROPFIND", location, "0", propfindBody)
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:      "RFC 6352 Section 6.3.1: extended MKCOL should create a card:addressbook collection and initialize DAV:displayname and CARDDAV:addressbook-description",
@@ -79,7 +79,7 @@ func TestRFC6352_AddressBookCreation(t *testing.T) {
 		}
 		h := &DavServer{store: &store.Store{AddressBooks: bookRepo}}
 
-		rr := serveDirectAs(h.Mkcol, user, "MKCOL", "/dav/addressbooks/5/ChildBook", "", "")
+		rr := serveDirectAs(h, user, "MKCOL", "/dav/addressbooks/5/ChildBook", "", "")
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:       "RFC 6352 Section 5.2: nested address book collections MUST NOT be allowed",

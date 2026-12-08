@@ -14,7 +14,7 @@ import (
 func TestPropnameReadsNoDeadPropertyValues(t *testing.T) {
 	h, user, dead := deadPropertyMemberServer(8, 64<<10)
 	h.cfg = byteBudgetConfig(16 << 10)
-	ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "1",
+	ms := decodeMultistatus(t, serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "1",
 		`<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>`))
 	member := ms.responseForHref(t, "/dav/calendars/1/event-001.ics")
 	member.assertPropStatus(t, qn("urn:example:custom", "note"), http.StatusOK)
@@ -44,7 +44,7 @@ func TestExpandPropertyBoundsTheDeadPropertyValuesItExpands(t *testing.T) {
 	const maxBytes = 256 << 10
 	h, user, dead := deadPropertyMemberServer(64, 64<<10)
 	h.cfg = byteBudgetConfig(maxBytes)
-	if rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "infinity", expandNoteBody); rr.Code != http.StatusInsufficientStorage {
+	if rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "infinity", expandNoteBody); rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507 for expanded values past the ceiling: %.300s", rr.Code, rr.Body.String())
 	}
 	if dead.returnedBytes > maxBytes {
@@ -54,7 +54,7 @@ func TestExpandPropertyBoundsTheDeadPropertyValuesItExpands(t *testing.T) {
 	// Values that fit are expanded as before.
 	h, user, _ = deadPropertyMemberServer(4, 16)
 	h.cfg = byteBudgetConfig(maxBytes)
-	ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "infinity", expandNoteBody))
+	ms := decodeMultistatus(t, serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "infinity", expandNoteBody))
 	ms.responseForHref(t, "/dav/calendars/1/event-001.ics").assertPropValue(t, qn("urn:example:custom", "note"), http.StatusOK, strings.Repeat("n", 16))
 }
 
@@ -78,7 +78,7 @@ func TestDeadPropertyIsChargedItsRenderedSize(t *testing.T) {
 	const children = 200
 	patch := `<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><list xmlns="` + namespace + `">` +
 		strings.Repeat("<i/>", children) + `</list></D:prop></D:set></D:propertyupdate>`
-	if rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/", "", patch); rr.Code != http.StatusMultiStatus {
+	if rr := serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/", "", patch); rr.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPPATCH = %d: %s", rr.Code, rr.Body.String())
 	}
 	stored := dead.properties["/dav/calendars/1"][namespace+"\x00list"].InnerXML
@@ -91,7 +91,7 @@ func TestDeadPropertyIsChargedItsRenderedSize(t *testing.T) {
 		`<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`,
 		`<D:propfind xmlns:D="DAV:" xmlns:X="` + namespace + `"><D:prop><X:list/></D:prop></D:propfind>`,
 	} {
-		rr := serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", body)
+		rr := serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "0", body)
 		if rr.Body.Len() > maxBytes {
 			t.Fatalf("answer is %d octets, past the %d-octet ceiling", rr.Body.Len(), maxBytes)
 		}
@@ -104,7 +104,7 @@ func TestDeadPropertyIsChargedItsRenderedSize(t *testing.T) {
 	// The rendered size still decides: a ceiling the rendering passes is
 	// refused.
 	h.cfg = byteBudgetConfig(len(stored) / 64)
-	if rr := serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", `<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`); rr.Code != http.StatusInsufficientStorage {
+	if rr := serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "0", `<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`); rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d under a %d-octet ceiling, want 507: %.300s", rr.Code, len(stored)/64, rr.Body.String())
 	}
 }
@@ -130,7 +130,7 @@ func TestExpandPropertyChargesUnexpandedDeadPropertiesTheirRenderedSize(t *testi
 	for _, name := range []string{"first", "second"} {
 		patch := `<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><` + name + ` xmlns="` + namespace + `">` +
 			strings.Repeat("<i/>", children) + `</` + name + `></D:prop></D:set></D:propertyupdate>`
-		if rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/", "", patch); rr.Code != http.StatusMultiStatus {
+		if rr := serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/", "", patch); rr.Code != http.StatusMultiStatus {
 			t.Fatalf("PROPPATCH = %d: %s", rr.Code, rr.Body.String())
 		}
 		if stored := dead.properties["/dav/calendars/1"][namespace+"\x00"+name].InnerXML; len(stored) < 150<<10 {
@@ -140,7 +140,7 @@ func TestExpandPropertyChargesUnexpandedDeadPropertiesTheirRenderedSize(t *testi
 
 	h.cfg = byteBudgetConfig(maxBytes)
 	body := `<D:expand-property xmlns:D="DAV:"><D:property name="first" namespace="` + namespace + `"/><D:property name="second" namespace="` + namespace + `"/></D:expand-property>`
-	collection := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "0", body)).responseForHref(t, "/dav/calendars/1/")
+	collection := decodeMultistatus(t, serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "0", body)).responseForHref(t, "/dav/calendars/1/")
 	for _, name := range []string{"first", "second"} {
 		if list := collection.assertPropStatus(t, qn(namespace, name), http.StatusOK); len(list.Children) != children {
 			t.Fatalf("%s rendered %d children, want %d", name, len(list.Children), children)

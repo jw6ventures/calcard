@@ -56,7 +56,7 @@ func TestRFC4791_CalendarQueryRejectsUnsupportedCollation(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			newServer().Report(rr, req)
+			newServer().ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-collation"))
 		})
@@ -71,7 +71,7 @@ func TestRFC4791_CalendarQueryRejectsUnsupportedCollation(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			newServer().Report(rr, req)
+			newServer().ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("calendar-query with collation %q = %d, want 207; body: %s", collation, rr.Code, rr.Body.String())
@@ -120,7 +120,7 @@ func TestRFC4791_TextMatchWithCollation(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/event.ics")
 }
@@ -133,7 +133,7 @@ func TestRFC4791_SupportedCollationSetAdvertisedOnCalendarCollection(t *testing.
 	h, _, user := calendarPropertyServer(store.Calendar{})
 
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-collation-set"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-collation-set"))
 
 	set := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -196,7 +196,7 @@ func TestRFC4791_SupportedCollationSetAdvertisedOnCalendarObjectResources(t *tes
 		}}
 
 		rr := httptest.NewRecorder()
-		h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/standup.ics", "cal:supported-collation-set"))
+		h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/standup.ics", "cal:supported-collation-set"))
 
 		assertAdvertised(t, rr, "/dav/calendars/1/standup.ics")
 	})
@@ -219,7 +219,7 @@ func TestRFC4791_SupportedCollationSetAdvertisedOnCalendarObjectResources(t *tes
 		req := newCalendarPropfind(t, user, collection, "cal:supported-collation-set")
 		req.Header.Set("Depth", "1")
 		rr := httptest.NewRecorder()
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		assertAdvertised(t, rr, calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(5, "alice")))
 	})
@@ -239,7 +239,7 @@ func TestRFC4791_AllpropOmitsSupportedCollationSetOnCalendarObjects(t *testing.T
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/standup.ics").

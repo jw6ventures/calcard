@@ -38,12 +38,12 @@ func TestCopyMoveLockBatchKeysANameContainingPercentByItsPath(t *testing.T) {
 		{path: "/dav/calendars/2/a%3Bb.ics", allowed: false},
 		{path: "/dav/calendars/2/a;b.ics", allowed: true},
 	} {
-		allowed, err := h.checkLock(req, tt.path)
+		allowed, err := h.checkLocks(req, tt.path)
 		if err != nil {
-			t.Fatalf("checkLock(%s): %v", tt.path, err)
+			t.Fatalf("checkLocks(%s): %v", tt.path, err)
 		}
 		if allowed != tt.allowed {
-			t.Errorf("checkLock(%s) = %v, want %v", tt.path, allowed, tt.allowed)
+			t.Errorf("checkLocks(%s) = %v, want %v", tt.path, allowed, tt.allowed)
 		}
 	}
 }

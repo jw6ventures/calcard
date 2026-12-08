@@ -36,10 +36,10 @@ func TestDeniedReadFreeBusyRefusesTheReadThatContainsIt(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			h := objectWriteServer(&fakeLockRepo{}, tc.entries)
-			if rr := serveDirectAs(h.ServeHTTP, delegate, http.MethodGet, "/dav/calendars/5/event.ics", "", ""); rr.Code != tc.get {
+			if rr := serveDirectAs(h, delegate, http.MethodGet, "/dav/calendars/5/event.ics", "", ""); rr.Code != tc.get {
 				t.Errorf("GET = %d, want %d: %s", rr.Code, tc.get, rr.Body.String())
 			}
-			if rr := serveDirectAs(h.ServeHTTP, delegate, "REPORT", "/dav/calendars/5/", "1", calendarQuery); rr.Code != tc.query {
+			if rr := serveDirectAs(h, delegate, "REPORT", "/dav/calendars/5/", "1", calendarQuery); rr.Code != tc.query {
 				t.Errorf("calendar-query = %d, want %d: %s", rr.Code, tc.query, rr.Body.String())
 			}
 		})

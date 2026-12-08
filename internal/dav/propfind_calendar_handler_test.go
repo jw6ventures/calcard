@@ -31,7 +31,7 @@ func TestPropfindCalendarCollectionIncludesReportsAndSync(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/calendars/2/", "/dav/calendars/2/event.ics")
@@ -76,7 +76,7 @@ func TestPropfindCalendarDepth0DoesNotListEvents(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/2/")
 }
@@ -110,7 +110,7 @@ func TestPropfindCalendarResourceReturnsProps(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/1/event.ics")
@@ -141,7 +141,7 @@ func TestPropfindRejectsAmbiguousCalendarSlug(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for ambiguous calendar slug, got %d: %s", rr.Code, rr.Body.String())
@@ -201,7 +201,7 @@ func TestPropfindCalendarPropRequestReturnsOnlyRequestedProperties(t *testing.T)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/5/event.ics")
 	resp.assertPropValue(t, davQN("getetag"), http.StatusOK, `"etag-event"`)
@@ -230,7 +230,7 @@ func TestPropfindIncludesSupportedCalendarComponentSet(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/2/")
 	resp.assertSupportedComponents(t, "VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY")
@@ -263,7 +263,7 @@ func TestCalendarPropertiesIncludeLimits(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/2/")
 	resp.assertPropstatNames(t, http.StatusOK,
@@ -296,7 +296,7 @@ func TestCalendarPropfindIncludesRequestedCalendarColor(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/2/")
 	resp.assertPropValue(t, qn(nsAppleICal, "calendar-color"), http.StatusOK, "#336699FF")
@@ -323,7 +323,7 @@ func TestCalendarPropfindReturnsNotFoundForUnsetCalendarColor(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/2/")
 	resp.assertPropValue(t, qn(nsAppleICal, "calendar-color"), http.StatusNotFound, "")
@@ -375,7 +375,7 @@ func TestCalendarCollectionServesClientDiscoveryProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 

@@ -235,7 +235,7 @@ func TestPropfindOwnedPrincipalCurrentUserPrivilegeSetIncludesAll(t *testing.T) 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -274,7 +274,7 @@ func TestPropfindCalendarDescriptionPresentEmptyRendersIn200(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())

@@ -356,7 +356,7 @@ func TestPostgres_RESTAndDAVDeletesAgree(t *testing.T) {
 					}
 					req = req.WithContext(auth.WithUser(req.Context(), f.users[i]))
 					rec := httptest.NewRecorder()
-					davServer.Delete(rec, req)
+					davServer.ServeHTTP(rec, req)
 
 					want, differs := davWant[uid]
 					switch {

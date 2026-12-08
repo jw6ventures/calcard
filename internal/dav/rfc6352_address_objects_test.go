@@ -33,7 +33,7 @@ func assertCardAccepted(t *testing.T, tc storedCard) {
 	if tc.preserved == "" {
 		return
 	}
-	body := serveDirectAs(h.Get, &store.User{ID: 1}, http.MethodGet, tc.target, "", "").Body.String()
+	body := serveDirectAs(h, &store.User{ID: 1}, http.MethodGet, tc.target, "", "").Body.String()
 	if !strings.Contains(body, tc.preserved) {
 		t.Errorf("RFC 6352 Section 6.3.2.2: non-standard properties and parameters must be preserved, want %q in %s", tc.preserved, body)
 	}
@@ -102,28 +102,28 @@ func TestRFC6352_AddressObjectHrefs(t *testing.T) {
 		owner := &store.User{ID: 1}
 		mustPutCreated(t, h, owner, href, buildVCard("3.0", "UID:shared-uid", "FN:First Contact"), nil)
 
-		get := serveDirectAs(h.Get, owner, http.MethodGet, href, "", "")
+		get := serveDirectAs(h, owner, http.MethodGet, href, "", "")
 		if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "UID:shared-uid") {
 			t.Fatalf("RFC 6352 Section 5.1: address objects must remain retrievable at their request URI, got %d with %q", get.Code, get.Body.String())
 		}
 
-		propfind := serveDirectAs(h.Propfind, owner, "PROPFIND", href, "0", `<?xml version="1.0" encoding="utf-8"?>
+		propfind := serveDirectAs(h, owner, "PROPFIND", href, "0", `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`)
 		if !strings.Contains(propfind.Body.String(), href) {
 			t.Fatalf("RFC 6352 Section 6.3.2.3: PROPFIND responses must use the stored resource href, got %s", propfind.Body.String())
 		}
 
-		query := serveDirectAs(h.Report, owner, "REPORT", queryCollection, "1", addressbookQuery(getetagProp, uidEqualsFilter("shared-uid"))).Body.String()
+		query := serveDirectAs(h, owner, "REPORT", queryCollection, "1", addressbookQuery(getetagProp, uidEqualsFilter("shared-uid"))).Body.String()
 		if !strings.Contains(query, href) || strings.Contains(query, "/dav/addressbooks/5/shared-uid.vcf") {
 			t.Fatalf("RFC 6352 Section 8.6: query responses must preserve the destination resource name, got %s", query)
 		}
 
-		multiget := serveDirectAs(h.Report, owner, "REPORT", queryCollection, "0", multigetBody("", href)).Body.String()
+		multiget := serveDirectAs(h, owner, "REPORT", queryCollection, "0", multigetBody("", href)).Body.String()
 		if !strings.Contains(multiget, href) || strings.Contains(multiget, "404 Not Found") {
 			t.Fatalf("RFC 6352 Section 8.7: multiget must resolve the requested href rather than UID-derived names, got %s", multiget)
 		}
 
-		if rr := serveDirectAs(h.Delete, owner, http.MethodDelete, href, "", ""); rr.Code != http.StatusNoContent {
+		if rr := serveDirectAs(h, owner, http.MethodDelete, href, "", ""); rr.Code != http.StatusNoContent {
 			t.Fatalf("RFC 6352 Section 6.3.2.1: DELETE must operate on the original resource href, got %d", rr.Code)
 		}
 	})
@@ -143,7 +143,7 @@ func TestRFC6352_AddressObjectProperties(t *testing.T) {
   </d:prop>
 </d:propfind>`
 
-		rr := serveDirectAs(h.Propfind, &store.User{ID: 1}, "PROPFIND", "/dav/addressbooks/5/alice.vcf", "0", body)
+		rr := serveDirectAs(h, &store.User{ID: 1}, "PROPFIND", "/dav/addressbooks/5/alice.vcf", "0", body)
 
 		assertBodyMentions(t, "RFC 6352 Sections 5.1, 6.3.2.3 and 8: PROPFIND on an address object resource answers for the resource with DAV:getetag, text/vcard and its supported reports", rr.Body.String(),
 			[]string{"/dav/addressbooks/5/alice.vcf", "getetag", "text/vcard", "addressbook-query", "addressbook-multiget", "expand-property"}, nil)
@@ -174,7 +174,7 @@ func TestRFC6352_DeleteAddressBookCollection(t *testing.T) {
 		req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.vcf", nil)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Delete(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNoContent {
 			t.Fatalf("RFC 4918 Section 9.6: DELETE on an address object resource MUST return 204, got %d: %s", rr.Code, rr.Body.String())
@@ -197,7 +197,7 @@ func TestRFC6352_DeleteAddressBookCollection(t *testing.T) {
 		req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/nonexistent.vcf", nil)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Delete(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("RFC 4918 Section 9.6: DELETE on a non-existent resource MUST return 404, got %d", rr.Code)
@@ -225,7 +225,7 @@ func TestRFC6352_DeleteAddressBookCollection(t *testing.T) {
 		req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.vcf", nil)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Delete(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusLocked {
 			t.Fatalf("RFC 4918 Section 9.6: DELETE on a locked resource without valid lock token MUST return 423, got %d", rr.Code)

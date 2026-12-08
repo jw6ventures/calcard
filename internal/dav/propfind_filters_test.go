@@ -49,11 +49,13 @@ func TestFilterReadableAddressBookContactsFiltersDeniedContacts(t *testing.T) {
 func TestAddressBookPrivilegeDecisionFromEntries(t *testing.T) {
 	book := &store.AddressBook{ID: 5, UserID: 1, Name: "Contacts"}
 	user := &store.User{ID: 2}
+	decide := func(user *store.User, entries map[string][]store.ACLEntry) *batchedObjectACLDecider {
+		return newBatchedObjectACLDecider(user, book.UserID, addressBookCollectionResourcePath(book.ID), entries)
+	}
 
 	t.Run("owner is always allowed", func(t *testing.T) {
-		allowed, denied := addressBookPrivilegeDecisionFromEntries(&store.User{ID: 1}, book, "alice", "read", nil)
-		if !allowed || denied {
-			t.Fatalf("expected owner allowed, got allowed=%v denied=%v", allowed, denied)
+		if got := addressBookMemberAccess("alice", "read", decide(&store.User{ID: 1}, nil)); got != memberAccessGranted {
+			t.Fatalf("expected owner allowed, got %v", got)
 		}
 	})
 
@@ -61,9 +63,8 @@ func TestAddressBookPrivilegeDecisionFromEntries(t *testing.T) {
 		entries := map[string][]store.ACLEntry{
 			"/dav/addressbooks/5": {{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", Privilege: "read", IsGrant: true}},
 		}
-		allowed, denied := addressBookPrivilegeDecisionFromEntries(user, book, "alice", "read", entries)
-		if !allowed || denied {
-			t.Fatalf("expected collection grant to allow, got allowed=%v denied=%v", allowed, denied)
+		if got := addressBookMemberAccess("alice", "read", decide(user, entries)); got != memberAccessGranted {
+			t.Fatalf("expected collection grant to allow, got %v", got)
 		}
 	})
 
@@ -72,16 +73,14 @@ func TestAddressBookPrivilegeDecisionFromEntries(t *testing.T) {
 			"/dav/addressbooks/5":        {{ResourcePath: "/dav/addressbooks/5", PrincipalHref: "/dav/principals/2/", Privilege: "read", IsGrant: true}},
 			"/dav/addressbooks/5/secret": {{ResourcePath: "/dav/addressbooks/5/secret", PrincipalHref: "/dav/principals/2/", Privilege: "read", IsGrant: false}},
 		}
-		allowed, denied := addressBookPrivilegeDecisionFromEntries(user, book, "secret", "read", entries)
-		if allowed || !denied {
-			t.Fatalf("expected object deny to win, got allowed=%v denied=%v", allowed, denied)
+		if got := addressBookMemberAccess("secret", "read", decide(user, entries)); got != memberAccessDenied {
+			t.Fatalf("expected object deny to win, got %v", got)
 		}
 	})
 
 	t.Run("no applicable ACL is not readable", func(t *testing.T) {
-		allowed, denied := addressBookPrivilegeDecisionFromEntries(user, book, "alice", "read", nil)
-		if allowed || denied {
-			t.Fatalf("expected no decision, got allowed=%v denied=%v", allowed, denied)
+		if got := addressBookMemberAccess("alice", "read", decide(user, nil)); got != memberAccessDenied {
+			t.Fatalf("expected no decision, got %v", got)
 		}
 	})
 }
@@ -397,7 +396,7 @@ func TestPropfindNotFoundPropstatHasNoSentinelValues(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -566,7 +565,7 @@ func TestPropfindGetETagOnlyOnObjectOmitsResourceType(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -598,7 +597,7 @@ func TestPropfindPropnameReturnsNamesWithoutValues(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())

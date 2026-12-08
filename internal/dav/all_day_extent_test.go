@@ -82,8 +82,7 @@ func TestDateEventWithEndBeforeStartOccupiesItsDay(t *testing.T) {
 		t.Error("VEVENT reaches back to its DTEND")
 	}
 	tr := &timeRange{Start: oneDayRangeStart, End: oneDayRangeEnd}
-	body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(),
-		freeBusyCandidates([]store.Event{{UID: "instant", RawICAL: raw}}, floatingZone{}, nil), tr))
+	body := mustReportText(freeBusyBody(t.Context(), []store.Event{{UID: "instant", RawICAL: raw}}, floatingZone{}, tr))
 	assertPublishedFreeBusy(t, parsedFreeBusyLines(t, body), []string{"FREEBUSY:20250301T000000Z/" + oneDayRangeEnd})
 }
 

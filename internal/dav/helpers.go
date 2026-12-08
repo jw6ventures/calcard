@@ -223,7 +223,7 @@ func combinedSupportedReports() *supportedReportSet {
 			{Report: reportType{AddressbookQuery: &struct{}{}}},
 			{Report: reportType{SyncCollection: &struct{}{}}},
 			{Report: reportType{ExpandProperty: &struct{}{}}},
-		}, aclRootCollectionSupportedReports()...),
+		}, aclCollectionSupportedReports()...),
 	}
 }
 
@@ -248,20 +248,8 @@ func aclPrincipalCollectionSupportedReports() []supportedReport {
 	)
 }
 
-func aclRootCollectionSupportedReports() []supportedReport {
-	return aclCollectionSupportedReports()
-}
-
-// calendarSupportedComponents returns the component names a collection accepts.
-// The rule lives on the store model because the UI writes into these
-// collections too, and a restriction only the DAV handlers enforce is not a
-// restriction.
-func calendarSupportedComponents(stored []string) []string {
-	return store.SupportedComponentsOrDefault(stored)
-}
-
 func supportedCalendarComponents(stored []string) *supportedCalendarComponentSet {
-	names := calendarSupportedComponents(stored)
+	names := store.SupportedComponentsOrDefault(stored)
 	comps := make([]comp, 0, len(names))
 	for _, name := range names {
 		comps = append(comps, comp{Name: name})

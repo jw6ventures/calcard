@@ -36,9 +36,9 @@ func TestContactCopyAndMoveToSameDestinationAreNoOps(t *testing.T) {
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusNoContent {
@@ -176,9 +176,9 @@ func TestContactCopyAndMoveRejectUnauthorizedSourceBeforeContactLookup(t *testin
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusNotFound {
@@ -234,7 +234,7 @@ func TestCopyDoesNotRequireSourceLockTokenAndPreservesDestinationLock(t *testing
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Copy(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected COPY with tagged lock tokens to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -276,9 +276,9 @@ func TestAddressBookCopyAndMoveOverwriteReplaceDifferentUIDDestination(t *testin
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusNoContent {
@@ -326,7 +326,7 @@ func TestMoveContactOverwriteClearsDestinationTombstone(t *testing.T) {
 	req.Header.Set("Destination", "https://example.com/dav/addressbooks/6/renamed.vcf")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Move(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected overwrite MOVE to return 204, got %d: %s", rr.Code, rr.Body.String())
@@ -386,9 +386,9 @@ func TestAddressBookCopyAndMoveOverwriteDifferentUIDDestinationRequiresRebinding
 			rr := httptest.NewRecorder()
 
 			if method == "COPY" {
-				h.Copy(rr, req)
+				h.ServeHTTP(rr, req)
 			} else {
-				h.Move(rr, req)
+				h.ServeHTTP(rr, req)
 			}
 
 			if rr.Code != http.StatusForbidden {
@@ -450,7 +450,7 @@ func TestMoveContactRemovesDirectSourceLock(t *testing.T) {
 	moveReq.Header.Set("If", "(<"+lockToken+">)")
 	moveReq = moveReq.WithContext(auth.WithUser(moveReq.Context(), user))
 	moveRR := httptest.NewRecorder()
-	h.Move(moveRR, moveReq)
+	h.ServeHTTP(moveRR, moveReq)
 
 	if moveRR.Code != http.StatusCreated {
 		t.Fatalf("expected MOVE to succeed, got %d: %s", moveRR.Code, moveRR.Body.String())
@@ -459,7 +459,7 @@ func TestMoveContactRemovesDirectSourceLock(t *testing.T) {
 	putDestReq := newAddressBookPutRequest("/dav/addressbooks/6/copied.vcf", strings.NewReader(buildVCard("3.0", "UID:alice", "FN:Alice Updated")))
 	putDestReq = putDestReq.WithContext(auth.WithUser(putDestReq.Context(), user))
 	putDestRR := httptest.NewRecorder()
-	h.Put(putDestRR, putDestReq)
+	h.ServeHTTP(putDestRR, putDestReq)
 
 	if putDestRR.Code != http.StatusNoContent {
 		t.Fatalf("expected MOVE source lock to be removed, got destination write status %d: %s", putDestRR.Code, putDestRR.Body.String())
@@ -471,7 +471,7 @@ func TestMoveContactRemovesDirectSourceLock(t *testing.T) {
 	putOldReq := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:new-alice", "FN:Replacement Alice")))
 	putOldReq = putOldReq.WithContext(auth.WithUser(putOldReq.Context(), user))
 	putOldRR := httptest.NewRecorder()
-	h.Put(putOldRR, putOldReq)
+	h.ServeHTTP(putOldRR, putOldReq)
 
 	if putOldRR.Code != http.StatusCreated {
 		t.Fatalf("expected old path to be unlocked after move, got %d: %s", putOldRR.Code, putOldRR.Body.String())
@@ -530,7 +530,7 @@ func TestMoveContactOverwritePreservesDestinationDAVState(t *testing.T) {
 		t.Fatalf("expected overwritten destination lock token to remain valid, got %d: %s", putRR.Code, putRR.Body.String())
 	}
 
-	getRR := serveDirectAs(h.Get, delegate, http.MethodGet, "/dav/addressbooks/6/renamed.vcf", "", "")
+	getRR := serveDirectAs(h, delegate, http.MethodGet, "/dav/addressbooks/6/renamed.vcf", "", "")
 
 	if getRR.Code != http.StatusNotFound {
 		t.Fatalf("expected overwrite MOVE to clear destination ACL state, got %d: %s", getRR.Code, getRR.Body.String())
@@ -563,7 +563,7 @@ func TestMoveContactRebindsACLToDestination(t *testing.T) {
 	moveReq.Header.Set("Destination", "https://example.com/dav/addressbooks/6/copied.vcf")
 	moveReq = moveReq.WithContext(auth.WithUser(moveReq.Context(), owner))
 	moveRR := httptest.NewRecorder()
-	h.Move(moveRR, moveReq)
+	h.ServeHTTP(moveRR, moveReq)
 
 	if moveRR.Code != http.StatusCreated {
 		t.Fatalf("expected MOVE to succeed, got %d: %s", moveRR.Code, moveRR.Body.String())
@@ -572,7 +572,7 @@ func TestMoveContactRebindsACLToDestination(t *testing.T) {
 	getDestReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/6/copied.vcf", nil)
 	getDestReq = getDestReq.WithContext(auth.WithUser(getDestReq.Context(), delegate))
 	getDestRR := httptest.NewRecorder()
-	h.Get(getDestRR, getDestReq)
+	h.ServeHTTP(getDestRR, getDestReq)
 
 	if getDestRR.Code != http.StatusOK {
 		t.Fatalf("expected moved ACL to grant delegate read access at destination, got %d: %s", getDestRR.Code, getDestRR.Body.String())
@@ -581,7 +581,7 @@ func TestMoveContactRebindsACLToDestination(t *testing.T) {
 	recreateReq := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:replacement", "FN:Replacement Alice")))
 	recreateReq = recreateReq.WithContext(auth.WithUser(recreateReq.Context(), owner))
 	recreateRR := httptest.NewRecorder()
-	h.Put(recreateRR, recreateReq)
+	h.ServeHTTP(recreateRR, recreateReq)
 
 	if recreateRR.Code != http.StatusCreated {
 		t.Fatalf("expected owner to recreate source path after move, got %d: %s", recreateRR.Code, recreateRR.Body.String())
@@ -590,7 +590,7 @@ func TestMoveContactRebindsACLToDestination(t *testing.T) {
 	getOldReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/5/alice.vcf", nil)
 	getOldReq = getOldReq.WithContext(auth.WithUser(getOldReq.Context(), delegate))
 	getOldRR := httptest.NewRecorder()
-	h.Get(getOldRR, getOldReq)
+	h.ServeHTTP(getOldRR, getOldReq)
 
 	if getOldRR.Code != http.StatusNotFound {
 		t.Fatalf("expected source ACL to be removed after move, got %d: %s", getOldRR.Code, getOldRR.Body.String())
@@ -645,7 +645,7 @@ func TestCopyContactOverwriteClearsDestinationDAVState(t *testing.T) {
 	copyReq.Header.Set("If", "</dav/addressbooks/6/renamed.vcf> (<"+destToken+">)")
 	copyReq = copyReq.WithContext(auth.WithUser(copyReq.Context(), owner))
 	copyRR := httptest.NewRecorder()
-	h.Copy(copyRR, copyReq)
+	h.ServeHTTP(copyRR, copyReq)
 
 	if copyRR.Code != http.StatusNoContent {
 		t.Fatalf("expected overwrite COPY to succeed, got %d: %s", copyRR.Code, copyRR.Body.String())
@@ -660,7 +660,7 @@ func TestCopyContactOverwriteClearsDestinationDAVState(t *testing.T) {
 	getReq := httptest.NewRequest(http.MethodGet, "/dav/addressbooks/6/renamed.vcf", nil)
 	getReq = getReq.WithContext(auth.WithUser(getReq.Context(), delegate))
 	getRR := httptest.NewRecorder()
-	h.Get(getRR, getReq)
+	h.ServeHTTP(getRR, getReq)
 
 	if getRR.Code != http.StatusNotFound {
 		t.Fatalf("expected overwrite COPY to clear destination ACL access, got %d: %s", getRR.Code, getRR.Body.String())

@@ -69,7 +69,7 @@ func (tc cardQueryCase) check(t *testing.T, h *DavServer) {
 	if target == "" {
 		target = queryCollection
 	}
-	rr := serveDirectAs(h.Report, &store.User{ID: 1}, "REPORT", target, tc.depth, tc.body)
+	rr := serveDirectAs(h, &store.User{ID: 1}, "REPORT", target, tc.depth, tc.body)
 	if tc.wantPrecondition != "" {
 		assertCardDAVPreconditionStatus(t, rr, tc.wantStatus, tc.wantPrecondition)
 		return
@@ -188,7 +188,7 @@ func TestRFC6352_Depth0AddressbookQuery(t *testing.T) {
 		req.Header.Set("Depth", "0")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		// Depth:0 on a collection means only the collection itself, not its children
 		// For addressbook-query, this should either return an empty multistatus or
@@ -234,7 +234,7 @@ func TestRFC6352_AddressbookQueryEmptyFilter(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Section 8.6: addressbook-query with empty filter MUST return 207, got %d: %s", rr.Code, rr.Body.String())
@@ -260,7 +260,7 @@ func TestRFC6352_AddressbookQueryEmptyFilter(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("RFC 6352 Sections 8.6 and 10.3: addressbook-query without the required filter element MUST fail, got %d: %s", rr.Code, rr.Body.String())
@@ -298,7 +298,7 @@ func TestRFC6352_DepthInfinityAddressbookQuery(t *testing.T) {
 		req.Header.Set("Depth", "infinity")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		// Depth:infinity on addressbook-query should behave like Depth:1 — return
 		// all matching address object resources in the collection.

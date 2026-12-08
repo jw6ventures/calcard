@@ -80,7 +80,7 @@ func TestDepthInfinityPropfindHrefsAreWellFormedAndUnique(t *testing.T) {
 		}
 	}
 	for _, target := range []string{"/dav/", "/dav/calendars/work/", "/dav/addressbooks/My%20Book/"} {
-		rr := serveDirectAs(h.Propfind, user, "PROPFIND", target, "infinity", getetagPropfind)
+		rr := serveDirectAs(h, user, "PROPFIND", target, "infinity", getetagPropfind)
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("PROPFIND %s = %d: %s", target, rr.Code, rr.Body.String())
 		}

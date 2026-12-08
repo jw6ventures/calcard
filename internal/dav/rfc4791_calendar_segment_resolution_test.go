@@ -58,16 +58,16 @@ func TestCalendarSegmentResolvesToTheCalendarBoundToIt(t *testing.T) {
 		t.Run(test.segment, func(t *testing.T) {
 			h, user := segmentResolutionServer()
 			collection := "/dav/calendars/" + test.segment + "/"
-			if rr := serveDirect(h.Put, user, newCalendarPutRequest(collection+"e.ics", strings.NewReader(buildCalendarObject(buildVEvent("e"))))); rr.Code != http.StatusCreated {
+			if rr := serveDirect(h, user, newCalendarPutRequest(collection+"e.ics", strings.NewReader(buildCalendarObject(buildVEvent("e"))))); rr.Code != http.StatusCreated {
 				t.Fatalf("PUT %se.ics = %d: %s", collection, rr.Code, rr.Body.String())
 			}
 			events := h.store.Events.(*fakeEventRepo).events
 			if _, ok := events[h.store.Events.(*fakeEventRepo).key(test.calID, "e")]; !ok || len(events) != 1 {
 				t.Fatalf("PUT %se.ics stored %v, want one event in calendar %d", collection, events, test.calID)
 			}
-			propfind := serveDirectAs(h.Propfind, user, "PROPFIND", collection, "1", getetagPropfind)
+			propfind := serveDirectAs(h, user, "PROPFIND", collection, "1", getetagPropfind)
 			decodeMultistatus(t, propfind).assertHrefs(t, collection, collection+"e.ics")
-			report := serveDirectAs(h.Report, user, "REPORT", collection, "1", calendarQueryGetetag)
+			report := serveDirectAs(h, user, "REPORT", collection, "1", calendarQueryGetetag)
 			decodeMultistatus(t, report).assertHrefs(t, collection+"e.ics")
 		})
 	}
@@ -75,7 +75,7 @@ func TestCalendarSegmentResolvesToTheCalendarBoundToIt(t *testing.T) {
 
 func TestCalendarSegmentBoundEquallyByTwoSharesIsAmbiguous(t *testing.T) {
 	h, user := segmentResolutionServer()
-	if rr := serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/calendars/team/", "0", getetagPropfind); rr.Code != http.StatusConflict {
+	if rr := serveDirectAs(h, user, "PROPFIND", "/dav/calendars/team/", "0", getetagPropfind); rr.Code != http.StatusConflict {
 		t.Errorf("PROPFIND /dav/calendars/team/ = %d, want 409: %s", rr.Code, rr.Body.String())
 	}
 }

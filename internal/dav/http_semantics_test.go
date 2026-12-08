@@ -115,7 +115,7 @@ func TestHTTP_CalendarObjectETagIsStrongAndQuoted(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertStrongETag(t, rr.Header().Get("ETag"),
 		"RFC 4791 §5.3.4 defines a strong ETag on every calendar object resource, and CalCard stores the submitted octets verbatim")
@@ -135,7 +135,7 @@ func TestHTTP_CalendarObjectReturnsLastModified(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	header := rr.Header().Get("Last-Modified")
 	if header == "" {
@@ -175,7 +175,7 @@ func TestHTTP_PutWithMismatchedIfMatchFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("PUT with a mismatched If-Match = %d, want 412 Precondition Failed (RFC 9110 §13.1.1)", rr.Code)
@@ -198,7 +198,7 @@ func TestHTTP_PutWithMatchingIfMatchSucceeds(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("PUT with a matching If-Match = %d, want 204 No Content; body: %s", rr.Code, rr.Body.String())
@@ -223,7 +223,7 @@ func TestHTTP_PutWithIfMatchOnMissingResourceFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("PUT with If-Match on a missing resource = %d, want 412 Precondition Failed (RFC 9110 §13.1.1)", rr.Code)
@@ -241,7 +241,7 @@ func TestHTTP_PutWithIfNoneMatchStarCreatesNew(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("PUT with If-None-Match: * to an unmapped URI = %d, want 201 Created (RFC 9110 §13.1.2)", rr.Code)
@@ -260,7 +260,7 @@ func TestHTTP_PutWithIfNoneMatchStarOnExistingResourceFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("PUT with If-None-Match: * on an existing resource = %d, want 412 Precondition Failed (RFC 9110 §13.1.2)", rr.Code)
@@ -282,7 +282,7 @@ func TestHTTP_DeleteRemovesCalendarObject(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("DELETE = %d, want the 204 No Content CalCard returns when no body accompanies the response", rr.Code)
@@ -294,7 +294,7 @@ func TestHTTP_DeleteRemovesCalendarObject(t *testing.T) {
 	getReq := httptest.NewRequest(http.MethodGet, "/dav/calendars/1/to-delete.ics", nil)
 	getReq = getReq.WithContext(auth.WithUser(getReq.Context(), user))
 	getRR := httptest.NewRecorder()
-	h.Get(getRR, getReq)
+	h.ServeHTTP(getRR, getReq)
 	if getRR.Code != http.StatusNotFound {
 		t.Errorf("GET after DELETE = %d, want 404 Not Found", getRR.Code)
 	}
@@ -311,7 +311,7 @@ func TestHTTP_DeleteWithMismatchedIfMatchFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("DELETE with a mismatched If-Match = %d, want 412 Precondition Failed (RFC 9110 §13.1.1)", rr.Code)
@@ -332,7 +332,7 @@ func TestHTTP_DeleteWithMatchingIfMatchSucceeds(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("DELETE with a matching If-Match = %d, want 204 No Content", rr.Code)
@@ -349,7 +349,7 @@ func TestHTTP_DeleteMissingResourceReturnsNotFound(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("DELETE of a resource that does not exist = %d, want 404 Not Found", rr.Code)

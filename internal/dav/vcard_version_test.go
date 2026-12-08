@@ -8,6 +8,7 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // DAVx5 reads CARDDAV:supported-address-data, sees vCard 4.0 advertised, and
@@ -44,7 +45,7 @@ func TestAddressbookMultigetConvertsStoredVCardToRequestedVersion(t *testing.T) 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207 multistatus, got %d", rr.Code)
@@ -86,7 +87,7 @@ func TestAddressDataReadPathsConvertStoredVCard(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		newServer().Get(rr, req)
+		newServer().ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
@@ -103,7 +104,7 @@ func TestAddressDataReadPathsConvertStoredVCard(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		newServer().Report(rr, req)
+		newServer().ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -714,12 +715,12 @@ func TestVCardEnvelopeCountsContentLinesNotSubstrings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateVCardEnvelope(tt.card)
+			err := vcard.ValidateEnvelope(tt.card)
 			if tt.wantErr && err == nil {
-				t.Fatalf("validateVCardEnvelope accepted:\n%s", tt.card)
+				t.Fatalf("vcard.ValidateEnvelope accepted:\n%s", tt.card)
 			}
 			if !tt.wantErr && err != nil {
-				t.Fatalf("validateVCardEnvelope rejected an ordinary card: %v\n%s", err, tt.card)
+				t.Fatalf("vcard.ValidateEnvelope rejected an ordinary card: %v\n%s", err, tt.card)
 			}
 		})
 	}

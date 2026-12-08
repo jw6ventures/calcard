@@ -82,7 +82,7 @@ func TestFreeBusyQueryWithoutTimeRangeIsRejected(t *testing.T) {
 			h, eventRepo := freeBusyCalendarServer()
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, reportRequestFor("/dav/calendars/1/", tt.body, &store.User{ID: 1}))
+			h.ServeHTTP(rr, reportRequestFor("/dav/calendars/1/", tt.body, &store.User{ID: 1}))
 
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("free-busy-query without time-range = %d, want 400: %s", rr.Code, rr.Body.String())
@@ -104,7 +104,7 @@ func TestFreeBusyQueryAcceptsDirectTimeRange(t *testing.T) {
 	h, _ := freeBusyCalendarServer()
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("free-busy-query with a direct time-range = %d, want 200: %s", rr.Code, rr.Body.String())
@@ -147,7 +147,7 @@ func TestFreeBusyQueryRejectsAnythingButOneTimeRange(t *testing.T) {
 			h, eventRepo := freeBusyCalendarServer()
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+			h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
@@ -193,7 +193,7 @@ func TestRFC4791_FreeBusyQueryDepthScopesTheTargetSet(t *testing.T) {
 			}
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != test.wantCode {
 				t.Fatalf("status = %d, want %d: %s", rr.Code, test.wantCode, rr.Body.String())
@@ -223,7 +223,7 @@ func TestBirthdayFreeBusyQueryWithoutTimeRangeIsRejected(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	body := `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>`
-	h.Report(rr, reportRequestFor("/dav/calendars/-1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, reportRequestFor("/dav/calendars/-1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("birthday free-busy-query without time-range = %d, want 400: %s", rr.Code, rr.Body.String())
@@ -275,7 +275,7 @@ func TestFreeBusyPublishesEveryInstanceOfAnUnboundedRule(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("free-busy over three years of a daily rule = %d, want 200: %s", rr.Code, rr.Body.String())
@@ -348,7 +348,7 @@ func TestFreeBusyResolvesAQuotedTZIDForEveryInstance(t *testing.T) {
 				}},
 			}}}
 			rr := httptest.NewRecorder()
-			h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+			h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 			}
@@ -387,7 +387,7 @@ func TestFreeBusyExpansionBudgetIsSpentAcrossTheWholeReport(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rr.Code)
@@ -439,7 +439,7 @@ func TestFreeBusyExpansionBudgetIsNotSpentOnStoredPeriods(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("free-busy with a large stored VFREEBUSY beside a daily rule = %d, want 200: %.500s", rr.Code, rr.Body.String())
@@ -591,7 +591,7 @@ func TestFreeBusyRefusesARuleItCannotScan(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403: %.500s", rr.Code, rr.Body.String())
@@ -622,7 +622,7 @@ func TestBirthdayFreeBusyOverTheStorableSpanPublishesNothing(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/-1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/-1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("birthday free-busy over the storable span = %d, want 200: %.500s", rr.Code, rr.Body.String())
@@ -668,7 +668,7 @@ func TestFreeBusyStoredPeriodsAreBoundedAcrossTheReport(t *testing.T) {
 </C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rr.Code)

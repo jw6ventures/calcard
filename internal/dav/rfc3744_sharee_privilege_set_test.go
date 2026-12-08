@@ -47,7 +47,7 @@ func TestShareeReadsItsCurrentUserPrivilegeSetOnAUIShare(t *testing.T) {
 			}
 			h := objectWriteServer(&fakeLockRepo{}, entries)
 			for _, target := range []string{preset.collection + "/", preset.collection + "/event" + objectExtension(preset.collection)} {
-				rr := serveDirectAs(h.ServeHTTP, delegate, "PROPFIND", target, "0", body)
+				rr := serveDirectAs(h, delegate, "PROPFIND", target, "0", body)
 				if rr.Code != http.StatusMultiStatus {
 					t.Fatalf("PROPFIND %s = %d, want 207: %s", target, rr.Code, rr.Body.String())
 				}

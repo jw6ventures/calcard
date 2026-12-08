@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1555,7 +1556,7 @@ func TestCalendarDataProjectionOverAHeterogeneousCollection(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	heterogeneousCollectionServer().Report(rr, req)
+	heterogeneousCollectionServer().ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("REPORT = %d, want 207: %s", rr.Code, rr.Body.String())
 	}
@@ -1692,7 +1693,7 @@ func TestCalendarDataProjectionIsTheSameInEveryReportThatCarriesASelector(t *tes
 			req.Header.Set("Depth", "1")
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			heterogeneousCollectionServer().Report(rr, req)
+			heterogeneousCollectionServer().ServeHTTP(rr, req)
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("%s = %d, want 207: %s", report, rr.Code, rr.Body.String())
 			}
@@ -1736,7 +1737,7 @@ func TestRFC4791_CalendarDataContentModelHoldsInEveryReport(t *testing.T) {
 			req.Header.Set("Depth", "1")
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			heterogeneousCollectionServer().Report(rr, req)
+			heterogeneousCollectionServer().ServeHTTP(rr, req)
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("%s = %d, want 400: %s", report, rr.Code, rr.Body.String())
 			}
@@ -1832,6 +1833,16 @@ func TestCalendarDataProjectionWithoutTheSharedIndexProjectsTheSame(t *testing.T
 	if indexed != bare {
 		t.Fatalf("projection without the shared index differs:\nindexed:\n%s\nbare:\n%s", indexed, bare)
 	}
+}
+
+func freeBusyBody(ctx context.Context, events []store.Event, zone floatingZone, tr *timeRange) (string, error) {
+	periods := newFreeBusyAccumulator(tr)
+	for _, event := range events {
+		if err := periods.consider(ctx, event, zone, nil); err != nil {
+			return "", err
+		}
+	}
+	return periods.text(), nil
 }
 
 func mustReportText(value string, err error) string {

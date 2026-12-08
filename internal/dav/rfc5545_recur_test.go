@@ -19,7 +19,7 @@ func freeBusyPeriods(t *testing.T, h *DavServer, start, end string) []string {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("free-busy-query = %d, want 200; body: %s", rr.Code, rr.Body.String())
 	}
@@ -91,7 +91,7 @@ func TestUnsupportedRScaleIsRefusedAsSuch(t *testing.T) {
 func TestSupportedRScaleSetIsNotAdvertised(t *testing.T) {
 	h, _, user := calendarPropertyServer(store.Calendar{})
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-rscale-set"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-rscale-set"))
 	ms := decodeMultistatus(t, rr)
 	if len(ms.Responses) != 1 {
 		t.Fatalf("PROPFIND answered %d responses, want 1", len(ms.Responses))

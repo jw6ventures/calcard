@@ -25,7 +25,7 @@ func putVCardAs(h *DavServer, user *store.User, target, card string, header map[
 	for name, value := range header {
 		req.Header.Set(name, value)
 	}
-	return serveDirect(h.Put, user, req)
+	return serveDirect(h, user, req)
 }
 
 // mustPutCreated PUTs card to a new resource as user, stops the test unless

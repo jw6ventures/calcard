@@ -29,7 +29,7 @@ func TestExpandPropertyHonoursTheDepthHeader(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(objectWriteServer(&fakeLockRepo{}, nil).ServeHTTP, owner, "REPORT", tc.target, tc.depth, expandOwnerDisplayName)
+			rr := serveDirectAs(objectWriteServer(&fakeLockRepo{}, nil), owner, "REPORT", tc.target, tc.depth, expandOwnerDisplayName)
 			if rr.Code != tc.status {
 				t.Fatalf("REPORT = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
 			}

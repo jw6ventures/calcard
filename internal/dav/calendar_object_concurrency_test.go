@@ -135,7 +135,7 @@ func TestRFC4791_ConcurrentHTTPPutsReturnOneCreatedAndUIDConflicts(t *testing.T)
 			req := newCalendarPutRequest("/dav/calendars/1/"+name+".ics", strings.NewReader(body))
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 			responses[i] = response{name: name, rr: rr}
 		}(i)
 	}

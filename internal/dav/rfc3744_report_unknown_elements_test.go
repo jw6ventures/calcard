@@ -26,7 +26,7 @@ func TestACLReportsIgnoreElementsOfOtherNamespaces(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(principalSearchServer().ServeHTTP, &store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"}, "REPORT", tc.target, "", tc.body)
+			rr := serveDirectAs(principalSearchServer(), &store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"}, "REPORT", tc.target, "", tc.body)
 			if rr.Code != tc.status {
 				t.Fatalf("REPORT = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
 			}
@@ -49,7 +49,7 @@ func TestACLReportsAreDefinedOnlyForDepthZero(t *testing.T) {
 	}
 	for name, body := range bodies {
 		for depth, status := range map[string]int{"": http.StatusMultiStatus, "0": http.StatusMultiStatus, "1": http.StatusBadRequest, "infinity": http.StatusBadRequest} {
-			rr := serveDirectAs(principalSearchServer().ServeHTTP, &store.User{ID: 1, FullName: "Owner"}, "REPORT", "/dav/calendars/5/", depth, body)
+			rr := serveDirectAs(principalSearchServer(), &store.User{ID: 1, FullName: "Owner"}, "REPORT", "/dav/calendars/5/", depth, body)
 			if rr.Code != status {
 				t.Errorf("%s with Depth %q = %d, want %d: %s", name, depth, rr.Code, status, rr.Body.String())
 			}

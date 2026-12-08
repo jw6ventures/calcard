@@ -40,7 +40,7 @@ func runMultigetCases(t *testing.T, cases []multigetCase) {
 			}
 			h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: &fakeContactRepo{contacts: contacts}}}
 
-			rr := serveDirectAs(h.Report, user, "REPORT", tc.target, tc.depth, tc.body)
+			rr := serveDirectAs(h, user, "REPORT", tc.target, tc.depth, tc.body)
 
 			assertDirectResponse(t, rr, tc.want)
 		})

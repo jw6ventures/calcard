@@ -31,7 +31,7 @@ func TestRFC4791_MkcalendarCreatesCalendarCollection(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertMKCalendarCreated(t, rr)
 
@@ -54,7 +54,7 @@ func TestRFC4791_MKCALENDAR_ResourcetypeIsCollectionAndCalendar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertMKCalendarCreated(t, rr)
 
@@ -69,7 +69,7 @@ func TestRFC4791_MKCALENDAR_ResourcetypeIsCollectionAndCalendar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// RFC 4918 §8.3: PROPFIND answers on the Request-URI the client created
 	// the collection at.
@@ -111,7 +111,7 @@ func TestRFC4791_MKCALENDAR_BodySetsProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertMKCalendarCreated(t, rr)
 
@@ -128,7 +128,7 @@ func TestRFC4791_MKCALENDAR_BodySetsProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	resp := ms.responseForHref(t, "/dav/calendars/propscal/")
@@ -191,7 +191,7 @@ func TestRFC4791_MkcalendarInvalidPath(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Mkcalendar(rr, req)
+			h.ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, tc.wantStatus, calQN("calendar-collection-location-ok"))
 			if len(calRepo.calendars) != 0 {
@@ -238,7 +238,7 @@ func TestRFC4791_MkcalendarResponseElementAndCacheControl(t *testing.T) {
 	body := mkcalendarBody(`<d:displayname>Work</d:displayname>`,
 		`<cal:calendar-description>Team calendar</cal:calendar-description>`)
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
 
 	assertMKCalendarCreated(t, rr)
 	if got := rr.Header().Get("Cache-Control"); got != "no-cache" {
@@ -282,7 +282,7 @@ func TestRFC4791_MkcalendarRejectsForeignRequestBody(t *testing.T) {
 			h := &DavServer{store: &store.Store{Calendars: calRepo}}
 			rr := httptest.NewRecorder()
 
-			h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
+			h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
 
 			if rr.Code != http.StatusBadRequest {
 				t.Errorf("MKCALENDAR with a %s body = %d, want 400; body: %s", name, rr.Code, rr.Body.String())
@@ -306,7 +306,7 @@ func TestRFC4791_MkcalendarProcessesInstructionsInDocumentOrder(t *testing.T) {
 		`<d:displayname>First</d:displayname>`,
 		`<d:displayname>Second</d:displayname>`)
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/ordered", body))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/ordered", body))
 
 	assertMKCalendarCreated(t, rr)
 	if len(calRepo.calendars) != 1 {
@@ -347,7 +347,7 @@ func TestRFC4791_MkcalendarEnforcesRequestGrammar(t *testing.T) {
 			h := &DavServer{store: &store.Store{Calendars: calRepo}}
 			rr := httptest.NewRecorder()
 
-			h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
+			h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
 
 			if rr.Code != http.StatusBadRequest {
 				t.Errorf("MKCALENDAR with %s = %d, want 400; body: %s", name, rr.Code, rr.Body.String())
@@ -365,7 +365,7 @@ func TestRFC4791_MkcalendarEnforcesRequestGrammar(t *testing.T) {
 		h := &DavServer{store: &store.Store{Calendars: calRepo}}
 		rr := httptest.NewRecorder()
 
-		h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", ""))
+		h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", ""))
 
 		assertMKCalendarCreated(t, rr)
 	})
@@ -385,7 +385,7 @@ func TestRFC4791_MkcalendarFailedInstructionCreatesNothing(t *testing.T) {
 		`<d:getetag>"forged"</d:getetag>`,
 		`<cal:calendar-description>Team calendar</cal:calendar-description>`)
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("MKCALENDAR with a failing instruction = %d, want 207; body: %s", rr.Code, rr.Body.String())
@@ -401,7 +401,7 @@ func TestRFC4791_MkcalendarFailedInstructionCreatesNothing(t *testing.T) {
 	// The prior server state is restored exactly, so the same request succeeds
 	// once the offending instruction is dropped.
 	rr = httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/work",
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/work",
 		mkcalendarBody(`<d:displayname>Work</d:displayname>`)))
 	assertMKCalendarCreated(t, rr)
 }
@@ -450,7 +450,7 @@ func TestRFC4791_MkcalendarFailureAfterCreateLeavesNoState(t *testing.T) {
 			}}
 
 			rr := httptest.NewRecorder()
-			h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
+			h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
 
 			if rr.Code != http.StatusInternalServerError {
 				t.Fatalf("MKCALENDAR = %d, want 500; body: %s", rr.Code, rr.Body.String())
@@ -480,7 +480,7 @@ func TestRFC4791_MkcalendarRefusesNonAtomicStateCreationBeforeWrite(t *testing.T
 	h := &DavServer{store: &store.Store{Calendars: calRepo, DeadProperties: dead}}
 
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work",
+	h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work",
 		mkcalendarBody(`<x:note xmlns:x="urn:example:custom">keep</x:note>`)))
 
 	if rr.Code != http.StatusInternalServerError {
@@ -500,7 +500,7 @@ func TestRFC4791_MkcalendarLocationCheckDoesNotMaskRepositoryFailures(t *testing
 	h := &DavServer{store: &store.Store{Calendars: calRepo}}
 
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/parent/child", ""))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/parent/child", ""))
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("MKCALENDAR under an unreadable parent = %d, want 500; body: %s", rr.Code, rr.Body.String())
@@ -532,11 +532,11 @@ func TestRFC4791_MkcalendarOnExistingResourceReportsResourceMustBeNull(t *testin
 	user := &store.User{ID: 1}
 
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/testcal", ""))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/testcal", ""))
 	assertMKCalendarCreated(t, rr)
 
 	rr = httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/testcal", ""))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/testcal", ""))
 
 	assertErrorConditions(t, rr, http.StatusConflict, davQN("resource-must-be-null"))
 	if len(calRepo.calendars) != 1 {
@@ -562,7 +562,7 @@ func TestRFC4791_MkcalendarValidatesCalendarTimezone(t *testing.T) {
 			body := mkcalendarBody(`<cal:calendar-timezone>` + value + `</cal:calendar-timezone>`)
 			rr := httptest.NewRecorder()
 
-			h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
+			h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/work", body))
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-data"))
 			if len(calRepo.calendars) != 0 {
@@ -578,11 +578,11 @@ func TestRFC4791_MkcalendarValidatesCalendarTimezone(t *testing.T) {
 		body := mkcalendarBody(`<cal:calendar-timezone>` + wrappedVTimezone + `</cal:calendar-timezone>`)
 		rr := httptest.NewRecorder()
 
-		h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
+		h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
 		assertMKCalendarCreated(t, rr)
 
 		rr = httptest.NewRecorder()
-		h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:calendar-timezone"))
+		h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:calendar-timezone"))
 		decodeMultistatus(t, rr).
 			responseForHref(t, "/dav/calendars/1/").
 			assertPropValue(t, calQN("calendar-timezone"), http.StatusOK, wrappedVTimezone)
@@ -601,11 +601,11 @@ func TestRFC4791_MkcalendarSetsSupportedCalendarComponentSet(t *testing.T) {
 
 		body := mkcalendarBody(`<cal:supported-calendar-component-set><cal:comp name="VTODO"/></cal:supported-calendar-component-set>`)
 		rr := httptest.NewRecorder()
-		h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/tasks", body))
+		h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/tasks", body))
 		assertMKCalendarCreated(t, rr)
 
 		rr = httptest.NewRecorder()
-		h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-component-set"))
+		h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-component-set"))
 		decodeMultistatus(t, rr).
 			responseForHref(t, "/dav/calendars/1/").
 			assertSupportedComponents(t, "VTODO")
@@ -613,7 +613,7 @@ func TestRFC4791_MkcalendarSetsSupportedCalendarComponentSet(t *testing.T) {
 		req := newCalendarPutRequest("/dav/calendars/1/meeting.ics", strings.NewReader(buildCalendarObject(buildVEvent("rejected-event"))))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr = httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 		assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-component"))
 	})
 
@@ -631,7 +631,7 @@ func TestRFC4791_MkcalendarSetsSupportedCalendarComponentSet(t *testing.T) {
 			h := &DavServer{store: &store.Store{Calendars: calRepo}}
 			rr := httptest.NewRecorder()
 
-			h.Mkcalendar(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/tasks",
+			h.ServeHTTP(rr, newMkcalendarRequest(t, &store.User{ID: 1}, "/dav/calendars/tasks",
 				mkcalendarBody(element, `<d:displayname>Tasks</d:displayname>`)))
 
 			if rr.Code != http.StatusMultiStatus {
@@ -666,7 +666,7 @@ func TestRFC4791_MkcalendarStoresUnrecognizedPropertiesAsDeadProperties(t *testi
   <d:set><d:prop><x:note>keep me</x:note></d:prop></d:set>
 </cal:mkcalendar>`
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
+	h.ServeHTTP(rr, newMkcalendarRequest(t, user, "/dav/calendars/work", body))
 	assertMKCalendarCreated(t, rr)
 
 	rr = httptest.NewRecorder()
@@ -675,7 +675,7 @@ func TestRFC4791_MkcalendarStoresUnrecognizedPropertiesAsDeadProperties(t *testi
 	req := httptest.NewRequest("PROPFIND", "/dav/calendars/1/", strings.NewReader(propfind))
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").

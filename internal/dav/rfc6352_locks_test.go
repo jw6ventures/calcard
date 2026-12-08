@@ -41,7 +41,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req.Header.Set("Timeout", "Second-3600")
 		req = req.WithContext(auth.WithUser(req.Context(), user1))
 		rr := httptest.NewRecorder()
-		h.Lock(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected user1 LOCK to succeed with 200, got %d: %s", rr.Code, rr.Body.String())
@@ -51,7 +51,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req2.Header.Set("Timeout", "Second-3600")
 		req2 = req2.WithContext(auth.WithUser(req2.Context(), user2))
 		rr2 := httptest.NewRecorder()
-		h.Lock(rr2, req2)
+		h.ServeHTTP(rr2, req2)
 
 		if rr2.Code != http.StatusLocked {
 			t.Fatalf("RFC 4918: exclusive lock by user1 MUST block user2 from locking the same resource, got %d", rr2.Code)
@@ -67,7 +67,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req.Header.Set("Timeout", "Second-3600")
 		req = req.WithContext(auth.WithUser(req.Context(), user1))
 		rr := httptest.NewRecorder()
-		sh.Lock(rr, req)
+		sh.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected shared lock to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -77,7 +77,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req2.Header.Set("Timeout", "Second-3600")
 		req2 = req2.WithContext(auth.WithUser(req2.Context(), user2))
 		rr2 := httptest.NewRecorder()
-		sh.Lock(rr2, req2)
+		sh.ServeHTTP(rr2, req2)
 
 		if rr2.Code != http.StatusOK {
 			t.Fatalf("RFC 4918: shared locks MUST allow additional shared locks, got %d: %s", rr2.Code, rr2.Body.String())
@@ -93,7 +93,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req.Header.Set("Timeout", "Second-3600")
 		req = req.WithContext(auth.WithUser(req.Context(), user1))
 		rr := httptest.NewRecorder()
-		sh.Lock(rr, req)
+		sh.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected shared lock to succeed, got %d", rr.Code)
@@ -104,7 +104,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req2.Header.Set("Timeout", "Second-3600")
 		req2 = req2.WithContext(auth.WithUser(req2.Context(), user2))
 		rr2 := httptest.NewRecorder()
-		sh.Lock(rr2, req2)
+		sh.ServeHTTP(rr2, req2)
 
 		if rr2.Code != http.StatusLocked {
 			t.Fatalf("RFC 4918: shared lock MUST block exclusive lock requests, got %d", rr2.Code)
@@ -135,7 +135,7 @@ func TestRFC6352_LockConflictBetweenUsers(t *testing.T) {
 		req.Header.Set("Depth", "infinity")
 		req = req.WithContext(auth.WithUser(req.Context(), user1))
 		rr := httptest.NewRecorder()
-		h.Lock(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusLocked {
 			t.Fatalf("RFC 4918: depth-infinity collection locks must conflict with existing descendant locks, got %d: %s", rr.Code, rr.Body.String())
@@ -157,7 +157,7 @@ func TestRFC4918_LockResponseUsesDAVXML(t *testing.T) {
 	req := httptest.NewRequest("LOCK", "/dav/addressbooks/5/alice.vcf", strings.NewReader(lockBody))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected LOCK to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -198,7 +198,7 @@ func TestRFC6352_UnlockByWrongUser(t *testing.T) {
 	req.Header.Set("Timeout", "Second-3600")
 	req = req.WithContext(auth.WithUser(req.Context(), user1))
 	rr := httptest.NewRecorder()
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected LOCK to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -213,7 +213,7 @@ func TestRFC6352_UnlockByWrongUser(t *testing.T) {
 	unlockReq.Header.Set("Lock-Token", lockToken)
 	unlockReq = unlockReq.WithContext(auth.WithUser(unlockReq.Context(), user2))
 	unlockRR := httptest.NewRecorder()
-	h.Unlock(unlockRR, unlockReq)
+	h.ServeHTTP(unlockRR, unlockReq)
 
 	if unlockRR.Code != http.StatusForbidden {
 		t.Fatalf("RFC 4918: UNLOCK by a different user MUST be forbidden, got %d: %s", unlockRR.Code, unlockRR.Body.String())
@@ -223,7 +223,7 @@ func TestRFC6352_UnlockByWrongUser(t *testing.T) {
 	unlockReq2.Header.Set("Lock-Token", lockToken)
 	unlockReq2 = unlockReq2.WithContext(auth.WithUser(unlockReq2.Context(), user1))
 	unlockRR2 := httptest.NewRecorder()
-	h.Unlock(unlockRR2, unlockReq2)
+	h.ServeHTTP(unlockRR2, unlockReq2)
 
 	if unlockRR2.Code != http.StatusNoContent {
 		t.Fatalf("expected owner UNLOCK to succeed with 204, got %d: %s", unlockRR2.Code, unlockRR2.Body.String())
@@ -245,7 +245,7 @@ func TestRFC6352_LockRefresh(t *testing.T) {
 	req.Header.Set("Timeout", "Second-600")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected initial LOCK to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -261,7 +261,7 @@ func TestRFC6352_LockRefresh(t *testing.T) {
 		refreshReq.Header.Set("Timeout", "Second-3600")
 		refreshReq = refreshReq.WithContext(auth.WithUser(refreshReq.Context(), user))
 		refreshRR := httptest.NewRecorder()
-		h.Lock(refreshRR, refreshReq)
+		h.ServeHTTP(refreshRR, refreshReq)
 
 		if refreshRR.Code != http.StatusOK {
 			t.Fatalf("RFC 4918: lock refresh via If header MUST succeed, got %d: %s", refreshRR.Code, refreshRR.Body.String())
@@ -282,7 +282,7 @@ func TestRFC6352_LockRefresh(t *testing.T) {
 		refreshReq.Header.Set("Timeout", "Second-7200")
 		refreshReq = refreshReq.WithContext(auth.WithUser(refreshReq.Context(), user))
 		refreshRR := httptest.NewRecorder()
-		h.Lock(refreshRR, refreshReq)
+		h.ServeHTTP(refreshRR, refreshReq)
 
 		if refreshRR.Code != http.StatusPreconditionFailed {
 			t.Fatalf("RFC 4918: lock refresh on a different resource path MUST fail, got %d: %s", refreshRR.Code, refreshRR.Body.String())
@@ -304,7 +304,7 @@ func TestRFC6352_LockRefresh(t *testing.T) {
 		refreshReq.Header.Set("Timeout", "Second-7200")
 		refreshReq = refreshReq.WithContext(auth.WithUser(refreshReq.Context(), user2))
 		refreshRR := httptest.NewRecorder()
-		h.Lock(refreshRR, refreshReq)
+		h.ServeHTTP(refreshRR, refreshReq)
 
 		if refreshRR.Code != http.StatusForbidden {
 			t.Fatalf("RFC 4918: lock refresh by non-owner MUST be forbidden, got %d: %s", refreshRR.Code, refreshRR.Body.String())
@@ -317,7 +317,7 @@ func TestRFC6352_LockRefresh(t *testing.T) {
 		refreshReq.Header.Set("Timeout", "Second-3600")
 		refreshReq = refreshReq.WithContext(auth.WithUser(refreshReq.Context(), user))
 		refreshRR := httptest.NewRecorder()
-		h.Lock(refreshRR, refreshReq)
+		h.ServeHTTP(refreshRR, refreshReq)
 
 		if refreshRR.Code != http.StatusPreconditionFailed {
 			t.Fatalf("RFC 4918: refresh with invalid token MUST return 412, got %d", refreshRR.Code)
@@ -357,7 +357,7 @@ func TestRFC6352_Depth0CollectionLockBlocksMemberMutation(t *testing.T) {
 		req := newAddressBookPutRequest("/dav/addressbooks/5/bob.vcf", strings.NewReader(buildVCard("3.0", "UID:bob", "FN:Bob")))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusLocked {
 			t.Fatalf("RFC 4918: creating a member inside a depth-0 locked collection MUST return 423 without the lock token, got %d: %s", rr.Code, rr.Body.String())
@@ -368,7 +368,7 @@ func TestRFC6352_Depth0CollectionLockBlocksMemberMutation(t *testing.T) {
 		req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.vcf", nil)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Delete(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusLocked {
 			t.Fatalf("RFC 4918: deleting a member inside a depth-0 locked collection MUST return 423 without the lock token, got %d: %s", rr.Code, rr.Body.String())
@@ -391,7 +391,7 @@ func TestRFC6352_InvalidLockDepthRejected(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("RFC 4918: LOCK must reject invalid Depth values, got %d: %s", rr.Code, rr.Body.String())
@@ -431,7 +431,7 @@ func TestRFC6352_CollectionLockTokensAuthorizeMemberWrites(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("RFC 4918: a depth-infinity collection lock token tagged to the collection URI must authorize member writes, got %d: %s", rr.Code, rr.Body.String())
@@ -472,7 +472,7 @@ func TestRFC4918_NegatedIfStateDoesNotAuthorizeLockedWrite(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Delete(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusLocked {
 		t.Fatalf("RFC 4918: negated If state must not authorize writes against a locked resource, got %d: %s", rr.Code, rr.Body.String())
@@ -494,7 +494,7 @@ func TestRFC6352_LockAuthorizationAndErrorHandling(t *testing.T) {
 		req := httptest.NewRequest("LOCK", "/dav/addressbooks/5/alice.vcf", strings.NewReader(lockBody))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Lock(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("RFC 4918 and RFC 3744: users must not be able to lock resources they cannot modify, got %d: %s", rr.Code, rr.Body.String())
@@ -520,7 +520,7 @@ func TestRFC6352_LockAuthorizationAndErrorHandling(t *testing.T) {
 		req := newAddressBookPutRequest("/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:alice", "FN:Alice")))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("RFC 4918: writes must fail closed when lock lookups fail, got %d: %s", rr.Code, rr.Body.String())
@@ -589,7 +589,7 @@ func TestRFC6352_LockTimeoutParsing(t *testing.T) {
 func acquireSharedLock(t *testing.T, h *DavServer, user *store.User, target string) string {
 	t.Helper()
 	body := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
-	rr := serveDirect(h.Lock, user, newDAVRequest("LOCK", target, strings.NewReader(body), map[string]string{"Timeout": "Second-3600"}))
+	rr := serveDirect(h, user, newDAVRequest("LOCK", target, strings.NewReader(body), map[string]string{"Timeout": "Second-3600"}))
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected shared lock for user %d to succeed, got %d: %s", user.ID, rr.Code, rr.Body.String())
@@ -639,7 +639,7 @@ func TestRFC6352_SharedLocksAllowWrites(t *testing.T) {
 			}
 			req = req.WithContext(auth.WithUser(req.Context(), tc.user))
 			rr := httptest.NewRecorder()
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			assertDirectResponse(t, rr, directResponseExpect{why: tc.why, status: tc.wantStatus})
 		})
@@ -666,7 +666,7 @@ func TestRFC6352_LockTimeoutCappingIntegration(t *testing.T) {
 		req.Header.Set("Timeout", "Second-99999999")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Lock(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected LOCK to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -686,7 +686,7 @@ func TestRFC6352_LockTimeoutCappingIntegration(t *testing.T) {
 		req.Header.Set("Timeout", "Infinite")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Lock(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected LOCK to succeed, got %d: %s", rr.Code, rr.Body.String())

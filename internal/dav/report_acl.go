@@ -719,7 +719,7 @@ func (h *DavServer) reportPrincipalSearchPropertySet(w http.ResponseWriter, r *h
 			property.name.Local, property.name.Space, property.description)
 	}
 	out.WriteString(`</D:principal-search-property-set>`)
-	if !h.requireReadPreconditions(w, r) {
+	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")

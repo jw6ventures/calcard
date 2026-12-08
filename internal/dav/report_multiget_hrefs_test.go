@@ -81,7 +81,7 @@ func TestCalendarMultiGetReturnsPerHrefStatus(t *testing.T) {
 			h := multiGetCalendarServer()
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, reportRequestFor("/dav/calendars/1/", calendarMultiGetBody(tt.href), &store.User{ID: 1}))
+			h.ServeHTTP(rr, reportRequestFor("/dav/calendars/1/", calendarMultiGetBody(tt.href), &store.User{ID: 1}))
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("multiget = %d, want 207: %s", rr.Code, rr.Body.String())
@@ -99,7 +99,7 @@ func TestCalendarMultiGetAllInvalidHrefsReturnsNonEmptyMultistatus(t *testing.T)
 	rr := httptest.NewRecorder()
 	body := calendarMultiGetBody("/dav/calendars/99/one.ics", "/not/a/dav/path")
 
-	h.Report(rr, reportRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, reportRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("multiget = %d, want 207: %s", rr.Code, rr.Body.String())
@@ -123,7 +123,7 @@ func TestCalendarMultiGetMixedHrefsPreserveRequestOrder(t *testing.T) {
 		`<D:href>/not/a/dav/path</D:href>` +
 		`</cal:calendar-multiget>`
 
-	h.Report(rr, reportRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, reportRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("multiget = %d, want 207: %s", rr.Code, rr.Body.String())
@@ -170,7 +170,7 @@ func TestBirthdayCalendarMultiGetReturnsPerHrefStatus(t *testing.T) {
 	rr := httptest.NewRecorder()
 	body := calendarMultiGetBody("/dav/calendars/7/birthday-ada@calcard.ics", "/not/a/dav/path")
 
-	h.Report(rr, reportRequestFor("/dav/calendars/-1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, reportRequestFor("/dav/calendars/-1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("birthday multiget = %d, want 207: %s", rr.Code, rr.Body.String())
@@ -229,7 +229,7 @@ func TestMultiGetStopsForACancelledRequest(t *testing.T) {
 			body := calendarMultiGetBody(tt.href)
 
 			answered := httptest.NewRecorder()
-			tt.server().Report(answered, reportRequestFor(tt.path, body, &store.User{ID: 1}))
+			tt.server().ServeHTTP(answered, reportRequestFor(tt.path, body, &store.User{ID: 1}))
 			if answered.Code != http.StatusMultiStatus {
 				t.Fatalf("multiget = %d, want 207: %s", answered.Code, answered.Body.String())
 			}
@@ -241,7 +241,7 @@ func TestMultiGetStopsForACancelledRequest(t *testing.T) {
 			ctx, cancel := context.WithCancel(req.Context())
 			cancel()
 			abandoned := httptest.NewRecorder()
-			tt.server().Report(abandoned, req.WithContext(ctx))
+			tt.server().ServeHTTP(abandoned, req.WithContext(ctx))
 
 			if abandoned.Code != statusClientClosedRequest {
 				t.Fatalf("multiget = %d, want %d: %s", abandoned.Code, statusClientClosedRequest, abandoned.Body.String())

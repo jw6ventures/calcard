@@ -29,7 +29,7 @@ func TestPostgres_DeadPropertiesUnderAnUnlimitedMultistatusCeiling(t *testing.T)
 	h.cfg = byteBudgetConfig(math.MaxInt)
 	collection := calendarCollectionResourcePath(cal.ID) + "/"
 	patch := `<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:custom"><D:set><D:prop><X:note>kept</X:note></D:prop></D:set></D:propertyupdate>`
-	if rr := serveDirectAs(h.ServeHTTP, owner, "PROPPATCH", collection, "", patch); rr.Code != http.StatusMultiStatus {
+	if rr := serveDirectAs(h, owner, "PROPPATCH", collection, "", patch); rr.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPPATCH = %d: %s", rr.Code, rr.Body.String())
 	}
 	note := qn("urn:example:custom", "note")
@@ -37,10 +37,10 @@ func TestPostgres_DeadPropertiesUnderAnUnlimitedMultistatusCeiling(t *testing.T)
 		`<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`,
 		`<D:propfind xmlns:D="DAV:" xmlns:X="urn:example:custom"><D:prop><X:note/></D:prop></D:propfind>`,
 	} {
-		ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, owner, "PROPFIND", collection, "1", body))
+		ms := decodeMultistatus(t, serveDirectAs(h, owner, "PROPFIND", collection, "1", body))
 		ms.responseForHref(t, collection).assertPropValue(t, note, http.StatusOK, "kept")
 	}
-	rr := serveDirectAs(h.ServeHTTP, owner, "PROPFIND", collection, "1", `<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>`)
+	rr := serveDirectAs(h, owner, "PROPFIND", collection, "1", `<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>`)
 	propname := decodeMultistatus(t, rr).responseForHref(t, collection)
 	propname.assertPropStatus(t, note, http.StatusOK)
 	if strings.Contains(rr.Body.String(), "kept") {

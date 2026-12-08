@@ -36,7 +36,7 @@ func TestPutRefusesBodiesThatAreNotTheWholeRepresentation(t *testing.T) {
 				contacts := &fakeContactRepo{contacts: map[string]*store.Contact{}}
 				h.store.Contacts = contacts
 				h.store.AddressBooks = addressBookServer(0, nil).store.AddressBooks
-				rr := serveDirect(h.Put, &store.User{ID: 1}, newDAVRequest(http.MethodPut, target.target,
+				rr := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, target.target,
 					strings.NewReader(target.body), map[string]string{"Content-Type": target.contentType, header.header: header.value}))
 				if rr.Code != header.status {
 					t.Fatalf("PUT with %s: %s = %d, want %d; body: %s", header.header, header.value, rr.Code, header.status, rr.Body.String())
@@ -56,7 +56,7 @@ func TestPutRefusesBodiesThatAreNotTheWholeRepresentation(t *testing.T) {
 // other PUT is.
 func TestPutAcceptsTheIdentityCoding(t *testing.T) {
 	h, events := writableCalendarServer()
-	rr := serveDirect(h.Put, &store.User{ID: 1}, newDAVRequest(http.MethodPut, "/dav/calendars/1/identity.ics",
+	rr := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, "/dav/calendars/1/identity.ics",
 		strings.NewReader(buildCalendarObject(buildVEvent("identity"))),
 		map[string]string{"Content-Type": "text/calendar", "Content-Encoding": "identity"}))
 	if rr.Code != http.StatusCreated || len(events.events) != 1 {

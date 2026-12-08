@@ -85,7 +85,7 @@ func classifyAllowResource(cleanPath string) allowResourceKind {
 }
 
 func (h *DavServer) davHeaderForPath(cleanPath string) string {
-	if cleanPath == "/dav" || cleanPath == "/dav/" {
+	if cleanPath == "/dav" {
 		return "1, 2, 3, access-control, calendar-access, addressbook"
 	}
 	if h != nil && h.davRegistry().isExtensionPath(cleanPath) {
@@ -95,18 +95,11 @@ func (h *DavServer) davHeaderForPath(cleanPath string) string {
 }
 
 func (h *DavServer) options(w http.ResponseWriter, r *http.Request) {
-	cleanPath := ""
-	if r != nil {
-		cleanPath = path.Clean(r.URL.Path)
-	}
+	cleanPath := path.Clean(r.URL.Path)
 	h.logger().Trace("Options", "OPTIONS %s", cleanPath)
 	w.Header().Set("Allow", h.allowHeaderForPath(cleanPath))
 	w.Header().Set("DAV", h.davHeaderForPath(cleanPath))
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *DavServer) head(w http.ResponseWriter, r *http.Request) {
-	h.get(w, r)
 }
 
 func (h *DavServer) allowHeaderForPath(cleanPath string) string {
@@ -160,8 +153,8 @@ func supportsCopyMove(cleanPath string) bool {
 		target := parseDAVTarget(cleanPath)
 		return target.Valid && target.Domain == davPathCalendar && target.CollectionSegment != ""
 	case strings.HasPrefix(cleanPath, "/dav/addressbooks/"):
-		_, _, ok := parseAddressBookResourceSegments(cleanPath)
-		return ok
+		target := parseDAVTarget(cleanPath)
+		return target.Valid && target.Domain == davPathAddressBook && target.Resource
 	default:
 		return false
 	}

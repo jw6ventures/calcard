@@ -59,7 +59,7 @@ func TestManyEmptyDeadPropertiesAreReadAPageAtATime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, user, dead := storedDeadPropertyServer(ns, numberedNames(count))
 			h.cfg = byteBudgetConfig(maxBytes)
-			if rr := serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", tc.body); rr.Code != http.StatusInsufficientStorage {
+			if rr := serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "0", tc.body); rr.Code != http.StatusInsufficientStorage {
 				t.Fatalf("status = %d, want 507 for %d properties past a %d-octet ceiling: %.300s", rr.Code, count, maxBytes, rr.Body.String())
 			}
 			if dead.largestPageRows > store.DeadPropertyPageRows {
@@ -71,7 +71,7 @@ func TestManyEmptyDeadPropertiesAreReadAPageAtATime(t *testing.T) {
 
 			h, user, dead = storedDeadPropertyServer(ns, numberedNames(count))
 			h.cfg = byteBudgetConfig(1 << 20)
-			member := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", tc.body)).responseForHref(t, "/dav/calendars/1/")
+			member := decodeMultistatus(t, serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "0", tc.body)).responseForHref(t, "/dav/calendars/1/")
 			member.assertPropStatus(t, qn(ns, "p00000"), http.StatusOK)
 			member.assertPropStatus(t, qn(ns, fmt.Sprintf("p%05d", count-1)), http.StatusOK)
 			if dead.pagedRows != count || dead.largestPageRows != store.DeadPropertyPageRows {
@@ -91,7 +91,7 @@ func TestLongNamedDeadPropertiesAreChargedTheirNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, user, dead := storedDeadPropertyServer(ns, numberedNames(count))
 			h.cfg = byteBudgetConfig(maxBytes)
-			if rr := serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", tc.body); rr.Code != http.StatusInsufficientStorage {
+			if rr := serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "0", tc.body); rr.Code != http.StatusInsufficientStorage {
 				t.Fatalf("status = %d, want 507: %.300s", rr.Code, rr.Body.String())
 			}
 			if dead.largestPageBytes > maxBytes {
@@ -110,7 +110,7 @@ func TestPropnameChargesAbbreviatedNamespacesAsRendered(t *testing.T) {
 	const ns, maxBytes = "http://calendarserver.org/ns/", 32 << 10
 	h, user, _ := storedDeadPropertyServer(ns, numberedNames(store.MaxDeadPropertiesPerResource))
 	h.cfg = byteBudgetConfig(maxBytes)
-	rr := serveDirectAs(h.ServeHTTP, user, "PROPFIND", "/dav/calendars/1/", "0", propnameBody)
+	rr := serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/", "0", propnameBody)
 	if rr.Code != http.StatusMultiStatus || rr.Body.Len() > maxBytes {
 		t.Fatalf("status = %d with %d octets, want a 207 within the %d-octet ceiling: %.300s", rr.Code, rr.Body.Len(), maxBytes, rr.Body.String())
 	}
@@ -149,7 +149,7 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 	t.Run("name", func(t *testing.T) {
 		dead := &fakeDeadPropertyRepo{}
 		h, user := proppatchDeadPropertyServer(dead)
-		rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:ok>v</X:ok><X:`+long+`/>`))
+		rr := serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:ok>v</X:ok><X:`+long+`/>`))
 		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
 		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", long))
 		response.assertPropstatNames(t, http.StatusFailedDependency, qn("urn:x", "ok"))
@@ -157,7 +157,7 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 			t.Fatalf("refused PROPPATCH stored %v", dead.properties)
 		}
 		// A name within the bound is stored.
-		rr = serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:`+long[len("urn:x"):]+`/>`))
+		rr = serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:`+long[len("urn:x"):]+`/>`))
 		decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics").assertPropstatNames(t, http.StatusOK, qn("urn:x", long[len("urn:x"):]))
 	})
 
@@ -168,7 +168,7 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 		}
 		dead := &fakeDeadPropertyRepo{properties: map[string]map[string]store.DeadProperty{"/dav/calendars/1/event": stored}}
 		h, user := proppatchDeadPropertyServer(dead)
-		rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
+		rr := serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><X:p00000>replaced</X:p00000><X:extra/></D:prop></D:set><D:remove><D:prop><X:p00001/></D:prop></D:remove><D:set><D:prop><X:another/></D:prop></D:set></D:propertyupdate>`)
 		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
 		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "extra"), qn("urn:x", "another"))
@@ -179,7 +179,7 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 		}
 		// At the quota, replacing a value and trading one property for
 		// another are within it.
-		rr = serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
+		rr = serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><X:p00000>replaced</X:p00000></D:prop></D:set><D:remove><D:prop><X:p00001/></D:prop></D:remove><D:set><D:prop><X:extra/></D:prop></D:set></D:propertyupdate>`)
 		decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics").assertNoPropstatWithStatus(t, http.StatusInsufficientStorage)
 	})
@@ -191,7 +191,7 @@ func TestProppatchRefusesDeadPropertiesPastTheQuotas(t *testing.T) {
 		}
 		dead := &fakeDeadPropertyRepo{properties: map[string]map[string]store.DeadProperty{"/dav/calendars/1/event": stored}}
 		h, user := proppatchDeadPropertyServer(dead)
-		rr := serveDirectAs(h.ServeHTTP, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:p00000>same</X:p00000><X:extra/>`))
+		rr := serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "", patch(`<X:p00000>same</X:p00000><X:extra/>`))
 		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
 		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "extra"))
 		response.assertPropstatNames(t, http.StatusFailedDependency, qn("urn:x", "p00000"))
@@ -209,7 +209,7 @@ func TestMkcalendarRefusesADeadPropertyNamedPastTheQuota(t *testing.T) {
 	h := NewDavServer(Options{Store: &store.Store{Calendars: calendars, Events: &fakeEventRepo{events: map[string]*store.Event{}}, DeadProperties: &fakeDeadPropertyRepo{}}})
 	user := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
 	long := strings.Repeat("l", store.MaxDeadPropertyNameBytes)
-	rr := serveDirectAs(h.ServeHTTP, user, "MKCALENDAR", "/dav/calendars/team/", "",
+	rr := serveDirectAs(h, user, "MKCALENDAR", "/dav/calendars/team/", "",
 		`<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:x"><D:set><D:prop><D:displayname>Team</D:displayname><X:`+long+`/></D:prop></D:set></C:mkcalendar>`)
 	response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/team")
 	response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", long))

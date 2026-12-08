@@ -31,7 +31,7 @@ func TestPropfindAddressBookCollectionIncludesReportsAndSync(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/addressbooks/3/", "/dav/addressbooks/3/alice.vcf")
@@ -69,7 +69,7 @@ func TestPropfindAddressBooksRootListsCollections(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t,
 		"/dav/addressbooks/",
@@ -91,7 +91,7 @@ func TestPropfindCardNamespaceMutationDoesNotMatchCardDAVProperty(t *testing.T) 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207 for namespace mutation handled as DAV property mismatch, got %d: %s", rr.Code, rr.Body.String())
@@ -144,7 +144,7 @@ func TestPropfindAddressBookCollectionIncludesLockAndACLProperties(t *testing.T)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -207,7 +207,7 @@ func TestPropfindAddressBookPropRequestReturnsOnlyRequestedProperties(t *testing
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/addressbooks/5/alice.vcf")
 	resp.assertPropValue(t, davQN("getetag"), http.StatusOK, `"etag-alice"`)
@@ -247,7 +247,7 @@ func TestPropfindAddressDataRequestsRespectSelection(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -275,7 +275,7 @@ func TestPropfindAddressDataRequestsRespectSelection(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected PROPFIND to succeed, got %d: %s", rr.Code, rr.Body.String())

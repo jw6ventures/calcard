@@ -84,18 +84,6 @@ func TestLoadCalendarNotFound(t *testing.T) {
 	}
 }
 
-func TestLoadAddressBookWrongUser(t *testing.T) {
-	bookRepo := &fakeAddressBookRepo{
-		books: map[int64]*store.AddressBook{
-			1: {ID: 1, UserID: 2, Name: "Other"},
-		},
-	}
-	h := &DavServer{store: &store.Store{AddressBooks: bookRepo}}
-	if _, err := h.loadAddressBook(context.Background(), &store.User{ID: 1}, 1); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
-	}
-}
-
 // The canonical path drops the collection's own extension, in any case, and
 // keeps every other one as part of the name.
 func TestCanonicalDAVPathUsesExtensionlessResourceIdentity(t *testing.T) {
@@ -171,7 +159,7 @@ func TestAddressBookHandlersRejectExtraResourcePathSegments(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Get(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("expected GET on nested address object path to return 404, got %d: %s", rr.Code, rr.Body.String())
@@ -184,7 +172,7 @@ func TestAddressBookHandlersRejectExtraResourcePathSegments(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("expected PROPFIND on nested address object path to return 404, got %d: %s", rr.Code, rr.Body.String())

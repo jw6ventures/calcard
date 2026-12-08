@@ -40,7 +40,7 @@ func TestExpandedInstancesAreChargedAsTheSelectionNarrowsThem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := largeEventServer(t, byteBudgetConfig(8*1024), 1, 1024, "RRULE:FREQ=DAILY;COUNT=16")
 
-			rr := serveDirectAs(h.ServeHTTP, owner, "REPORT", "/dav/calendars/1/", tc.depth, tc.body)
+			rr := serveDirectAs(h, owner, "REPORT", "/dav/calendars/1/", tc.depth, tc.body)
 
 			body := rr.Body.String()
 			if rr.Code != http.StatusMultiStatus {

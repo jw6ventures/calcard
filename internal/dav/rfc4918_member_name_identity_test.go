@@ -39,7 +39,7 @@ func putMember(h *DavServer, user *store.User, target, uid string) *httptest.Res
 	if strings.HasPrefix(target, addressBookPrefix) {
 		return putVCardAs(h, user, target, buildVCard("3.0", "UID:"+uid, "FN:"+uid), nil)
 	}
-	return serveDirect(h.Put, user, newCalendarPutRequest(target, strings.NewReader(buildCalendarObject(buildVEvent(uid)))))
+	return serveDirect(h, user, newCalendarPutRequest(target, strings.NewReader(buildCalendarObject(buildVEvent(uid)))))
 }
 
 const getetagPropfind = `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`
@@ -47,7 +47,7 @@ const getetagPropfind = `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns
 // listedHrefs is every href a strict Depth 1 PROPFIND of collection reports.
 func listedHrefs(t *testing.T, h *DavServer, user *store.User, collection string) []string {
 	t.Helper()
-	rr := serveDirectAs(h.Propfind, user, "PROPFIND", collection, "1", getetagPropfind)
+	rr := serveDirectAs(h, user, "PROPFIND", collection, "1", getetagPropfind)
 	assertStrictMultistatus(t, rr.Body.Bytes(), []xml.Name{davQN("getetag")})
 	return decodeMultistatus(t, rr).hrefs()
 }
@@ -91,7 +91,7 @@ func TestMemberNamesKeepEveryDotButTheCollectionExtension(t *testing.T) {
 				t.Errorf("Depth 1 listing of %s = %v, want it to name %s", collection, listed, test.listed)
 			}
 			for _, href := range []string{test.target, test.listed} {
-				if rr := serveDirectAs(h.Get, user, http.MethodGet, href, "", ""); rr.Code != http.StatusOK {
+				if rr := serveDirectAs(h, user, http.MethodGet, href, "", ""); rr.Code != http.StatusOK {
 					t.Errorf("GET %s = %d, want 200", href, rr.Code)
 				}
 			}
@@ -116,7 +116,7 @@ func TestMemberNamesDifferingAfterADotAreDifferentResources(t *testing.T) {
 				}
 			}
 			for i, target := range pair {
-				get := serveDirectAs(h.Get, user, http.MethodGet, target, "", "")
+				get := serveDirectAs(h, user, http.MethodGet, target, "", "")
 				if want := "UID:uid-" + string(rune('a'+i)); get.Code != http.StatusOK || !strings.Contains(get.Body.String(), want) {
 					t.Errorf("GET %s = %d, want 200 carrying %s: %s", target, get.Code, want, get.Body.String())
 				}
@@ -136,13 +136,13 @@ func TestAnotherExtensionNamesTheMemberStoredWithoutOneUntilItsOwnNameExists(t *
 	if rr := putMember(h, user, "/dav/addressbooks/5/alice.vcf", "alice"); rr.Code != http.StatusCreated {
 		t.Fatalf("PUT alice.vcf = %d: %s", rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/addressbooks/5/alice.txt", "", ""); !strings.Contains(rr.Body.String(), "UID:alice") {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/addressbooks/5/alice.txt", "", ""); !strings.Contains(rr.Body.String(), "UID:alice") {
 		t.Errorf("GET alice.txt = %d, want the member stored as alice: %s", rr.Code, rr.Body.String())
 	}
 	if rr := putMember(h, user, "/dav/addressbooks/5/alice.txt.vcf", "alice-txt"); rr.Code != http.StatusCreated {
 		t.Fatalf("PUT alice.txt.vcf = %d: %s", rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/addressbooks/5/alice.txt", "", ""); !strings.Contains(rr.Body.String(), "UID:alice-txt") {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/addressbooks/5/alice.txt", "", ""); !strings.Contains(rr.Body.String(), "UID:alice-txt") {
 		t.Errorf("GET alice.txt = %d, want the member stored as alice.txt: %s", rr.Code, rr.Body.String())
 	}
 }
@@ -163,11 +163,7 @@ func TestObjectRequestsAnswerAtTheRequestURI(t *testing.T) {
 			if rr := putMember(h, user, test.target, "abc"); rr.Code != http.StatusCreated {
 				t.Fatalf("PUT %s = %d: %s", test.target, rr.Code, rr.Body.String())
 			}
-			handler := h.Propfind
-			if test.method == "REPORT" {
-				handler = h.Report
-			}
-			rr := serveDirectAs(handler, user, test.method, test.target, test.depth, test.body)
+			rr := serveDirectAs(h, user, test.method, test.target, test.depth, test.body)
 			assertStrictMultistatus(t, rr.Body.Bytes(), []xml.Name{davQN("getetag")})
 			ms := decodeMultistatus(t, rr)
 			ms.assertHrefs(t, test.target)

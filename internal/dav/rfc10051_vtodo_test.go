@@ -57,7 +57,7 @@ func TestTaskModeIsStoredWithoutClaimingSupport(t *testing.T) {
 
 	ph, _, user := calendarPropertyServer(store.Calendar{})
 	propfind := httptest.NewRecorder()
-	ph.Propfind(propfind, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-task-mode-set"))
+	ph.ServeHTTP(propfind, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-task-mode-set"))
 	ms := decodeMultistatus(t, propfind)
 	if len(ms.Responses) != 1 {
 		t.Fatalf("PROPFIND answered %d responses, want 1", len(ms.Responses))

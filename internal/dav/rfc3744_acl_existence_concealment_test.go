@@ -53,8 +53,8 @@ func TestACLFamilyAnswersAnUnreadableTargetAsAMissingOne(t *testing.T) {
 			h := objectWriteServer(&fakeLockRepo{}, principal.entries(collectionOfTarget(target.existing)))
 			for _, request := range aclFamilyRequests {
 				t.Run(principal.name+"/"+target.name+"/"+request.name, func(t *testing.T) {
-					existing := serveDirectAs(h.ServeHTTP, delegate, request.method, target.existing, request.depth, request.body)
-					missing := serveDirectAs(h.ServeHTTP, delegate, request.method, target.missing, request.depth, request.body)
+					existing := serveDirectAs(h, delegate, request.method, target.existing, request.depth, request.body)
+					missing := serveDirectAs(h, delegate, request.method, target.missing, request.depth, request.body)
 					assertAnsweredAsAbsent(t, missing, target.missing)
 					// The two answers may differ only in naming their own Request-URI.
 					existingBody := strings.ReplaceAll(existing.Body.String(), target.existing, "{target}")

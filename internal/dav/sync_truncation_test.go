@@ -390,7 +390,7 @@ func TestAddressBookListingLeavesOutAContactTheRequesterCannotRead(t *testing.T)
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 2, PrimaryEmail: "delegate@example.com"}))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 		return rr
 	}
 

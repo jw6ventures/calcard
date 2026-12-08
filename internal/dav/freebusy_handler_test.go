@@ -43,7 +43,7 @@ func TestCalendarQueryWithTimeRangeFilter(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
@@ -82,7 +82,7 @@ func TestFreeBusyQueryReport(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -120,7 +120,7 @@ func TestFreeBusyIncludesDateRange(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	respBody := rr.Body.String()
 	if !strings.Contains(respBody, "DTSTART:20240601T000000Z") {
@@ -175,7 +175,7 @@ func TestFreeBusyQueryUsesTopLevelTimeRange(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
@@ -224,7 +224,7 @@ func TestFreeBusyQuerySkipsDeniedCalendarObjects(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 2}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
@@ -289,7 +289,7 @@ func TestFreeBusyQueryConcealsCalendarWhenReadFreeBusyIsExplicitlyDenied(t *test
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected explicit read-free-busy deny to conceal the calendar, got %d: %s", rr.Code, rr.Body.String())

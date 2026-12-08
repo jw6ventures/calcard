@@ -600,7 +600,7 @@ func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth 
 			return nil, http.ErrNotSupported
 		}
 		resourceHref := requestObjectHref(ctx, cleanPath)
-		allowed, err := h.canReadCalendarObject(ctx, user, cal, resourceName)
+		allowed, err := h.canAccessCalendarObject(ctx, user, cal, resourceName, "read")
 		if err != nil {
 			return nil, err
 		}

@@ -38,7 +38,7 @@ func TestRFC6352_ReportMethodSupport(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Errorf("RFC 6352 Section 8.1: servers MUST support the expand-property REPORT on address book collections, got %d", rr.Code)
@@ -64,7 +64,7 @@ func TestRFC6352_ReportMethodSupport(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Errorf("RFC 6352 Sections 3 and 8.1: servers MUST support advertised reports on address object resources as well, got %d", rr.Code)
@@ -97,7 +97,7 @@ func TestRFC6352_ExpandPropertyAtDAVRoot(t *testing.T) {
 		req.Header.Set("Depth", "0")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Section 8.1: expand-property should be supported on the DAV root, got %d: %s", rr.Code, rr.Body.String())
@@ -140,7 +140,7 @@ func TestRFC6352_AddressDataResponseFormat(t *testing.T) {
 	t.Run("MultigetIncludesAddressDataInResponse", func(t *testing.T) {
 		body := multigetBody("  <D:prop>\n    <D:getetag/>\n    <card:address-data/>\n  </D:prop>", "/dav/addressbooks/5/alice.vcf")
 
-		rr := serveDirectAs(h.Report, user, "REPORT", "/dav/addressbooks/5/", "0", body)
+		rr := serveDirectAs(h, user, "REPORT", "/dav/addressbooks/5/", "0", body)
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:      "RFC 6352 Section 10.3: address-data MUST contain the requested contact's vCard data",
@@ -163,7 +163,7 @@ func TestRFC6352_AddressDataResponseFormat(t *testing.T) {
   </card:filter>
 </card:addressbook-query>`
 
-		rr := serveDirectAs(h.Report, user, "REPORT", "/dav/addressbooks/5/", "1", body)
+		rr := serveDirectAs(h, user, "REPORT", "/dav/addressbooks/5/", "1", body)
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:      "RFC 6352 Section 10.3: addressbook-query response MUST include vCard data when address-data is requested",
@@ -173,7 +173,7 @@ func TestRFC6352_AddressDataResponseFormat(t *testing.T) {
 	})
 
 	t.Run("GetReturnsVCardContentType", func(t *testing.T) {
-		rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
+		rr := serveDirectAs(h, user, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
 
 		assertDirectResponse(t, rr, directResponseExpect{
 			why:      "RFC 6352 Section 10.3: GET on address object MUST return Content-Type: text/vcard and a VERSION property",

@@ -268,7 +268,7 @@ func TestProppatchProtectedPropertyReportsCannotModifyProtectedProperty(t *testi
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	resp.assertPropstatNames(t, http.StatusForbidden, calQN("max-resource-size"))
@@ -296,7 +296,7 @@ func TestProppatchConflictDoesNotBorrowProtectedPropertyPrecondition(t *testing.
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Proppatch(rr, req)
+	h.ServeHTTP(rr, req)
 
 	rendered := rr.Body.String()
 	if count := strings.Count(rendered, "<d:cannot-modify-protected-property"); count != 1 {

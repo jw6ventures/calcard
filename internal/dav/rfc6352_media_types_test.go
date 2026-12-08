@@ -15,7 +15,7 @@ func TestRFC6352_GetAddressDataMediaType(t *testing.T) {
 			"5:alice": {AddressBookID: 5, UID: "alice", RawVCard: vcard, ETag: "etag-1"},
 		})
 
-		rr := serveDirectAs(h.Get, &store.User{ID: 1}, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
+		rr := serveDirectAs(h, &store.User{ID: 1}, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("GET on an address object resource must succeed with 200, got %d", rr.Code)
@@ -45,7 +45,7 @@ func TestRFC6352_GetAddressDataMediaType(t *testing.T) {
 				"5:" + tc.uid: {AddressBookID: 5, UID: tc.uid, RawVCard: buildVCard(tc.version, "UID:"+tc.uid, "FN:Alice Example"), ETag: tc.etag},
 			})
 
-			rr := serveDirect(h.Get, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/"+tc.uid+".vcf", nil, map[string]string{"Accept": tc.accept}))
+			rr := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/"+tc.uid+".vcf", nil, map[string]string{"Accept": tc.accept}))
 
 			assertCardDAVPreconditionStatus(t, rr, http.StatusNotAcceptable, "supported-address-data-conversion")
 		})
@@ -57,7 +57,7 @@ func TestRFC6352_PutAddressDataMediaType(t *testing.T) {
 		req := newDAVRequest(http.MethodPut, "/dav/addressbooks/5/alice.vcf", strings.NewReader(buildVCard("3.0", "UID:alice", "FN:Alice Example")),
 			map[string]string{"Content-Type": "application/json"})
 
-		rr := serveDirect(addressBookServer(0, nil).Put, &store.User{ID: 1}, req)
+		rr := serveDirect(addressBookServer(0, nil), &store.User{ID: 1}, req)
 
 		if rr.Code == http.StatusCreated || rr.Code == http.StatusNoContent {
 			t.Errorf("RFC 6352 Section 6.3.2.1: PUT with unsupported media type must fail with supported-address-data precondition, got %d", rr.Code)
@@ -85,7 +85,7 @@ func TestRFC6352_PutAddressDataMediaType(t *testing.T) {
 		for _, tc := range mediaTypes {
 			t.Run(tc.name, func(t *testing.T) {
 				req := newDAVRequest(http.MethodPut, "/dav/addressbooks/5/media-type.vcf", strings.NewReader(card), map[string]string{"Content-Type": tc.contentType})
-				rr := serveDirect(addressBookServer(0, nil).Put, &store.User{ID: 1}, req)
+				rr := serveDirect(addressBookServer(0, nil), &store.User{ID: 1}, req)
 				if tc.refused {
 					assertCardDAVPreconditionStatus(t, rr, http.StatusUnsupportedMediaType, "supported-address-data")
 					return

@@ -32,7 +32,7 @@ func TestPutCreatesCalendarEventWhenEditor(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
@@ -61,7 +61,7 @@ func TestPutRejectsCalendarWriteWithoutEditor(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", rr.Code)
@@ -84,7 +84,7 @@ func TestPutCreatesContact(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
@@ -114,7 +114,7 @@ func TestPutUpdatesExistingEventReturnsNoContent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
@@ -127,7 +127,7 @@ func TestPutUnsupportedPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported put path, got %d", rr.Code)
@@ -144,7 +144,7 @@ func TestPutTooLarge(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-resource-size"))
 }
@@ -153,7 +153,7 @@ func TestPutRequiresUser(t *testing.T) {
 	h := &DavServer{}
 	req := newCalendarPutRequest("/dav/calendars/1/e.ics", strings.NewReader("data"))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
 	}
@@ -165,7 +165,7 @@ func TestPutAddressBookNotFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/dav/addressbooks/9/alice.vcf", strings.NewReader("VCARD"))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing address book, got %d", rr.Code)
 	}
@@ -177,7 +177,7 @@ func TestPutCalendarNotFound(t *testing.T) {
 	req := newCalendarPutRequest("/dav/calendars/9/e.ics", strings.NewReader("ICAL"))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rr.Code)
 	}
@@ -193,7 +193,7 @@ func TestPutReadErrorReturnsBadRequest(t *testing.T) {
 	req := newCalendarPutRequest("/dav/calendars/1/e.ics", io.NopCloser(errReader{}))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on read error, got %d", rr.Code)
 	}
@@ -215,7 +215,7 @@ func TestPutUpdatesExistingContactReturnsNoContent(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/dav/addressbooks/5/alice.vcf", strings.NewReader(newVCard))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -229,7 +229,7 @@ func TestPutAddressBookMapsUpsertConflictsToCardDAVConflict(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("expected CardDAV PUT conflict to return 409, got %d: %s", rr.Code, rr.Body.String())
@@ -256,7 +256,7 @@ func TestPutAddressBookPreservesInternalErrorsFromUpsert(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("expected unexpected upsert error to return 500, got %d: %s", rr.Code, rr.Body.String())
@@ -298,7 +298,7 @@ func TestPutAddressBookUIDConflictEscapesHref(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusConflict {
 			t.Fatalf("expected UID conflict PUT to return 409, got %d: %s", rr.Code, rr.Body.String())
@@ -337,7 +337,7 @@ func TestPutReturnsInternalServerErrorWhenLockLookupFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("expected lock lookup failure to return 500, got %d: %s", rr.Code, rr.Body.String())
@@ -410,7 +410,7 @@ func TestPutWithIfMatchSuccess(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("expected 204, got %d", rr.Code)
@@ -457,7 +457,7 @@ func TestPutCalendarObjectUsesCollectionWriteFallbackDespiteUnrelatedObjectACL(t
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected PUT to succeed via collection ACL fallback, got %d: %s", rr.Code, rr.Body.String())
@@ -487,7 +487,7 @@ func TestPutWithIfMatchFailure(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("expected 412, got %d", rr.Code)
@@ -509,7 +509,7 @@ func TestPutWithIfNoneMatchStar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("expected 201, got %d", rr.Code)
@@ -535,7 +535,7 @@ func TestPutWithIfNoneMatchStarFailsIfExists(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Errorf("expected 412, got %d", rr.Code)
@@ -566,7 +566,7 @@ func TestPutRejectsInvalidICalendar(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-data"))
 		})
@@ -586,7 +586,7 @@ func TestPutAcceptsValidICalendar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("expected 201 for valid iCalendar, got %d: %s", rr.Code, rr.Body.String())
@@ -613,7 +613,7 @@ func TestPutRejectsInvalidVCard(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for invalid vCard, got %d", rr.Code)
@@ -636,7 +636,7 @@ func TestPutAcceptsValidVCard(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("expected 201 for valid vCard, got %d: %s", rr.Code, rr.Body.String())
@@ -742,7 +742,7 @@ func TestPutWithIfMatchStarUpdatesExistingEvent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("PUT with If-Match: * against existing resource = %d, want 204: %s", rr.Code, rr.Body.String())
@@ -768,7 +768,7 @@ func TestPutEventWeakIfMatchPreconditionFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Fatalf("PUT event with weak If-Match = %d, want 412: %s", rr.Code, rr.Body.String())
@@ -794,7 +794,7 @@ func TestPutContactWeakIfMatchPreconditionFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusPreconditionFailed {
 		t.Fatalf("PUT contact with weak If-Match = %d, want 412: %s", rr.Code, rr.Body.String())
@@ -816,7 +816,7 @@ func TestPutEventUnidentifiedStoreConflictDoesNotReturnMalformedNoUIDConflict(t 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("PUT with unidentified store conflict = %d, want 500: %s", rr.Code, rr.Body.String())
@@ -862,7 +862,7 @@ func TestCalendarPutReauthorizesWhenResourceExistenceChanges(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), delegate))
 		rr := httptest.NewRecorder()
 
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("PUT after target appeared = %d, want 403: %s", rr.Code, rr.Body.String())
@@ -883,7 +883,7 @@ func TestCalendarPutReauthorizesWhenResourceExistenceChanges(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), delegate))
 		rr := httptest.NewRecorder()
 
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("PUT after target disappeared = %d, want 403: %s", rr.Code, rr.Body.String())
@@ -914,7 +914,7 @@ func TestPutEventFetchesResourceTwice(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT = %d, want 201: %s", rr.Code, rr.Body.String())

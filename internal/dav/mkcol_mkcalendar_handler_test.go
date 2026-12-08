@@ -21,7 +21,7 @@ func TestMkcolCreatesAddressBook(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", rr.Code)
@@ -39,7 +39,7 @@ func TestMkcalendarCreatesCalendar(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", rr.Code)
@@ -67,7 +67,7 @@ func TestMkcalendarParsesChunkedRequestBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", rr.Code)
@@ -90,7 +90,7 @@ func TestMkcalendarRejectsSlugNameCollisions(t *testing.T) {
 	req := httptest.NewRequest("MKCALENDAR", "/dav/calendars/work", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for name collision, got %d", rr.Code)
 	}
@@ -98,7 +98,7 @@ func TestMkcalendarRejectsSlugNameCollisions(t *testing.T) {
 	req = httptest.NewRequest("MKCALENDAR", "/dav/calendars/TEAM", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr = httptest.NewRecorder()
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for slug collision, got %d", rr.Code)
 	}
@@ -128,7 +128,7 @@ func TestMkcalendarRequiresParentCollectionLockToken(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusLocked {
 		t.Fatalf("expected 423 without parent collection lock token, got %d: %s", rr.Code, rr.Body.String())
@@ -139,7 +139,7 @@ func TestMkcalendarRequiresParentCollectionLockToken(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr = httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected 201 with parent collection lock token, got %d: %s", rr.Code, rr.Body.String())
@@ -155,7 +155,7 @@ func TestMkcolValidatesPathAndName(t *testing.T) {
 	req := httptest.NewRequest("MKCOL", "/dav/calendars/bad", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for an mkcol outside the address book home, got %d", rr.Code)
 	}
@@ -163,7 +163,7 @@ func TestMkcolValidatesPathAndName(t *testing.T) {
 	req = httptest.NewRequest("MKCOL", "/dav/addressbooks/", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr = httptest.NewRecorder()
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for MKCOL on the address book home itself, got %d", rr.Code)
 	}
@@ -181,7 +181,7 @@ func TestMkcalendarRejectsSlugUnsafeName(t *testing.T) {
 		req := httptest.NewRequest("MKCALENDAR", path, nil)
 		req = req.WithContext(auth.WithUser(req.Context(), u))
 		rr := httptest.NewRecorder()
-		h.Mkcalendar(rr, req)
+		h.ServeHTTP(rr, req)
 		assertErrorConditions(t, rr, http.StatusForbidden, calQN("calendar-collection-location-ok"))
 	}
 }
@@ -190,7 +190,7 @@ func TestMkcolRequiresUser(t *testing.T) {
 	h := &DavServer{}
 	req := httptest.NewRequest("MKCOL", "/dav/addressbooks/Book", nil)
 	rr := httptest.NewRecorder()
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
 	}
@@ -200,7 +200,7 @@ func TestMkcalendarRequiresUser(t *testing.T) {
 	h := &DavServer{}
 	req := httptest.NewRequest("MKCALENDAR", "/dav/calendars/Cal", nil)
 	rr := httptest.NewRecorder()
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
 	}
@@ -221,7 +221,7 @@ func TestMkcolRebindsPendingCollectionLocks(t *testing.T) {
 	lockReq := httptest.NewRequest("LOCK", "/dav/addressbooks/NewBook", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 
 	if lockRR.Code != http.StatusCreated {
 		t.Fatalf("expected LOCK to succeed with 201, got %d: %s", lockRR.Code, lockRR.Body.String())
@@ -235,7 +235,7 @@ func TestMkcolRebindsPendingCollectionLocks(t *testing.T) {
 	createReq.Header.Set("If", "(<"+token+">)")
 	createReq = createReq.WithContext(auth.WithUser(createReq.Context(), user))
 	createRR := httptest.NewRecorder()
-	h.Mkcol(createRR, createReq)
+	h.ServeHTTP(createRR, createReq)
 
 	if createRR.Code != http.StatusCreated {
 		t.Fatalf("expected MKCOL to succeed, got %d: %s", createRR.Code, createRR.Body.String())
@@ -263,7 +263,7 @@ func TestMkcolRebindsPendingCollectionLocks(t *testing.T) {
 	withoutTokenReq := httptest.NewRequest("PROPPATCH", "/dav/addressbooks/1/", strings.NewReader(body))
 	withoutTokenReq = withoutTokenReq.WithContext(auth.WithUser(withoutTokenReq.Context(), user))
 	withoutTokenRR := httptest.NewRecorder()
-	h.Proppatch(withoutTokenRR, withoutTokenReq)
+	h.ServeHTTP(withoutTokenRR, withoutTokenReq)
 
 	if withoutTokenRR.Code != http.StatusLocked {
 		t.Fatalf("expected PROPPATCH without a lock token to be blocked after MKCOL, got %d: %s", withoutTokenRR.Code, withoutTokenRR.Body.String())
@@ -273,7 +273,7 @@ func TestMkcolRebindsPendingCollectionLocks(t *testing.T) {
 	withTokenReq.Header.Set("If", "(<"+token+">)")
 	withTokenReq = withTokenReq.WithContext(auth.WithUser(withTokenReq.Context(), user))
 	withTokenRR := httptest.NewRecorder()
-	h.Proppatch(withTokenRR, withTokenReq)
+	h.ServeHTTP(withTokenRR, withTokenReq)
 
 	if withTokenRR.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPPATCH with the lock token to succeed after MKCOL, got %d: %s", withTokenRR.Code, withTokenRR.Body.String())
@@ -297,7 +297,7 @@ func TestMkcolAppliesExtendedBodyProperties(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected MKCOL extended body to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -325,7 +325,7 @@ func TestMkcolRejectsOversizedRequestBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected oversized MKCOL body to return 413, got %d: %s", rr.Code, rr.Body.String())
@@ -353,14 +353,14 @@ func TestMkcolReturnsInternalServerErrorWhenLockRebindFails(t *testing.T) {
 	lockReq := httptest.NewRequest("LOCK", "/dav/addressbooks/NewBook", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 	token := strings.Trim(lockRR.Header().Get("Lock-Token"), "<>")
 
 	createReq := httptest.NewRequest("MKCOL", "/dav/addressbooks/NewBook", nil)
 	createReq.Header.Set("If", "(<"+token+">)")
 	createReq = createReq.WithContext(auth.WithUser(createReq.Context(), user))
 	createRR := httptest.NewRecorder()
-	h.Mkcol(createRR, createReq)
+	h.ServeHTTP(createRR, createReq)
 
 	if createRR.Code != http.StatusInternalServerError {
 		t.Fatalf("expected MKCOL lock rebind failure to return 500, got %d: %s", createRR.Code, createRR.Body.String())
@@ -390,7 +390,7 @@ func TestMkcalendarRebindsPendingCollectionLocks(t *testing.T) {
 	lockReq := httptest.NewRequest("LOCK", "/dav/calendars/work", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 
 	if lockRR.Code != http.StatusCreated {
 		t.Fatalf("expected LOCK to succeed with 201, got %d: %s", lockRR.Code, lockRR.Body.String())
@@ -404,7 +404,7 @@ func TestMkcalendarRebindsPendingCollectionLocks(t *testing.T) {
 	createReq.Header.Set("If", "(<"+token+">)")
 	createReq = createReq.WithContext(auth.WithUser(createReq.Context(), user))
 	createRR := httptest.NewRecorder()
-	h.Mkcalendar(createRR, createReq)
+	h.ServeHTTP(createRR, createReq)
 
 	if createRR.Code != http.StatusCreated {
 		t.Fatalf("expected MKCALENDAR to succeed, got %d: %s", createRR.Code, createRR.Body.String())
@@ -432,7 +432,7 @@ func TestMkcalendarRebindsPendingCollectionLocks(t *testing.T) {
 	withoutTokenReq := httptest.NewRequest("PROPPATCH", "/dav/calendars/1/", strings.NewReader(body))
 	withoutTokenReq = withoutTokenReq.WithContext(auth.WithUser(withoutTokenReq.Context(), user))
 	withoutTokenRR := httptest.NewRecorder()
-	h.Proppatch(withoutTokenRR, withoutTokenReq)
+	h.ServeHTTP(withoutTokenRR, withoutTokenReq)
 
 	if withoutTokenRR.Code != http.StatusLocked {
 		t.Fatalf("expected PROPPATCH without a lock token to be blocked after MKCALENDAR, got %d: %s", withoutTokenRR.Code, withoutTokenRR.Body.String())
@@ -442,7 +442,7 @@ func TestMkcalendarRebindsPendingCollectionLocks(t *testing.T) {
 	withTokenReq.Header.Set("If", "(<"+token+">)")
 	withTokenReq = withTokenReq.WithContext(auth.WithUser(withTokenReq.Context(), user))
 	withTokenRR := httptest.NewRecorder()
-	h.Proppatch(withTokenRR, withTokenReq)
+	h.ServeHTTP(withTokenRR, withTokenReq)
 
 	if withTokenRR.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPPATCH with the lock token to succeed after MKCALENDAR, got %d: %s", withTokenRR.Code, withTokenRR.Body.String())
@@ -472,7 +472,7 @@ func TestMkcalendarRechecksLocksInsideAtomicCreation(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusLocked {
 		t.Fatalf("MKCALENDAR racing with LOCK = %d, want 423; body: %s", rr.Code, rr.Body.String())
@@ -494,7 +494,7 @@ func TestMkcalendarRejectsInvalidBodyAndDoesNotCreate(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected MKCALENDAR to reject invalid body, got %d: %s", rr.Code, rr.Body.String())
@@ -512,7 +512,7 @@ func TestMkcalendarRejectsOversizedRequestBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcalendar(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected oversized MKCALENDAR body to return 413, got %d: %s", rr.Code, rr.Body.String())
@@ -540,14 +540,14 @@ func TestMkcalendarReturnsInternalServerErrorWhenLockRebindFails(t *testing.T) {
 	lockReq := httptest.NewRequest("LOCK", "/dav/calendars/work", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 	token := strings.Trim(lockRR.Header().Get("Lock-Token"), "<>")
 
 	createReq := httptest.NewRequest("MKCALENDAR", "/dav/calendars/work", nil)
 	createReq.Header.Set("If", "(<"+token+">)")
 	createReq = createReq.WithContext(auth.WithUser(createReq.Context(), user))
 	createRR := httptest.NewRecorder()
-	h.Mkcalendar(createRR, createReq)
+	h.ServeHTTP(createRR, createReq)
 
 	if createRR.Code != http.StatusInternalServerError {
 		t.Fatalf("expected MKCALENDAR lock rebind failure to return 500, got %d: %s", createRR.Code, createRR.Body.String())
@@ -576,7 +576,7 @@ func TestMkcolRejectsNumericDisplayNameFromBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected MKCOL to reject numeric displayname, got %d: %s", rr.Code, rr.Body.String())
@@ -594,7 +594,7 @@ func TestMkcolRejectsInvalidExtendedBodyAndDoesNotCreate(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected MKCOL to reject invalid extended body, got %d: %s", rr.Code, rr.Body.String())
@@ -616,7 +616,7 @@ func TestMkcolRejectsDuplicateAddressBookName(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Mkcol(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("expected duplicate MKCOL to return 409, got %d: %s", rr.Code, rr.Body.String())
@@ -636,7 +636,7 @@ func TestMkcolIgnoresAnotherUsersPendingLockForSameCollectionName(t *testing.T) 
 	lockReq := httptest.NewRequest("LOCK", "/dav/addressbooks/Shared", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), &store.User{ID: 1, PrimaryEmail: "owner1@example.com"}))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 	if lockRR.Code != http.StatusCreated {
 		t.Fatalf("expected initial LOCK to succeed, got %d: %s", lockRR.Code, lockRR.Body.String())
 	}
@@ -644,7 +644,7 @@ func TestMkcolIgnoresAnotherUsersPendingLockForSameCollectionName(t *testing.T) 
 	mkcolReq := httptest.NewRequest("MKCOL", "/dav/addressbooks/Shared", nil)
 	mkcolReq = mkcolReq.WithContext(auth.WithUser(mkcolReq.Context(), &store.User{ID: 2, PrimaryEmail: "owner2@example.com"}))
 	mkcolRR := httptest.NewRecorder()
-	h.Mkcol(mkcolRR, mkcolReq)
+	h.ServeHTTP(mkcolRR, mkcolReq)
 
 	if mkcolRR.Code != http.StatusCreated {
 		t.Fatalf("expected MKCOL for another user to ignore the foreign pending lock, got %d: %s", mkcolRR.Code, mkcolRR.Body.String())
@@ -673,7 +673,7 @@ func TestMkcalendarIgnoresAnotherUsersPendingLockForSameCollectionName(t *testin
 	lockReq := httptest.NewRequest("LOCK", "/dav/calendars/Shared", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), &store.User{ID: 1, PrimaryEmail: "owner1@example.com"}))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 	if lockRR.Code != http.StatusCreated {
 		t.Fatalf("expected initial LOCK to succeed, got %d: %s", lockRR.Code, lockRR.Body.String())
 	}
@@ -681,7 +681,7 @@ func TestMkcalendarIgnoresAnotherUsersPendingLockForSameCollectionName(t *testin
 	mkcalendarReq := httptest.NewRequest("MKCALENDAR", "/dav/calendars/Shared", nil)
 	mkcalendarReq = mkcalendarReq.WithContext(auth.WithUser(mkcalendarReq.Context(), &store.User{ID: 2, PrimaryEmail: "owner2@example.com"}))
 	mkcalendarRR := httptest.NewRecorder()
-	h.Mkcalendar(mkcalendarRR, mkcalendarReq)
+	h.ServeHTTP(mkcalendarRR, mkcalendarReq)
 
 	if mkcalendarRR.Code != http.StatusCreated {
 		t.Fatalf("expected MKCALENDAR for another user to ignore the foreign pending lock, got %d: %s", mkcalendarRR.Code, mkcalendarRR.Body.String())

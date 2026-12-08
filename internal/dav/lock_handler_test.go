@@ -125,7 +125,7 @@ func TestLockAndACLRejectOversizedBodies(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Lock(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("expected oversized LOCK body to return 413, got %d: %s", rr.Code, rr.Body.String())
@@ -139,7 +139,7 @@ func TestLockAndACLRejectOversizedBodies(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Acl(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("expected oversized ACL body to return 413, got %d: %s", rr.Code, rr.Body.String())
@@ -214,7 +214,7 @@ func TestUnlockRejectsMismatchedRequestURI(t *testing.T) {
 	lockReq := httptest.NewRequest("LOCK", "/dav/addressbooks/5/alice.vcf", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 
 	if lockRR.Code != http.StatusOK {
 		t.Fatalf("expected LOCK to succeed, got %d: %s", lockRR.Code, lockRR.Body.String())
@@ -225,7 +225,7 @@ func TestUnlockRejectsMismatchedRequestURI(t *testing.T) {
 	unlockReq.Header.Set("Lock-Token", token)
 	unlockReq = unlockReq.WithContext(auth.WithUser(unlockReq.Context(), user))
 	unlockRR := httptest.NewRecorder()
-	h.Unlock(unlockRR, unlockReq)
+	h.ServeHTTP(unlockRR, unlockReq)
 
 	// RFC 4918 §9.11.1 and §16 both give UNLOCK 409 with the named
 	// DAV:lock-token-matches-request-uri precondition when the Request-URI is
@@ -252,7 +252,7 @@ func TestCollectionLockRefreshesAndUnlocksWithinItsScope(t *testing.T) {
 	lockReq.Header.Set("Depth", "infinity")
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 
 	if lockRR.Code != http.StatusOK {
 		t.Fatalf("expected collection LOCK to succeed, got %d: %s", lockRR.Code, lockRR.Body.String())
@@ -270,7 +270,7 @@ func TestCollectionLockRefreshesAndUnlocksWithinItsScope(t *testing.T) {
 		refreshReq.Header.Set("Timeout", "Second-7200")
 		refreshReq = refreshReq.WithContext(auth.WithUser(refreshReq.Context(), user))
 		refreshRR := httptest.NewRecorder()
-		h.Lock(refreshRR, refreshReq)
+		h.ServeHTTP(refreshRR, refreshReq)
 
 		if refreshRR.Code != http.StatusOK {
 			t.Fatalf("expected lock-root refresh to succeed, got %d: %s", refreshRR.Code, refreshRR.Body.String())
@@ -284,7 +284,7 @@ func TestCollectionLockRefreshesAndUnlocksWithinItsScope(t *testing.T) {
 		descendantReq.Header.Set("Timeout", "Second-3600")
 		descendantReq = descendantReq.WithContext(auth.WithUser(descendantReq.Context(), user))
 		descendantRR := httptest.NewRecorder()
-		h.Lock(descendantRR, descendantReq)
+		h.ServeHTTP(descendantRR, descendantReq)
 
 		if descendantRR.Code != http.StatusOK || !strings.Contains(descendantRR.Body.String(), "<d:lockroot><d:href>/dav/addressbooks/5</d:href></d:lockroot>") {
 			t.Fatalf("expected a refresh from within the lock's scope to keep its root, got %d: %s", descendantRR.Code, descendantRR.Body.String())
@@ -299,7 +299,7 @@ func TestCollectionLockRefreshesAndUnlocksWithinItsScope(t *testing.T) {
 		descendantReq.Header.Set("Lock-Token", "<"+token+">")
 		descendantReq = descendantReq.WithContext(auth.WithUser(descendantReq.Context(), user))
 		descendantRR := httptest.NewRecorder()
-		h.Unlock(descendantRR, descendantReq)
+		h.ServeHTTP(descendantRR, descendantReq)
 
 		if descendantRR.Code != http.StatusNoContent {
 			t.Fatalf("expected UNLOCK from within the lock's scope to succeed, got %d: %s", descendantRR.Code, descendantRR.Body.String())
@@ -335,7 +335,7 @@ func TestLockCanonicalizesAddressBookAliases(t *testing.T) {
 		lockReq := httptest.NewRequest("LOCK", "/dav/addressbooks/ProvisionedBook/alice.vcf", strings.NewReader(lockBody))
 		lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 		lockRR := httptest.NewRecorder()
-		h.Lock(lockRR, lockReq)
+		h.ServeHTTP(lockRR, lockReq)
 
 		if lockRR.Code != http.StatusOK {
 			t.Fatalf("expected LOCK to succeed, got %d: %s", lockRR.Code, lockRR.Body.String())
@@ -380,7 +380,7 @@ func TestLockResponseUsesServedResourceHref(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected LOCK to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -409,7 +409,7 @@ func TestLockCreateRequiresRequestBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected bodyless LOCK create to return 400, got %d: %s", rr.Code, rr.Body.String())
@@ -459,7 +459,7 @@ func TestLockRejectsInvalidRequestBodies(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Lock(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("expected invalid LOCK request to return 400, got %d: %s", rr.Code, rr.Body.String())
@@ -487,7 +487,7 @@ func TestLockOnUnmappedCollectionReturnsCreated(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected LOCK on an unmapped collection to return 201, got %d: %s", rr.Code, rr.Body.String())
@@ -500,14 +500,14 @@ func TestLockOnUnmappedCollectionReturnsCreated(t *testing.T) {
 	parentReq.Header.Set("Depth", "1")
 	parentReq = parentReq.WithContext(auth.WithUser(parentReq.Context(), user))
 	parentRR := httptest.NewRecorder()
-	h.Propfind(parentRR, parentReq)
+	h.ServeHTTP(parentRR, parentReq)
 	decodeMultistatus(t, parentRR).assertHrefs(t, "/dav/addressbooks/", "/dav/addressbooks/NewBook")
 
 	directReq := httptest.NewRequest("PROPFIND", "/dav/addressbooks/NewBook", nil)
 	directReq.Header.Set("Depth", "0")
 	directReq = directReq.WithContext(auth.WithUser(directReq.Context(), user))
 	directRR := httptest.NewRecorder()
-	h.Propfind(directRR, directReq)
+	h.ServeHTTP(directRR, directReq)
 	decodeMultistatus(t, directRR).responseForHref(t, "/dav/addressbooks/NewBook")
 	if !strings.Contains(directRR.Body.String(), "<d:lockdiscovery>") {
 		t.Fatalf("lock-null PROPFIND omitted lockdiscovery: %s", directRR.Body.String())
@@ -527,7 +527,7 @@ func TestLockNullObjectAppearsInParentPropfind(t *testing.T) {
 	lockReq := httptest.NewRequest("LOCK", "/dav/addressbooks/5/draft.vcf", strings.NewReader(lockBody))
 	lockReq = lockReq.WithContext(auth.WithUser(lockReq.Context(), user))
 	lockRR := httptest.NewRecorder()
-	h.Lock(lockRR, lockReq)
+	h.ServeHTTP(lockRR, lockReq)
 	if lockRR.Code != http.StatusCreated {
 		t.Fatalf("LOCK status = %d, want 201: %s", lockRR.Code, lockRR.Body.String())
 	}
@@ -536,14 +536,14 @@ func TestLockNullObjectAppearsInParentPropfind(t *testing.T) {
 	parentReq.Header.Set("Depth", "1")
 	parentReq = parentReq.WithContext(auth.WithUser(parentReq.Context(), user))
 	parentRR := httptest.NewRecorder()
-	h.Propfind(parentRR, parentReq)
+	h.ServeHTTP(parentRR, parentReq)
 	decodeMultistatus(t, parentRR).assertHrefs(t, "/dav/addressbooks/5/", "/dav/addressbooks/5/draft.vcf")
 
 	directReq := httptest.NewRequest("PROPFIND", "/dav/addressbooks/5/draft.vcf", nil)
 	directReq.Header.Set("Depth", "0")
 	directReq = directReq.WithContext(auth.WithUser(directReq.Context(), user))
 	directRR := httptest.NewRecorder()
-	h.Propfind(directRR, directReq)
+	h.ServeHTTP(directRR, directReq)
 	decodeMultistatus(t, directRR).assertHrefs(t, "/dav/addressbooks/5/draft.vcf")
 }
 
@@ -571,7 +571,7 @@ func TestLockDoesNotPersistWhenTargetResolutionFails(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Lock(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("expected LOCK target resolution failure to return 500, got %d: %s", rr.Code, rr.Body.String())
@@ -686,7 +686,7 @@ func TestLockScopesDirectChildCollectionCreationPathsPerUser(t *testing.T) {
 				req = req.WithContext(auth.WithUser(req.Context(), user))
 				rr := httptest.NewRecorder()
 
-				h.Lock(rr, req)
+				h.ServeHTTP(rr, req)
 
 				if rr.Code != http.StatusCreated {
 					t.Fatalf("expected LOCK on %s for user %d to succeed, got %d: %s", tc.path, user.ID, rr.Code, rr.Body.String())
@@ -743,14 +743,14 @@ func TestCopyMoveLockPrefetchServesLockChecks(t *testing.T) {
 		t.Fatalf("prefetch issued %d lock queries, want 1", lockRepo.listByResourcesCalls)
 	}
 
-	allowed, err := h.checkLock(req, "/dav/calendars/1/event.ics")
+	allowed, err := h.checkLocks(req, "/dav/calendars/1/event.ics")
 	if err != nil {
 		t.Fatalf("checkLock returned error: %v", err)
 	}
 	if !allowed {
 		t.Fatal("unlocked source must be writable")
 	}
-	allowed, err = h.checkLock(req, "/dav/calendars/2/event.ics")
+	allowed, err = h.checkLocks(req, "/dav/calendars/2/event.ics")
 	if err != nil {
 		t.Fatalf("checkLock returned error: %v", err)
 	}
@@ -776,7 +776,7 @@ func TestLockIndexReadsTheStoreForPathsItHasNotFetched(t *testing.T) {
 	req = h.prefetchCopyMoveLocks(req, "/dav/calendars/1/event.ics", "/dav/calendars/2/event.ics")
 
 	for range 2 {
-		allowed, err := h.checkLock(req, "/dav/calendars/9/event")
+		allowed, err := h.checkLocks(req, "/dav/calendars/9/event")
 		if err != nil {
 			t.Fatalf("checkLock returned error: %v", err)
 		}

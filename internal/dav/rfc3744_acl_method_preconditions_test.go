@@ -36,7 +36,7 @@ func sendACL(t *testing.T, body string) (int, string, []store.ACLEntry) {
 		Locks:      &fakeLockRepo{},
 		ACLEntries: acls,
 	}})
-	rr := serveDirectAs(h.ServeHTTP, &store.User{ID: 1}, "ACL", "/dav/calendars/5/", "", body)
+	rr := serveDirectAs(h, &store.User{ID: 1}, "ACL", "/dav/calendars/5/", "", body)
 	entries, err := acls.ListByResource(context.Background(), "/dav/calendars/5")
 	if err != nil {
 		t.Fatal(err)

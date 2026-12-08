@@ -77,7 +77,7 @@ func TestPropfindAnswersStoreFailureAsTheServers(t *testing.T) {
 				req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 				rr := httptest.NewRecorder()
 
-				h.Propfind(rr, req)
+				h.ServeHTTP(rr, req)
 
 				assertStoreFailureAnswer(t, rr, recorder, failure.err, failure.wantStatus)
 			})
@@ -108,7 +108,7 @@ func TestProppatchAnswersStoreFailureWithoutItsDetail(t *testing.T) {
 				req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 				rr := httptest.NewRecorder()
 
-				h.Proppatch(rr, req)
+				h.ServeHTTP(rr, req)
 
 				assertStoreFailureAnswer(t, rr, recorder, failure.err, failure.wantStatus)
 			})

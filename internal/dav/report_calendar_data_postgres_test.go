@@ -65,7 +65,7 @@ func TestPostgres_CalendarDataProjectionAndFreeBusyEndToEnd(t *testing.T) {
 	put := newCalendarPutRequest(objectPath(calendar.ID, "standup"), strings.NewReader(object))
 	put = put.WithContext(auth.WithUser(put.Context(), user))
 	putRR := httptest.NewRecorder()
-	h.Put(putRR, put)
+	h.ServeHTTP(putRR, put)
 	if putRR.Code != 201 {
 		t.Fatalf("PUT = %d, want 201: %s", putRR.Code, putRR.Body.String())
 	}
@@ -123,7 +123,7 @@ func TestPostgres_CalendarDataProjectionAndFreeBusyEndToEnd(t *testing.T) {
 				req.Header.Set("Depth", depth)
 			}
 			rr := httptest.NewRecorder()
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != 200 {
 				t.Fatalf("Depth %q: status = %d, want 200: %s", depth, rr.Code, rr.Body.String())
@@ -160,7 +160,7 @@ func reportCalendarDataValue(t *testing.T, h *DavServer, user *store.User, calen
 	req := reportRequestFor(collectionPath(calendarID), body, user)
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != 207 {
 		t.Fatalf("REPORT = %d, want 207: %s", rr.Code, rr.Body.String())
 	}
@@ -185,7 +185,7 @@ func syncCollectionAgainst(t *testing.T, h *DavServer, user *store.User, calenda
 	req := reportRequestFor(collectionPath(calendarID), body, user)
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return decodeMultistatus(t, rr)
 }
 
@@ -219,7 +219,7 @@ func TestPostgres_SyncCollectionReadsChangesAndRemovalsThroughStorage(t *testing
 		req := newCalendarPutRequest(objectPath(calendar.ID, name), strings.NewReader(object(name)))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 		if rr.Code != 201 && rr.Code != 204 {
 			t.Fatalf("PUT %s = %d: %s", name, rr.Code, rr.Body.String())
 		}
@@ -240,7 +240,7 @@ func TestPostgres_SyncCollectionReadsChangesAndRemovalsThroughStorage(t *testing
 	del := httptest.NewRequest("DELETE", objectPath(calendar.ID, "removed"), nil)
 	del = del.WithContext(auth.WithUser(del.Context(), user))
 	delRR := httptest.NewRecorder()
-	h.Delete(delRR, del)
+	h.ServeHTTP(delRR, del)
 	if delRR.Code != 204 {
 		t.Fatalf("DELETE = %d: %s", delRR.Code, delRR.Body.String())
 	}

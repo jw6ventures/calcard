@@ -43,7 +43,7 @@ func TestSparseRecurrenceReports(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(test.body))
 			req.Header.Set("Depth", "1")
 			rr := httptest.NewRecorder()
-			h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+			h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 			if rr.Code != test.status || !strings.Contains(rr.Body.String(), test.want) {
 				t.Fatalf("%d %s", rr.Code, rr.Body.String())
 			}
@@ -81,7 +81,7 @@ func TestRecurrenceReportsHandleIncompleteExpansion(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
 			req.Header.Set("Depth", "1")
 			rr := httptest.NewRecorder()
-			h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+			h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 			switch kind {
 			case "expand":
 				if rr.Code != 207 || !strings.Contains(rr.Body.String(), "500 Internal Server Error") || strings.Contains(rr.Body.String(), "BEGIN:VEVENT") {
@@ -219,7 +219,7 @@ func TestNeverMatchingRecurrenceIsAnsweredPromptly(t *testing.T) {
 				req.Header.Set("Depth", "1")
 				rr := httptest.NewRecorder()
 				requirePrompt(t, func() {
-					h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+					h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 				})
 				body := rr.Body.String()
 				if rr.Code != test.status || !strings.Contains(body, test.want) || strings.Contains(body, test.absent) {
@@ -316,7 +316,7 @@ func TestDenseObservanceRuleIsAnsweredPromptly(t *testing.T) {
 					req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(test.body))
 					req.Header.Set("Depth", "1")
 					rr := httptest.NewRecorder()
-					h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+					h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 					return rr
 				}
 				// The zone's rules are listed once for the whole process, so

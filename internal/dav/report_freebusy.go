@@ -205,43 +205,6 @@ type freeBusyCandidate struct {
 	matcher calendarTimeRangeMatcher
 }
 
-// freeBusyCandidates parses each stored object once. An object holding no
-// VCALENDAR carries no component to read a period, a TRANSP or a STATUS off, so
-// it is left out here rather than carried forward as a candidate every later
-// stage would have to keep excluding.
-func freeBusyCandidates(events []store.Event, zone floatingZone, pool *ical.RequestWork) []freeBusyCandidate {
-	candidates := make([]freeBusyCandidate, 0, len(events))
-	for _, event := range events {
-		matcher, parsed := newEventTimeRangeMatcher(event, zone, pool)
-		if !parsed {
-			continue
-		}
-		candidates = append(candidates, freeBusyCandidate{event: event, matcher: matcher})
-	}
-	return candidates
-}
-
-// filterFreeBusyCandidatesByTimeRange keeps the candidates intersecting tr,
-// checking the request before each one for the reason applyCalendarFilter does.
-func filterFreeBusyCandidatesByTimeRange(ctx context.Context, candidates []freeBusyCandidate, tr *timeRange) ([]freeBusyCandidate, error) {
-	if tr == nil {
-		return candidates, nil
-	}
-	kept := make([]freeBusyCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if matcherInTimeRange(candidate.matcher, tr) {
-			kept = append(kept, candidate)
-		}
-		if *candidate.matcher.expansionError != nil {
-			return nil, *candidate.matcher.expansionError
-		}
-	}
-	return kept, nil
-}
-
 // freeBusyAccumulator gathers the busy periods of a free-busy report one
 // calendar object at a time, spending the report's period budgets as it goes,
 // so no object need be held once its periods are taken. Every candidate's
@@ -260,9 +223,10 @@ func newFreeBusyAccumulator(tr *timeRange) *freeBusyAccumulator {
 }
 
 // consider parses one stored or generated object and, when it intersects the
-// report's range, adds the periods it publishes -- the test
-// filterFreeBusyCandidatesByTimeRange applies, then what add derives. An
-// object holding no VCALENDAR publishes nothing (freeBusyCandidates).
+// report's range, adds the periods it publishes over that range. An object
+// holding no VCALENDAR publishes nothing. Expanding a recurring object can take
+// milliseconds, so the request is checked before each one for the reason
+// applyCalendarFilter does.
 func (p *freeBusyAccumulator) consider(ctx context.Context, event store.Event, zone floatingZone, work *ical.RequestWork) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -271,7 +235,6 @@ func (p *freeBusyAccumulator) consider(ctx context.Context, event store.Event, z
 	if !parsed {
 		return nil
 	}
-	candidate := freeBusyCandidate{event: event, matcher: matcher}
 	if p.tr != nil {
 		inRange := matcherInTimeRange(matcher, p.tr)
 		if *matcher.expansionError != nil {
@@ -281,17 +244,7 @@ func (p *freeBusyAccumulator) consider(ctx context.Context, event store.Event, z
 			return nil
 		}
 	}
-	return p.add(ctx, candidate)
-}
-
-// add derives the periods one candidate publishes over the report's range.
-// Expanding a recurring candidate can take milliseconds, so the request is
-// checked before each one for the reason applyCalendarFilter does.
-func (p *freeBusyAccumulator) add(ctx context.Context, candidate freeBusyCandidate) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	published, err := freeBusyIntervals(candidate, p.rangeStart, p.rangeEnd, p.budget)
+	published, err := freeBusyIntervals(freeBusyCandidate{event: event, matcher: matcher}, p.rangeStart, p.rangeEnd, p.budget)
 	if err != nil {
 		return err
 	}
@@ -333,20 +286,6 @@ func matcherInTimeRange(matcher calendarTimeRangeMatcher, tr *timeRange) bool {
 func freeBusyHasTimeRange(tr *timeRange) bool {
 	_, end, ok := calendarTimeRangeBounds(tr)
 	return ok && !openTimeRangeEnd(end)
-}
-
-// generateFreeBusy builds the §7.10 response body from candidates already
-// selected for the range. Each candidate resolves its periods through the
-// zone it was parsed with, which RFC 4791 §7.3 makes the collection's
-// CALDAV:calendar-timezone for this report.
-func (h *DavServer) generateFreeBusy(ctx context.Context, candidates []freeBusyCandidate, tr *timeRange) (string, error) {
-	periods := newFreeBusyAccumulator(tr)
-	for _, candidate := range candidates {
-		if err := periods.add(ctx, candidate); err != nil {
-			return "", err
-		}
-	}
-	return periods.text(), nil
 }
 
 // text is the §7.10 response body publishing the periods gathered so far.

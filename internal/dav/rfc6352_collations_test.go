@@ -42,7 +42,7 @@ func TestRFC6352_UnicodeCollation(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -68,7 +68,7 @@ func TestRFC6352_UnicodeCollation(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -95,7 +95,7 @@ func TestRFC6352_UnicodeCollation(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())

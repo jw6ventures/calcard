@@ -31,7 +31,7 @@ func TestRFC4791_ReadFreeBusyPrivilege(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("free-busy-query with read-free-busy = %d, want 200 OK (RFC 4791 §§6.1.1, 7.10)", rr.Code)
@@ -63,7 +63,7 @@ func TestRFC4791_CurrentUserPrivilegeSetIncludesReadFreeBusy(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// §6.1: read-free-busy is granted in its own right, not only as part of the
 	// DAV:read aggregate, so it must appear as a privilege of the collection.
@@ -98,7 +98,7 @@ func TestRFC4791_SupportedPrivilegeSet_ReadFreeBusyAggregatedUnderRead(t *testin
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	resp.assertSupportedPrivileges(t,
@@ -136,7 +136,7 @@ func TestRFC4791_ReadFreeBusyPrivilegeIsSupportedOnOrdinaryAndObjectResources(t 
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Propfind(rr, req)
+			h.ServeHTTP(rr, req)
 
 			privileges := decodeMultistatus(t, rr).responseForHref(t, href).supportedPrivileges(t)
 			want := "{DAV:}all/{DAV:}read/{urn:ietf:params:xml:ns:caldav}read-free-busy"
@@ -185,7 +185,7 @@ func TestRFC4791_ReadFreeBusyPrivilegeEnforcedForReports(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(freeBusyBody))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("free-busy-query must succeed with read-free-busy, got %d", rr.Code)
 	}
@@ -203,7 +203,7 @@ func TestRFC4791_ReadFreeBusyPrivilegeEnforcedForReports(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("calendar-query with only read-free-busy = %d, want 403 Forbidden", rr.Code)
 	}
@@ -216,7 +216,7 @@ func TestRFC4791_ReadFreeBusyPrivilegeEnforcedForReports(t *testing.T) {
 	req = httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(multigetBody))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("calendar-multiget with only read-free-busy = %d, want 403 Forbidden", rr.Code)
 	}

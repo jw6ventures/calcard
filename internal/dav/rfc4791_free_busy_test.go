@@ -47,7 +47,7 @@ func TestRFC4791_FreeBusyQueryReport(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("RFC 4791 Section 7.10: free-busy-query must return 200 OK, got %d", rr.Code)
@@ -89,7 +89,6 @@ func TestRFC4791_FreeBusyQueryReport(t *testing.T) {
 // different VFREEBUSY components, so a client caching by UID cannot collapse
 // them.
 func TestRFC4791_FreeBusyResponseUIDIsUnique(t *testing.T) {
-	h := &DavServer{}
 	tr := &timeRange{Start: "20240601T000000Z", End: "20240630T235959Z"}
 
 	uidOf := func(body string) string {
@@ -105,8 +104,8 @@ func TestRFC4791_FreeBusyResponseUIDIsUnique(t *testing.T) {
 		return freeBusy.value("UID")
 	}
 
-	first := uidOf(mustReportText(h.generateFreeBusy(t.Context(), nil, tr)))
-	second := uidOf(mustReportText(h.generateFreeBusy(t.Context(), nil, tr)))
+	first := uidOf(newFreeBusyAccumulator(tr).text())
+	second := uidOf(newFreeBusyAccumulator(tr).text())
 	if first == "" {
 		t.Fatal("VFREEBUSY carries no UID")
 	}
@@ -145,7 +144,7 @@ func TestRFC4791_FreeBusyQueryNoMatches(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("RFC 4791 Section 7.10: free-busy-query must return 200 OK, got %d", rr.Code)
@@ -175,7 +174,7 @@ func TestRFC4791_FreeBusyQueryOnCalendarObjectForbidden(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("RFC 4791 Section 7.10: free-busy-query on calendar object must return 403, got %d", rr.Code)
@@ -197,7 +196,7 @@ func TestRFC4791_FreeBusyQueryUnauthorizedReturnsNotFound(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("RFC 4791 Section 7.10: free-busy-query without access must return 404, got %d", rr.Code)

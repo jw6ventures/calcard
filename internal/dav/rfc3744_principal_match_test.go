@@ -57,7 +57,7 @@ func TestPrincipalMatchMatchesTheRequesterAmongTheMembers(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(principalMatchServer().ServeHTTP, &store.User{ID: 1, FullName: "Owner"}, "REPORT", tc.target, "0", tc.body)
+			rr := serveDirectAs(principalMatchServer(), &store.User{ID: 1, FullName: "Owner"}, "REPORT", tc.target, "0", tc.body)
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("REPORT = %d, want 207: %s", rr.Code, rr.Body.String())
 			}
@@ -82,7 +82,7 @@ func TestPrincipalMatchRefusesMalformedRequests(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := serveDirectAs(principalMatchServer().ServeHTTP, &store.User{ID: 1, FullName: "Owner"}, "REPORT", tc.target, "0", tc.body)
+			rr := serveDirectAs(principalMatchServer(), &store.User{ID: 1, FullName: "Owner"}, "REPORT", tc.target, "0", tc.body)
 			if tc.status == http.StatusForbidden {
 				assertErrorConditions(t, rr, http.StatusForbidden, davQN("supported-report"))
 				return
@@ -125,7 +125,7 @@ const delegateMatchBody = `<D:principal-match xmlns:D="DAV:" xmlns:X="urn:x"><D:
 // with 507 rather than walking the rest of the collection first.
 func TestPrincipalMatchReadsOnlyWhatMatchingAndTheAnswerNeed(t *testing.T) {
 	h, user, events, dead := delegateMembersServer(40, 16<<10)
-	ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "0", delegateMatchBody))
+	ms := decodeMultistatus(t, serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "0", delegateMatchBody))
 	var want []string
 	for i := 1; i <= 40; i += 2 {
 		want = append(want, fmt.Sprintf("/dav/calendars/1/event-%03d.ics", i))
@@ -152,7 +152,7 @@ func TestPrincipalMatchReadsOnlyWhatMatchingAndTheAnswerNeed(t *testing.T) {
 	// Matches past the ceiling stop the walk at the first page of members.
 	h, user, events, _ = delegateMembersServer(3*multistatusPageSize, 0)
 	h.cfg = byteBudgetConfig(8 << 10)
-	if rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "0", delegateMatchBody); rr.Code != http.StatusInsufficientStorage {
+	if rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "0", delegateMatchBody); rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507 past the ceiling: %.300s", rr.Code, rr.Body.String())
 	}
 	if events.metadataLookupCount != 1 {
@@ -196,7 +196,7 @@ func TestPrincipalMatchCountsDeniedMembersAgainstTheCandidateRowLimit(t *testing
 	cfg := byteBudgetConfig(defaultMaxMultistatusBytes)
 	cfg.DAV.MaxReportCandidateRows = limit
 	h.cfg = cfg
-	if rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/5/", "0", selfBody); rr.Code != http.StatusInsufficientStorage {
+	if rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/5/", "0", selfBody); rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507 for %d member rows past a %d-row limit: %.300s", rr.Code, members, limit, rr.Body.String())
 	}
 	if pages := events.metadataLookupCount; pages > (limit+multistatusPageSize-1)/multistatusPageSize+1 {
@@ -207,7 +207,7 @@ func TestPrincipalMatchCountsDeniedMembersAgainstTheCandidateRowLimit(t *testing
 	cfg = byteBudgetConfig(defaultMaxMultistatusBytes)
 	cfg.DAV.MaxReportCandidateRows = members
 	h.cfg = cfg
-	decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/5/", "0", selfBody)).assertHrefs(t)
+	decodeMultistatus(t, serveDirectAs(h, user, "REPORT", "/dav/calendars/5/", "0", selfBody)).assertHrefs(t)
 }
 
 // RFC 3744 §9.3 matches the members of the Request-URI, not the Request-URI
@@ -229,7 +229,7 @@ func TestPrincipalMatchReadsNothingOfTheRequestURI(t *testing.T) {
 		ACLEntries:     &fakeACLRepo{},
 	}})
 	h.cfg = byteBudgetConfig(maxBytes)
-	decodeMultistatus(t, serveDirectAs(h.ServeHTTP, &store.User{ID: 1}, "REPORT", "/dav/calendars/5/", "0", delegateMatchBody)).assertHrefs(t)
+	decodeMultistatus(t, serveDirectAs(h, &store.User{ID: 1}, "REPORT", "/dav/calendars/5/", "0", delegateMatchBody)).assertHrefs(t)
 	if dead.returnedBytes != 0 {
 		t.Fatalf("read %d octets of the Request-URI's own dead properties", dead.returnedBytes)
 	}

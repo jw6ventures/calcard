@@ -11,7 +11,7 @@ func TestRFC6352_QueryClientLimits(t *testing.T) {
 	t.Run("Section8_6_1_And_8_6_2_ClientLimitHandling", func(t *testing.T) {
 		body := addressbookQuery(getetagProp, anyFNFilter, `<card:limit><card:nresults>1</card:nresults></card:limit>`)
 
-		respBody := serveDirectAs(queryServer(nil).Report, &store.User{ID: 1}, "REPORT", queryCollection, "1", body).Body.String()
+		respBody := serveDirectAs(queryServer(nil), &store.User{ID: 1}, "REPORT", queryCollection, "1", body).Body.String()
 
 		if strings.Count(respBody, ".vcf") > 1 {
 			t.Log("RFC 6352 Section 8.6.1: server ignored the client limit, which the RFC explicitly permits")

@@ -22,7 +22,7 @@ func TestPropfindRootIncludesPrincipalAndHomes(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/", "/dav/calendars/", "/dav/addressbooks/", "/dav/principals/1/")
@@ -41,7 +41,7 @@ func TestPropfindPrincipalsDepth0OmitsUserPrincipal(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/principals/")
 }
@@ -60,7 +60,7 @@ func TestPropfindCalendarsRootListsCollections(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t,
 		"/dav/calendars/",
@@ -94,7 +94,7 @@ func TestPropfindRequiresUser(t *testing.T) {
 	h := &DavServer{}
 	req := httptest.NewRequest("PROPFIND", "/dav", nil)
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
 	}
@@ -106,7 +106,7 @@ func TestPropfindUnsupportedPathReturnsNotFound(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rr.Code)
 	}
@@ -126,7 +126,7 @@ func TestPropfindGenericCollectionReportsUnsupportedRequestedPropertiesAs404(t *
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1, PrimaryEmail: "owner@example.com"}))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/addressbooks/")
 	resp.assertPropstatNames(t, http.StatusNotFound, calQN("calendar-home-set"))
@@ -154,7 +154,7 @@ func TestPropfindCollectionPropRequestsReportUnsupportedProperties(t *testing.T)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/addressbooks/5/")
 		resp.assertPropValue(t, davQN("displayname"), http.StatusOK, "Contacts")
@@ -174,7 +174,7 @@ func TestPropfindCollectionPropRequestsReportUnsupportedProperties(t *testing.T)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/addressbooks/5/")
 		resp.assertPropstatNames(t, http.StatusNotFound, davQN("principal-URL"))
@@ -198,7 +198,7 @@ func TestPropfindPrincipalUnsupportedPropertyReturns404(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/principals/1/")
 		resp.assertPropHrefs(t, davQN("principal-URL"), "/dav/principals/1/")
@@ -218,7 +218,7 @@ func TestPropfindPrincipalUnsupportedPropertyReturns404(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/principals/1/")
 		resp.assertPropstatNames(t, http.StatusNotFound, calQN("calendar-description"))
@@ -248,7 +248,7 @@ func TestPropfindParsesRequestBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/2/")
 	resp.assertPropValue(t, davQN("displayname"), http.StatusOK, "Work")
@@ -278,7 +278,7 @@ func TestPropfindParsesChunkedRequestBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/2/")
 	resp.assertPropValue(t, davQN("displayname"), http.StatusOK, "Work")
@@ -292,7 +292,7 @@ func TestPropfindMalformedXMLReturns400(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("PROPFIND with malformed XML = %d, want 400: %s", rr.Code, rr.Body.String())
@@ -331,7 +331,7 @@ func TestPropfindDepthHandling(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Propfind(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != tc.want {
 				t.Fatalf("PROPFIND depth=%q = %d, want %d: %s", tc.depth, rr.Code, tc.want, rr.Body.String())
@@ -364,7 +364,7 @@ func TestPropfindDepthInfinityListsCollectionsAndResources(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), u))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t,
 		"/dav/calendars/",

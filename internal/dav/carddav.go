@@ -95,33 +95,20 @@ func validateAddressDataRequest(query *addressDataQuery) error {
 	return nil
 }
 
-func extractVCardVersion(raw string) (string, error) {
-	lines := ical.UnfoldLines(raw)
-	version := ""
-	versionCount := 0
-	for _, line := range lines {
+func extractVCardVersion(raw string) string {
+	version, count := "", 0
+	for _, line := range ical.UnfoldLines(raw) {
 		line = strings.TrimSpace(line)
-		if line == "" {
+		if !ical.HasPrefixFold(line, "VERSION:") {
 			continue
 		}
-		upper := strings.ToUpper(line)
-		if !strings.HasPrefix(upper, "VERSION:") {
-			continue
-		}
-		versionCount++
+		count++
 		version = strings.TrimSpace(line[len("VERSION:"):])
 	}
-	switch versionCount {
-	case 0:
-		return "", fmt.Errorf("no VERSION property found in vCard data")
-	case 1:
-		if version == "" {
-			return "", fmt.Errorf("empty VERSION property")
-		}
-		return version, nil
-	default:
-		return "", fmt.Errorf("multiple VERSION properties found in vCard data")
+	if count != 1 {
+		return ""
 	}
+	return version
 }
 
 // addressDataForQuery returns the vCard data a CARDDAV:address-data request
@@ -245,8 +232,7 @@ func acceptStoredVCardVersion(rawVCard string) (string, bool) {
 	if version, err := storedVCardVersion(rawVCard); err == nil {
 		return version, true
 	}
-	version, _ := extractVCardVersion(rawVCard)
-	return version, false
+	return extractVCardVersion(rawVCard), false
 }
 
 func validateCardFilter(filter *cardFilter) error {

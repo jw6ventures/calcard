@@ -38,7 +38,7 @@ func TestRFC6352_AddressBookDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		respBody := rr.Body.String()
 		if !strings.Contains(respBody, "current-user-principal") {
@@ -62,7 +62,7 @@ func TestRFC6352_AddressBookDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		respBody := rr.Body.String()
 		if !strings.Contains(respBody, "addressbook-home-set") {
@@ -89,7 +89,7 @@ func TestRFC6352_AddressBookDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Section 7.1.1: PROPFIND on addressbook-home-set must return 207, got %d", rr.Code)
@@ -116,7 +116,7 @@ func TestRFC6352_AddressBookDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Section 5.2: PROPFIND on an address book collection must return 207, got %d", rr.Code)
@@ -144,7 +144,7 @@ func TestRFC6352_PrincipalProperties(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		respBody := rr.Body.String()
 		if !strings.Contains(respBody, "addressbook-home-set") {
@@ -161,7 +161,7 @@ func TestRFC6352_PrincipalProperties(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if strings.Contains(rr.Body.String(), "addressbook-home-set") {
 			t.Errorf("RFC 6352 Section 7.1.1: addressbook-home-set SHOULD NOT be returned by DAV:allprop, got %s", rr.Body.String())
@@ -181,7 +181,7 @@ func TestRFC6352_PrincipalProperties(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		respBody := rr.Body.String()
 		if !strings.Contains(respBody, "principal-address") && !propstatHasStatus(respBody, "principal-address", http.StatusNotFound) {
@@ -195,7 +195,7 @@ func TestRFC6352_PrincipalProperties(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if strings.Contains(rr.Body.String(), "principal-address") {
 			t.Errorf("RFC 6352 Section 7.1.2: principal-address SHOULD NOT be returned by DAV:allprop, got %s", rr.Body.String())

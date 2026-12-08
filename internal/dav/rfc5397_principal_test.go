@@ -33,7 +33,7 @@ func TestRFC5397_CurrentUserPrincipalIdentifiesAuthenticatedPrincipal(t *testing
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// §3 gives the property one DAV:href, so the assertion is over its exact
 	// children: a second href, or a sibling that is not an href, names an

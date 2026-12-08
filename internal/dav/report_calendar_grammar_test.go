@@ -37,7 +37,7 @@ func runCalendarReport(t *testing.T, body string) *httptest.ResponseRecorder {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	grammarTestServer().Report(rr, req)
+	grammarTestServer().ServeHTTP(rr, req)
 	return rr
 }
 
@@ -635,7 +635,7 @@ func TestRFC4791_CalendarQueryDepthScopesTheTargetSet(t *testing.T) {
 			}
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			grammarTestServer().Report(rr, req)
+			grammarTestServer().ServeHTTP(rr, req)
 
 			decodeMultistatus(t, rr).assertHrefs(t, tt.hrefs...)
 		})
@@ -646,7 +646,7 @@ func TestRFC4791_CalendarQueryDepthScopesTheTargetSet(t *testing.T) {
 		req.Header.Set("Depth", "2")
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
-		grammarTestServer().Report(rr, req)
+		grammarTestServer().ServeHTTP(rr, req)
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400; body: %s", rr.Code, rr.Body.String())
 		}
@@ -662,7 +662,7 @@ func TestRFC4791_CalendarQueryDepthScopesTheTargetSet(t *testing.T) {
 			}
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			grammarTestServer().Report(rr, req)
+			grammarTestServer().ServeHTTP(rr, req)
 			decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/standup.ics")
 		}
 	})
@@ -689,7 +689,7 @@ func TestRFC4791_CalendarMultigetIgnoresDepth(t *testing.T) {
 			}
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			grammarTestServer().Report(rr, req)
+			grammarTestServer().ServeHTTP(rr, req)
 
 			decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/standup.ics")
 		})
@@ -745,7 +745,7 @@ func TestRFC4791_CalendarMultigetResolvesRelativeHrefsAgainstTheCollection(t *te
 			req := httptest.NewRequest("REPORT", requestURI, strings.NewReader(body))
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			grammarTestServer().Report(rr, req)
+			grammarTestServer().ServeHTTP(rr, req)
 
 			decodeMultistatus(t, rr).
 				responseForHref(t, "/dav/calendars/1/standup.ics").
@@ -790,7 +790,7 @@ func TestRFC4791_ReportsAgreeOnThePercentEncodedHref(t *testing.T) {
 			req.Header.Set("Depth", "1")
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			server().Report(rr, req)
+			server().ServeHTTP(rr, req)
 
 			decodeMultistatus(t, rr).assertHrefs(t, wantHref)
 		})
@@ -840,7 +840,7 @@ func TestRFC4791_CalendarMultigetUsesRequestURIEquivalenceForCollectionHrefs(t *
 			req := httptest.NewRequest("REPORT", "http://example.com/dav/calendars/1/", strings.NewReader(bodyForHref(tt.href)))
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			grammarTestServer().Report(rr, req)
+			grammarTestServer().ServeHTTP(rr, req)
 
 			ms := decodeMultistatus(t, rr)
 			if len(ms.Responses) != 1 {
@@ -878,7 +878,7 @@ func TestRFC4791_CalendarMultigetResolvesAbsoluteHrefsBehindATLSProxy(t *testing
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	server.Report(rr, req)
+	server.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	if len(ms.Responses) != 1 {
@@ -1122,7 +1122,7 @@ func TestReportBodyNestedPastTheDecoderCeilingIsRefusedWithLimitsDisabled(t *tes
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 		return rr
 	}
 

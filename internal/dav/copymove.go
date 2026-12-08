@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/auth"
@@ -1122,9 +1122,5 @@ func srcPath(r *http.Request) string {
 }
 
 func newCopyETag(raw string, destinationID int64) string {
-	entropy := make([]byte, 16)
-	if _, err := rand.Read(entropy); err != nil {
-		return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s:%d:%d", raw, destinationID, store.Now().UnixNano())))
-	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw+fmt.Sprint(destinationID)+hex.EncodeToString(entropy))))
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw+strconv.FormatInt(destinationID, 10)+rand.Text())))
 }

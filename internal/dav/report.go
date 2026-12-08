@@ -263,7 +263,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		// matches, answered without reading the collection at all.
 		var freeBusyData string
 		if freeBusyExcludedByDepth(r, report) {
-			freeBusyData, _ = h.generateFreeBusy(r.Context(), nil, report.TimeRange)
+			freeBusyData = newFreeBusyAccumulator(report.TimeRange).text()
 		} else {
 			var err error
 			freeBusyData, err = h.freeBusyQuery(r.Context(), user, cal, report.TimeRange)
@@ -272,7 +272,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 				return
 			}
 		}
-		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireReadPreconditions(w, r) {
+		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireRequestPreconditions(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/calendar")
@@ -298,7 +298,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 // name and response count are what separate the two. A report reaches it only
 // once it has its answer, which is where its preconditions are evaluated.
 func (h *DavServer) writeReportMultiStatus(w http.ResponseWriter, r *http.Request, reportName string, responses []response, syncToken string) {
-	if h.reportDeadlineExpired(w, r, reportName) || !h.requireReadPreconditions(w, r) {
+	if h.reportDeadlineExpired(w, r, reportName) || !h.requireRequestPreconditions(w, r) {
 		return
 	}
 	h.logger().Debug("Report", "%s %s returned %d responses", reportName, r.URL.Path, len(responses))
@@ -325,7 +325,7 @@ func (h *DavServer) writeReportAnswer(w http.ResponseWriter, r *http.Request, re
 		h.writeReportMultiStatus(w, r, reportName, answer.responses, answer.syncToken)
 		return
 	}
-	if !h.requireReadPreconditions(w, r) {
+	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
 	h.logger().Debug("Report", "%s %s returned %d responses", reportName, r.URL.Path, len(answer.responses))
@@ -484,7 +484,7 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 		// not refuse it either.
 		var freeBusyData string
 		if freeBusyExcludedByDepth(r, report) {
-			freeBusyData, _ = h.generateFreeBusy(r.Context(), nil, report.TimeRange)
+			freeBusyData = newFreeBusyAccumulator(report.TimeRange).text()
 		} else {
 			var err error
 			freeBusyData, err = h.birthdayFreeBusy(r.Context(), user.ID, report.TimeRange)
@@ -493,7 +493,7 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireReadPreconditions(w, r) {
+		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireRequestPreconditions(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/calendar")
@@ -581,7 +581,7 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	}
 	if target.Resource {
 		switch report.XMLName.Local {
-		case "addressbook-query", "addressbook-multiget", "expand-property":
+		case "addressbook-query", "addressbook-multiget":
 			if !hasDepth {
 				http.Error(w, "REPORT not allowed on address book object resources", http.StatusForbidden)
 				return

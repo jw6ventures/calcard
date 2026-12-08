@@ -58,7 +58,7 @@ func TestRFC4791_TextMatchFilterInQuery(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/meeting.ics")
 }
@@ -109,7 +109,7 @@ func TestRFC4791_PropFilterIsNotDefined(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/without-location.ics")
 }
@@ -160,7 +160,7 @@ func TestRFC4791_PropFilterWithNoChildMatchesDefinedProperty(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/calendars/1/with-desc.ics")
@@ -213,7 +213,7 @@ func TestRFC4791_NegateConditionInFilter(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/calendars/1/event2.ics")

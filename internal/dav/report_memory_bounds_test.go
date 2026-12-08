@@ -98,7 +98,7 @@ func TestCalendarQueryProjectionNeverChangesWhichEventsMatch(t *testing.T) {
 	// expensive event's zone.
 	davRequestStateFromContext(ctx).requestWork(ctx, 1_000_000)
 	rr := httptest.NewRecorder()
-	h.Report(rr, req.WithContext(ctx))
+	h.ServeHTTP(rr, req.WithContext(ctx))
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/calendars/1/expensive.ics")
@@ -159,7 +159,7 @@ func birthdayMemoryServer(contacts, maxBytes int) *DavServer {
 }
 
 func birthdayReport(h *DavServer, depth, body string) *httptest.ResponseRecorder {
-	return serveDirectAs(h.ServeHTTP, &store.User{ID: 1}, "REPORT", birthdayCalendarHref(), depth, body)
+	return serveDirectAs(h, &store.User{ID: 1}, "REPORT", birthdayCalendarHref(), depth, body)
 }
 
 const birthdayExpandProp = `<D:prop><D:getetag/><C:calendar-data><C:expand start="19900101T000000Z" end="20900101T000000Z"/></C:calendar-data></D:prop>`
@@ -249,7 +249,7 @@ func TestBirthdayOfAUIDWithPathSegmentsRoundTrips(t *testing.T) {
 	h := birthdaySyncServer(store.AddressBook{ID: 5, UserID: 1, Name: "Contacts", CTag: 4, UpdatedAt: created}, map[string]*store.Contact{"5:team/../alice": contact})
 	user := &store.User{ID: 1}
 
-	listed := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "PROPFIND", birthdayCalendarHref(), "1", getetagPropfind)).hrefs()
+	listed := decodeMultistatus(t, serveDirectAs(h, user, "PROPFIND", birthdayCalendarHref(), "1", getetagPropfind)).hrefs()
 	var href string
 	for _, candidate := range listed {
 		if candidate != birthdayCalendarHref() {
@@ -263,13 +263,13 @@ func TestBirthdayOfAUIDWithPathSegmentsRoundTrips(t *testing.T) {
 		t.Fatalf("resource name %q has no path of its own", birthdayEventUID(5, "team/../alice"))
 	}
 
-	get := serveDirectAs(h.ServeHTTP, user, http.MethodGet, href, "", "")
+	get := serveDirectAs(h, user, http.MethodGet, href, "", "")
 	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "X-CALCARD-CONTACT-UID:team/../alice") {
 		t.Fatalf("GET %s = %d:\n%s", href, get.Code, get.Body.String())
 	}
 
 	multiget := `<?xml version="1.0" encoding="utf-8"?><C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/><C:calendar-data/></D:prop><D:href>` + href + `</D:href></C:calendar-multiget>`
-	ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", birthdayCalendarHref(), "1", multiget))
+	ms := decodeMultistatus(t, serveDirectAs(h, user, "REPORT", birthdayCalendarHref(), "1", multiget))
 	ms.assertHrefs(t, href)
 	if data := propText(t, ms.Responses[0], qn(namespaceCalDAV, "calendar-data")); !strings.Contains(data, "team/../alice") {
 		t.Fatalf("multiget of %s answered other data:\n%s", href, data)

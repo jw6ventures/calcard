@@ -33,7 +33,7 @@ func TestPutSuppliesPrecomputedEventWriteMetadata(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT status = %d: %s", rr.Code, rr.Body.String())

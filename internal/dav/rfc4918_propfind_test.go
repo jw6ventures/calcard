@@ -52,7 +52,7 @@ func TestRFC4918_PropfindDepthSelectsCollectionOrMembers(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Propfind(rr, req)
+			h.ServeHTTP(rr, req)
 
 			decodeMultistatus(t, rr).assertHrefs(t, tt.wantHrefs...)
 		})
@@ -94,7 +94,7 @@ func TestRFC4918_PropfindSpellsOneResourceOneWay(t *testing.T) {
 		req.Header.Set("Depth", depth)
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 		return decodeMultistatus(t, rr)
 	}
 

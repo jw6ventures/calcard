@@ -310,9 +310,6 @@ func (h *DavServer) addressBookObjectQuery(ctx context.Context, user *store.User
 }
 
 func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.User, book *store.AddressBook, hrefs []string, cleanPath string, reqProp *reportProp, addressDataReq *addressDataQuery, request *http.Request) ([]response, error) {
-	if len(hrefs) == 0 {
-		return nil, fmt.Errorf("href required")
-	}
 	// RFC 6352 §8.7 owes one DAV:response per DAV:href and states no truncation
 	// rule of its own -- §8.6.2 is scoped to addressbook-query -- so a list past
 	// what the server will answer is refused with the RFC 4918 capacity status
@@ -501,7 +498,7 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 	}
 
 	collectionHref := requestCollectionHref(cleanPath)
-	syncToken, _ := h.addressBookSyncTokenValue(book)
+	syncToken := buildSyncToken("card", book.ID, book.UpdatedAt)
 	addressDataReq := reportAddressData(report)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: report.Prop}, false, addressDataReq, false))
 	if !page.More {

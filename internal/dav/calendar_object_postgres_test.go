@@ -123,7 +123,7 @@ func TestPostgres_ConcurrentHTTPPutsOneUIDTwoResources(t *testing.T) {
 			req := newCalendarPutRequest(fmt.Sprintf("/dav/calendars/%d/%s.ics", calendar.ID, name), strings.NewReader(body))
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 			responses[i] = response{name: name, rr: rr}
 		}(i)
 	}
@@ -190,7 +190,7 @@ func TestPostgres_ConcurrentHTTPPutIfNoneMatchCreatesOnce(t *testing.T) {
 			req.Header.Set("If-None-Match", "*")
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 			responses[i] = rr
 		}(i)
 	}
@@ -243,7 +243,7 @@ func TestPostgres_ConcurrentHTTPPutIfMatchUpdatesOnce(t *testing.T) {
 	seedReq := newCalendarPutRequest(resourcePath, strings.NewReader(seedBody))
 	seedReq = seedReq.WithContext(auth.WithUser(seedReq.Context(), user))
 	seedRR := httptest.NewRecorder()
-	h.Put(seedRR, seedReq)
+	h.ServeHTTP(seedRR, seedReq)
 	if seedRR.Code != http.StatusCreated {
 		t.Fatalf("seed PUT = %d, want 201: %s", seedRR.Code, seedRR.Body.String())
 	}
@@ -267,7 +267,7 @@ func TestPostgres_ConcurrentHTTPPutIfMatchUpdatesOnce(t *testing.T) {
 			req.Header.Set("If-Match", seedETag)
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 			responses[i] = rr
 		}(i)
 	}
@@ -324,7 +324,7 @@ func TestPostgres_ConcurrentHTTPMkcalendarCreatesOnce(t *testing.T) {
 			req := httptest.NewRequest("MKCALENDAR", "/dav/calendars/contested", nil)
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Mkcalendar(rr, req)
+			h.ServeHTTP(rr, req)
 			responses[i] = rr
 		}(i)
 	}

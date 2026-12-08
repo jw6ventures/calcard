@@ -103,9 +103,6 @@ func (h *DavServer) registeredRoute(r *http.Request) (routeRegistration, bool) {
 }
 
 func (h *DavServer) handleRegisteredMethod(w http.ResponseWriter, r *http.Request) bool {
-	if r == nil {
-		return false
-	}
 	route, ok := h.registeredRoute(r)
 	if !ok {
 		return false
@@ -211,9 +208,7 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodOptions:
 		h.options(w, r)
-	case http.MethodHead:
-		h.head(w, r)
-	case http.MethodGet:
+	case http.MethodGet, http.MethodHead:
 		h.get(w, r)
 	case "PROPFIND":
 		h.propfind(w, r)
@@ -393,24 +388,6 @@ func headerHasToken(value, token string) bool {
 	}
 	return false
 }
-
-// The named method entry points are retained for callers that mount or test a
-// single DAV method. All of them use the same dispatcher as ServeHTTP.
-func (h *DavServer) Options(w http.ResponseWriter, r *http.Request)    { h.serveRequest(w, r) }
-func (h *DavServer) Head(w http.ResponseWriter, r *http.Request)       { h.serveRequest(w, r) }
-func (h *DavServer) Get(w http.ResponseWriter, r *http.Request)        { h.serveRequest(w, r) }
-func (h *DavServer) Propfind(w http.ResponseWriter, r *http.Request)   { h.serveRequest(w, r) }
-func (h *DavServer) Proppatch(w http.ResponseWriter, r *http.Request)  { h.serveRequest(w, r) }
-func (h *DavServer) Mkcol(w http.ResponseWriter, r *http.Request)      { h.serveRequest(w, r) }
-func (h *DavServer) Mkcalendar(w http.ResponseWriter, r *http.Request) { h.serveRequest(w, r) }
-func (h *DavServer) Put(w http.ResponseWriter, r *http.Request)        { h.serveRequest(w, r) }
-func (h *DavServer) Delete(w http.ResponseWriter, r *http.Request)     { h.serveRequest(w, r) }
-func (h *DavServer) Report(w http.ResponseWriter, r *http.Request)     { h.serveRequest(w, r) }
-func (h *DavServer) Copy(w http.ResponseWriter, r *http.Request)       { h.serveRequest(w, r) }
-func (h *DavServer) Move(w http.ResponseWriter, r *http.Request)       { h.serveRequest(w, r) }
-func (h *DavServer) Lock(w http.ResponseWriter, r *http.Request)       { h.serveRequest(w, r) }
-func (h *DavServer) Unlock(w http.ResponseWriter, r *http.Request)     { h.serveRequest(w, r) }
-func (h *DavServer) Acl(w http.ResponseWriter, r *http.Request)        { h.serveRequest(w, r) }
 
 func registerDefaultDAVModules(r *Registry) {
 	for _, prefix := range []string{

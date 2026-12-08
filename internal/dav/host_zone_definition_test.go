@@ -154,7 +154,7 @@ func reportOn(t *testing.T, h *DavServer, body string) (int, string) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 	return rr.Code, rr.Body.String()
 }
 
@@ -260,8 +260,7 @@ func TestServerReadsAHostDefinitionByTheHostsDatabase(t *testing.T) {
 		t.Errorf("matcher places the event at %s, want the host's %s", got, want)
 	}
 	tr := &timeRange{Start: "20260105T000000Z", End: "20260106T000000Z"}
-	body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(),
-		freeBusyCandidates([]store.Event{{UID: "stored", RawICAL: raw}}, floatingZone{}, nil), tr))
+	body := mustReportText(freeBusyBody(t.Context(), []store.Event{{UID: "stored", RawICAL: raw}}, floatingZone{}, tr))
 	assertPublishedFreeBusy(t, parsedFreeBusyLines(t, body), []string{"FREEBUSY:20260105T140000Z/20260105T150000Z"})
 
 	// A write of it replaces the definition with the host's.

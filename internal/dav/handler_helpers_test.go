@@ -50,18 +50,15 @@ func newCopyMoveRequest(method, source, destination string, user *store.User) *h
 }
 
 // copyMoveHandler is the handler for method: Copy for COPY, Move otherwise.
-func copyMoveHandler(h *DavServer, method string) http.HandlerFunc {
-	if method == "COPY" {
-		return h.Copy
-	}
-	return h.Move
+func copyMoveHandler(h *DavServer, method string) http.Handler {
+	return h
 }
 
 // serveCopyMove runs req, which already carries its user, through the COPY or
 // MOVE handler its method names.
 func serveCopyMove(h *DavServer, req *http.Request) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	copyMoveHandler(h, req.Method)(rr, req)
+	copyMoveHandler(h, req.Method).ServeHTTP(rr, req)
 	return rr
 }
 
@@ -124,18 +121,18 @@ func newDAVRequest(method, target string, body io.Reader, header map[string]stri
 // serveDirect calls handle, a DavServer method handler, with req sent as user
 // (nil for an unauthenticated request). It bypasses the router and its
 // middleware; serveAs and serveAsUser go through DavServer.ServeHTTP instead.
-func serveDirect(handle http.HandlerFunc, user *store.User, req *http.Request) *httptest.ResponseRecorder {
+func serveDirect(handle http.Handler, user *store.User, req *http.Request) *httptest.ResponseRecorder {
 	if user != nil {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 	}
 	rr := httptest.NewRecorder()
-	handle(rr, req)
+	handle.ServeHTTP(rr, req)
 	return rr
 }
 
 // serveDirectAs is serveDirect for a request named by method and target. An
 // empty depth sets no Depth header and an empty body sends no body.
-func serveDirectAs(handle http.HandlerFunc, user *store.User, method, target, depth, body string) *httptest.ResponseRecorder {
+func serveDirectAs(handle http.Handler, user *store.User, method, target, depth, body string) *httptest.ResponseRecorder {
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)

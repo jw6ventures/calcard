@@ -31,7 +31,7 @@ func TestRFC4791_PutCreatesCalendarObjectAtUnmappedURI(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT to an unmapped URI = %d, want 201 Created (RFC 4791 §5.3.2); body: %s", rr.Code, rr.Body.String())
@@ -69,7 +69,7 @@ func TestRFC4791_PutReturnsETagHeader(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT to an unmapped URI = %d, want 201 Created; body: %s", rr.Code, rr.Body.String())
@@ -104,7 +104,7 @@ func TestRFC4791_VTODOComponentSupport(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("PUT of the advertised VTODO component = %d, want 201 Created: %s", rr.Code, rr.Body.String())
@@ -128,7 +128,7 @@ func TestRFC4791_VJOURNALComponentSupport(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("PUT of the advertised VJOURNAL component = %d, want 201 Created: %s", rr.Code, rr.Body.String())
@@ -154,7 +154,7 @@ func TestRFC4791_CalendarObjectResourceNameNeedsNoExtension(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT to an extensionless resource name = %d, want 201 Created; body: %s", rr.Code, rr.Body.String())
@@ -164,7 +164,7 @@ func TestRFC4791_CalendarObjectResourceNameNeedsNoExtension(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET of an extensionless resource name = %d, want 200 OK", rr.Code)
@@ -192,7 +192,7 @@ func TestRFC4791_PutWithRecurrenceSetSameUIDAccepted(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("RFC 4791 §4.1: PUT of a recurrence set to an unmapped resource name = %d, want 201 Created; body: %s", rr.Code, rr.Body.String())
@@ -216,7 +216,7 @@ func TestRFC4791_PutPreservesComponentType(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT failed: %d", rr.Code)
@@ -226,7 +226,7 @@ func TestRFC4791_PutPreservesComponentType(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	respBody := rr.Body.String()
 	if !strings.Contains(respBody, "VTODO") {
@@ -327,7 +327,7 @@ func TestRFC4791_CalendarObjectResourceSupportedReportSet(t *testing.T) {
 
 	h, user := newServer()
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, objectHref, "d:supported-report-set"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, objectHref, "d:supported-report-set"))
 	advertised := decodeMultistatus(t, rr).responseForHref(t, objectHref).supportedReports(t)
 
 	known := make([]xml.Name, 0, len(cases))
@@ -341,7 +341,7 @@ func TestRFC4791_CalendarObjectResourceSupportedReportSet(t *testing.T) {
 	for _, name := range advertised {
 		t.Run(name.Local, func(t *testing.T) {
 			h, user := newServer()
-			rr := serveDirectAs(h.Report, user, "REPORT", objectHref, "", cases[name].body)
+			rr := serveDirectAs(h, user, "REPORT", objectHref, "", cases[name].body)
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("%s on a calendar object resource = %d, want 207; body: %s", qnString(name), rr.Code, rr.Body.String())
@@ -382,7 +382,7 @@ func TestRFC4791_PutAcceptsUnboundedCalendarRecurrence(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusCreated && rr.Code != http.StatusNoContent {
 				t.Fatalf("%s was refused: status = %d, body: %s", tt.rrule, rr.Code, rr.Body.String())

@@ -69,7 +69,7 @@ func TestReleaseBlockerCardSyncACLRevocation(t *testing.T) {
 							h.writeReportAnswer(rr, req, "sync-collection", answer)
 						}
 					} else {
-						h.Report(rr, req)
+						h.ServeHTTP(rr, req)
 					}
 					return rr
 				}
@@ -135,12 +135,12 @@ func TestReleaseBlockerRDatePeriodQueryAndExpansion(t *testing.T) {
 	if !filterMatches(t, event, calQueryWithTimeRange("20240605T110000Z", "20240605T113000Z"), floatingZone{}) {
 		t.Error("calendar-query drops the RDATE occurrence while it is still running")
 	}
-	candidates, rangeErr := filterFreeBusyCandidatesByTimeRange(t.Context(), freeBusyCandidates([]store.Event{event}, floatingZone{}, nil), &timeRange{Start: "20240605T110000Z", End: "20240605T113000Z"})
-	if rangeErr != nil {
-		t.Fatal(rangeErr)
+	body, err := freeBusyBody(t.Context(), []store.Event{event}, floatingZone{}, &timeRange{Start: "20240605T110000Z", End: "20240605T113000Z"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(candidates) != 1 {
-		t.Error("free-busy prefilter drops the still-running RDATE period")
+	if !strings.Contains(body, "FREEBUSY:20240605T090000Z/20240605T120000Z") {
+		t.Errorf("free-busy drops the still-running RDATE period:\n%s", body)
 	}
 
 	got, err := filterICalendarData(raw, newCalendarDataProjection(&calendarDataEl{Expand: &calendarRange{Start: time.Date(2024, 6, 5, 0, 0, 0, 0, time.UTC), End: time.Date(2024, 6, 6, 0, 0, 0, 0, time.UTC)}}, floatingZone{}))
@@ -172,7 +172,7 @@ func TestReleaseBlockerInvalidExpandPropertyHTTP(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/", strings.NewReader(`<d:expand-property xmlns:d="DAV:"><d:property name="1bad" namespace="urn:review"/></d:expand-property>`))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != 400 {
 		t.Fatalf("invalid property name response: %d %s", rr.Code, rr.Body.String())
 	}
@@ -208,7 +208,7 @@ func TestRDatePeriodReports(t *testing.T) {
 						req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(test.body))
 						req.Header.Set("Depth", "1")
 						rr := httptest.NewRecorder()
-						h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+						h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 						if rr.Code != test.status || !strings.Contains(rr.Body.String(), test.want) {
 							t.Fatalf("%d %s; want %s", rr.Code, rr.Body.String(), test.want)
 						}

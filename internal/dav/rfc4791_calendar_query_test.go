@@ -46,7 +46,7 @@ func TestRFC4791_CalendarQueryReportBasic(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/calendars/1/event.ics")
@@ -117,7 +117,7 @@ func TestRFC4791_CalendarReports_OnOrdinaryCollection_AreDeclined(t *testing.T) 
 				req = req.WithContext(auth.WithUser(req.Context(), user))
 				rr := httptest.NewRecorder()
 
-				h.Report(rr, req)
+				h.ServeHTTP(rr, req)
 
 				assertErrorConditions(t, rr, http.StatusForbidden, davQN("supported-report"))
 			})
@@ -156,7 +156,7 @@ func TestRFC4791_ReportOnMissingCalendarObjectIsNotFound(t *testing.T) {
 	t.Run("ordinary calendar", func(t *testing.T) {
 		for name, body := range bodies {
 			t.Run(name, func(t *testing.T) {
-				rr := serveDirectAs(ordinaryServer().Report, user, "REPORT", "/dav/calendars/1/missing.ics", "", body)
+				rr := serveDirectAs(ordinaryServer(), user, "REPORT", "/dav/calendars/1/missing.ics", "", body)
 
 				if rr.Code != http.StatusNotFound {
 					t.Errorf("%s on a missing object = %d, want 404; body: %s", name, rr.Code, rr.Body.String())
@@ -182,7 +182,7 @@ func TestRFC4791_ReportOnMissingCalendarObjectIsNotFound(t *testing.T) {
 				if name == "calendar-multiget" {
 					body = strings.Replace(body, "/dav/calendars/1/missing.ics", target, 1)
 				}
-				rr := serveDirectAs(h.Report, user, "REPORT", target, "", body)
+				rr := serveDirectAs(h, user, "REPORT", target, "", body)
 
 				if rr.Code != http.StatusNotFound {
 					t.Errorf("%s on a missing birthday object = %d, want 404; body: %s", name, rr.Code, rr.Body.String())
@@ -194,7 +194,7 @@ func TestRFC4791_ReportOnMissingCalendarObjectIsNotFound(t *testing.T) {
 	// An existing object still answers with a multistatus, so the 404 is scoped
 	// to a Request-URI that names nothing.
 	t.Run("existing object still reports", func(t *testing.T) {
-		rr := serveDirectAs(ordinaryServer().Report, user, "REPORT", "/dav/calendars/1/present.ics", "", bodies["calendar-query"])
+		rr := serveDirectAs(ordinaryServer(), user, "REPORT", "/dav/calendars/1/present.ics", "", bodies["calendar-query"])
 
 		decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/present.ics")
 	})
@@ -254,7 +254,7 @@ func TestRFC4791_CalendarQueryWithMultipleFilters(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/match.ics")
 }
@@ -322,7 +322,7 @@ END:VCALENDAR</C:timezone>
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	ms.assertHrefs(t, "/dav/calendars/1/event.ics")

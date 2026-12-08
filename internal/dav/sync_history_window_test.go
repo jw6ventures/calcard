@@ -120,7 +120,7 @@ func TestPostgres_SyncRejectsHistoryPrunedDuringTheRequest(t *testing.T) {
 			req.Header.Set("Depth", "0")
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 			if !pruned {
 				t.Fatal("sync did not reach the concurrent cleanup")
 			}

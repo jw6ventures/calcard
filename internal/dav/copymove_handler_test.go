@@ -109,7 +109,7 @@ func TestCopyWithinSameCollectionRejectsRebindingSameUID(t *testing.T) {
 		req.Header.Set("Destination", "https://example.com/dav/calendars/2/renamed.ics")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Copy(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusConflict {
 			t.Fatalf("expected same-calendar COPY rebinding to fail with 409, got %d: %s", rr.Code, rr.Body.String())
@@ -145,7 +145,7 @@ func TestCopyWithinSameCollectionRejectsRebindingSameUID(t *testing.T) {
 		req.Header.Set("Destination", "https://example.com/dav/addressbooks/5/renamed.vcf")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Copy(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusConflict {
 			t.Fatalf("expected same-address-book COPY rebinding to fail with 409, got %d: %s", rr.Code, rr.Body.String())

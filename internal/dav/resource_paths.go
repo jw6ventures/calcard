@@ -460,14 +460,6 @@ func (h *DavServer) parseCalendarResourcePath(ctx context.Context, user *store.U
 	return id, name, true, nil
 }
 
-func parseAddressBookResourceSegments(rawPath string) (string, string, bool) {
-	target := parseDAVTarget(rawPath)
-	if !target.Valid || target.Domain != davPathAddressBook || !target.Resource {
-		return "", "", false
-	}
-	return target.CollectionSegment, target.ResourceName, true
-}
-
 func (h *DavServer) parseAddressBookResourcePath(ctx context.Context, user *store.User, rawPath string) (int64, string, bool, error) {
 	target := parsedDAVTarget(ctx, rawPath)
 	if !target.Valid || target.Domain != davPathAddressBook || !target.Resource {

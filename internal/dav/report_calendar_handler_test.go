@@ -144,7 +144,7 @@ func TestReportRequiresAuthentication(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
@@ -164,7 +164,7 @@ func TestReportRejectsTooLargeBody(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413, got %d", rr.Code)
@@ -189,7 +189,7 @@ func TestReportCalendarQueryReturnsEvents(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
@@ -301,7 +301,7 @@ func TestCalendarReportsReturnOnlyRequestedObjectProperties(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -318,7 +318,7 @@ func TestReportInvalidCalendarIDReturnsBadRequest(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid calendar id, got %d", rr.Code)
@@ -331,7 +331,7 @@ func TestReportInvalidXMLReturnsBadRequest(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid XML, got %d", rr.Code)
@@ -349,7 +349,7 @@ func TestReportRejectsMutatedXMLDeclarationPayloads(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("expected 400 for mutated XML declaration, got %d: %s", rr.Code, rr.Body.String())
@@ -367,7 +367,7 @@ func TestReportUnsupportedPath(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported path, got %d", rr.Code)
@@ -423,7 +423,7 @@ func TestReportCalendarNotFound(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rr.Code)
 	}
@@ -445,7 +445,7 @@ func TestReportCalendarMultiGetPath(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/2/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
 	}
@@ -581,7 +581,7 @@ func TestCalendarQueryWithCompFilter(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
@@ -627,7 +627,7 @@ func TestCalendarQueryRejectsSQLLookingTimeRangeStart(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-filter"))
 	if strings.Contains(rr.Body.String(), "in-range.ics") || strings.Contains(rr.Body.String(), "out-range.ics") {
@@ -667,7 +667,7 @@ func TestReportCalendarQueryUsesCollectionACLFallback(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), delegate))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected REPORT to succeed via collection ACL, got %d: %s", rr.Code, rr.Body.String())
@@ -726,7 +726,7 @@ func TestReportRejectsCalendarResourcePath(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if tc.condition.Local != "" {
 				assertErrorConditions(t, rr, http.StatusForbidden, tc.condition)
@@ -766,7 +766,7 @@ func TestReportUnknownCalendarReportReturns403(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, davQN("supported-report"))
 	if strings.Contains(rr.Body.String(), "secret") {
@@ -800,7 +800,7 @@ func TestCalendarMultiGetBatchesEventLookups(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("calendar-multiget = %d, want 207: %s", rr.Code, rr.Body.String())

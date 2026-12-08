@@ -63,7 +63,7 @@ func limitsReportRequest(t *testing.T, h *DavServer, body string) *httptest.Resp
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -278,7 +278,7 @@ func TestExpandOfAnUnboundedSubSecondRecurrenceStaysBounded(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("status = %d, want 207; body: %s", rr.Code, rr.Body.String())
@@ -305,7 +305,7 @@ func TestFreeBusyOfAnUnboundedSubSecondRecurrenceStaysBounded(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403; body: %s", rr.Code, rr.Body.String())
@@ -331,7 +331,7 @@ func TestOversizedReportBodyIsRefusedBeforeParsing(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413; body: %s", rr.Code, rr.Body.String())
@@ -362,7 +362,7 @@ func TestBirthdayCalendarReportsHonourTheSameLimits(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 		return rr
 	}
 
@@ -411,7 +411,7 @@ func TestPropfindOverTheResponseLimitStillReturns507(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507; body: %s", rr.Code, rr.Body.String())
@@ -503,7 +503,7 @@ func TestReportsAnswerWithEveryLimitDisabled(t *testing.T) {
 		req.Header.Set("Depth", "1")
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("status = %d, want 207; body: %s", rr.Code, rr.Body.String())
@@ -808,7 +808,7 @@ func limitsAddressBookReport(t *testing.T, h *DavServer, body string) *httptest.
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -850,7 +850,7 @@ func limitsBirthdayReport(t *testing.T, h *DavServer, body string) *httptest.Res
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -939,7 +939,7 @@ func limitsBirthdayPropfind(h *DavServer, target, depth string) *httptest.Respon
 	req.Header.Set("Depth", depth)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -1012,7 +1012,7 @@ func TestBirthdayObjectGetOverTheCandidateRowLimitReturns507(t *testing.T) {
 	req := httptest.NewRequest("GET", calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(1, "contact-1")), nil)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507; body: %s", rr.Code, rr.Body.String())
@@ -1030,7 +1030,7 @@ func TestPrincipalMatchOverTheCandidateRowLimitReturns507(t *testing.T) {
 		`<d:principal-match xmlns:d="DAV:"><d:principal-property><d:owner/></d:principal-property><d:prop><d:displayname/></d:prop></d:principal-match>`))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507; body: %s", rr.Code, rr.Body.String())
@@ -1052,7 +1052,7 @@ func TestBirthdayFreeBusyOutOfDepthReachIsAnsweredWithoutReadingTheCollection(t 
 </C:free-busy-query>`))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rr.Code, rr.Body.String())
@@ -1142,7 +1142,7 @@ func TestReportReadFailureLogsItsCause(t *testing.T) {
 		req := httptest.NewRequest("REPORT", path, strings.NewReader(body))
 		req.Header.Set("Depth", depth)
 		rr := httptest.NewRecorder()
-		h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+		h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 		return rr
 	}
 	birthdayServer := func(contacts *fakeContactRepo, books *fakeAddressBookRepo) *DavServer {
@@ -1411,7 +1411,7 @@ func TestCalendarQueryTimeRangeSurvivesAResourceItCannotFullyExpand(t *testing.T
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("status = %d, want 207; body: %s", rr.Code, rr.Body.String())

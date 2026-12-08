@@ -63,7 +63,7 @@ func TestPostgres_ManyEmptyDeadPropertiesAreReadAPageAtATime(t *testing.T) {
 	h := NewDavServer(Options{Store: database})
 	collection := calendarCollectionResourcePath(cal.ID) + "/"
 	count := store.MaxDeadPropertiesPerResource
-	if rr := serveDirectAs(h.ServeHTTP, owner, "PROPPATCH", collection, "", emptyPropertiesPatch(0, count)); rr.Code != http.StatusMultiStatus || strings.Contains(rr.Body.String(), "HTTP/1.1 507") {
+	if rr := serveDirectAs(h, owner, "PROPPATCH", collection, "", emptyPropertiesPatch(0, count)); rr.Code != http.StatusMultiStatus || strings.Contains(rr.Body.String(), "HTTP/1.1 507") {
 		t.Fatalf("PROPPATCH = %d: %.300s", rr.Code, rr.Body.String())
 	}
 	counter := &pageCountingDeadProperties{DeadPropertyRepository: database.DeadProperties}
@@ -74,7 +74,7 @@ func TestPostgres_ManyEmptyDeadPropertiesAreReadAPageAtATime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			*counter = pageCountingDeadProperties{DeadPropertyRepository: counter.DeadPropertyRepository}
 			h.cfg = byteBudgetConfig(maxBytes)
-			if rr := serveDirectAs(h.ServeHTTP, owner, "PROPFIND", collection, "0", tc.body); rr.Code != http.StatusInsufficientStorage {
+			if rr := serveDirectAs(h, owner, "PROPFIND", collection, "0", tc.body); rr.Code != http.StatusInsufficientStorage {
 				t.Fatalf("status = %d, want 507: %.300s", rr.Code, rr.Body.String())
 			}
 			if limit := maxBytes/rendered + store.DeadPropertyPageRows; counter.largest > store.DeadPropertyPageRows || counter.rows > limit {
@@ -83,7 +83,7 @@ func TestPostgres_ManyEmptyDeadPropertiesAreReadAPageAtATime(t *testing.T) {
 
 			*counter = pageCountingDeadProperties{DeadPropertyRepository: counter.DeadPropertyRepository}
 			h.cfg = byteBudgetConfig(math.MaxInt)
-			response := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, owner, "PROPFIND", collection, "0", tc.body)).responseForHref(t, collection)
+			response := decodeMultistatus(t, serveDirectAs(h, owner, "PROPFIND", collection, "0", tc.body)).responseForHref(t, collection)
 			response.assertPropStatus(t, qn("urn:x", "p00000"), http.StatusOK)
 			response.assertPropStatus(t, qn("urn:x", fmt.Sprintf("p%05d", count-1)), http.StatusOK)
 			if counter.rows != count || counter.largest != store.DeadPropertyPageRows {
@@ -126,10 +126,10 @@ func TestPostgres_DeadPropertyQuotasRefuseTheWholeUpdate(t *testing.T) {
 
 	t.Run("count", func(t *testing.T) {
 		count := store.MaxDeadPropertiesPerResource - 1
-		if rr := serveDirectAs(h.ServeHTTP, owner, "PROPPATCH", collection, "", emptyPropertiesPatch(0, count)); rr.Code != http.StatusMultiStatus || strings.Contains(rr.Body.String(), "HTTP/1.1 507") {
+		if rr := serveDirectAs(h, owner, "PROPPATCH", collection, "", emptyPropertiesPatch(0, count)); rr.Code != http.StatusMultiStatus || strings.Contains(rr.Body.String(), "HTTP/1.1 507") {
 			t.Fatalf("PROPPATCH within the quota = %d: %.300s", rr.Code, rr.Body.String())
 		}
-		rr := serveDirectAs(h.ServeHTTP, owner, "PROPPATCH", collection, "",
+		rr := serveDirectAs(h, owner, "PROPPATCH", collection, "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><D:displayname>Renamed</D:displayname><X:extra1/><X:extra2/></D:prop></D:set></D:propertyupdate>`)
 		response := decodeMultistatus(t, rr).responseForHref(t, collection)
 		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "extra1"), qn("urn:x", "extra2"))
@@ -141,12 +141,12 @@ func TestPostgres_DeadPropertyQuotasRefuseTheWholeUpdate(t *testing.T) {
 		// Trading one empty property for the first large one keeps the count
 		// under its quota, so only the stored octets refuse the second.
 		big := strings.Repeat("v", store.MaxDeadPropertyBytesPerResource/2)
-		if rr := serveDirectAs(h.ServeHTTP, owner, "PROPPATCH", collection, "",
+		if rr := serveDirectAs(h, owner, "PROPPATCH", collection, "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:remove><D:prop><X:p00000/></D:prop></D:remove><D:set><D:prop><X:big1>`+big+`</X:big1></D:prop></D:set></D:propertyupdate>`); rr.Code != http.StatusMultiStatus || strings.Contains(rr.Body.String(), "HTTP/1.1 507") {
 			t.Fatalf("PROPPATCH within the quota = %d: %.300s", rr.Code, rr.Body.String())
 		}
 		stored := store.MaxDeadPropertiesPerResource - 1
-		rr := serveDirectAs(h.ServeHTTP, owner, "PROPPATCH", collection, "",
+		rr := serveDirectAs(h, owner, "PROPPATCH", collection, "",
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:set><D:prop><D:displayname>Renamed</D:displayname><X:big2>`+big+`</X:big2></D:prop></D:set></D:propertyupdate>`)
 		response := decodeMultistatus(t, rr).responseForHref(t, collection)
 		response.assertPropstatNames(t, http.StatusInsufficientStorage, qn("urn:x", "big2"))
@@ -158,7 +158,7 @@ func TestPostgres_DeadPropertyQuotasRefuseTheWholeUpdate(t *testing.T) {
 		body := strings.Replace(strings.Replace(emptyPropertiesPatch(0, store.MaxDeadPropertiesPerResource+1),
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">`, `<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:x">`, 1),
 			`</D:propertyupdate>`, `</C:mkcalendar>`, 1)
-		rr := serveDirectAs(h.ServeHTTP, owner, "MKCALENDAR", "/dav/calendars/crowded/", "", body)
+		rr := serveDirectAs(h, owner, "MKCALENDAR", "/dav/calendars/crowded/", "", body)
 		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/crowded")
 		response.assertPropStatus(t, qn("urn:x", "p00000"), http.StatusInsufficientStorage)
 		calendars, err := database.Calendars.ListByUser(ctx, owner.ID)

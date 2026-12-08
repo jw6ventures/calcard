@@ -29,7 +29,7 @@ func TestQueryTimezoneWithAnEscapedTZIDPlacesFloatingTimes(t *testing.T) {
 			`<D:prop><D:getetag/></D:prop><C:filter>`+timeRangeFilter(start, end)+`</C:filter><C:timezone>`+timezone.String()+`</C:timezone>`)))
 		req.Header.Set("Depth", "1")
 		rr := httptest.NewRecorder()
-		h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+		h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("calendar-query = %d, want 207; body: %s", rr.Code, rr.Body.String())
 		}

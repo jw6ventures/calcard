@@ -33,7 +33,7 @@ func TestRFC4791_Precondition_MinDateTime_RejectEarlierDates(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	minTime := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -49,7 +49,7 @@ func TestRFC4791_Precondition_MinDateTime_RejectEarlierDates(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("min-date-time"))
 }
@@ -112,7 +112,7 @@ func TestRFC4791_Precondition_MinDateTime_RejectEarlierDatesWithTZID(t *testing.
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	minTime := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -126,7 +126,7 @@ func TestRFC4791_Precondition_MinDateTime_RejectEarlierDatesWithTZID(t *testing.
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("min-date-time"))
 }
@@ -152,7 +152,7 @@ func TestRFC4791_Precondition_MaxDateTime_RejectLaterDates(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	maxTime := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -168,7 +168,7 @@ func TestRFC4791_Precondition_MaxDateTime_RejectLaterDates(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-date-time"))
 }
@@ -201,7 +201,7 @@ func TestRFC4791_Precondition_MaxDateTime_RejectLaterDatesWithTZID(t *testing.T)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	maxTime := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -215,7 +215,7 @@ func TestRFC4791_Precondition_MaxDateTime_RejectLaterDatesWithTZID(t *testing.T)
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-date-time"))
 }
@@ -238,7 +238,7 @@ func TestRFC4791_Precondition_DateLimitsAreInclusive(t *testing.T) {
 	h, _ := writableCalendarServer()
 	req := newCalendarPropfind(t, &store.User{ID: 1}, "/dav/calendars/1/", "cal:min-date-time", "cal:max-date-time")
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	limits := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/")
 	minTime := limits.assertPropDateTime(t, calQN("min-date-time"))
@@ -315,7 +315,7 @@ func TestRFC4791_PutBeforeMinDateTimeRejected(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("min-date-time"))
 }
@@ -336,7 +336,7 @@ func TestRFC4791_PutAfterMaxDateTimeRejected(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-date-time"))
 }
@@ -507,7 +507,7 @@ func TestRFC4791_Precondition_DateLimitsIgnoreGeneratedRecurrenceInstances(t *te
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT with only a generated instance beyond max-date-time = %d, want 201: %s", rr.Code, rr.Body.String())
@@ -532,7 +532,7 @@ func TestRFC4791_Precondition_MinDateTime_RejectsDateFormValue(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("min-date-time"))
 }

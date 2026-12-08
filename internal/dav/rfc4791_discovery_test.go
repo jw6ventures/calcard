@@ -24,7 +24,7 @@ func TestRFC4791_OptionsAdvertisesCalendarAccess(t *testing.T) {
 			req := httptest.NewRequest(http.MethodOptions, path, nil)
 			rr := httptest.NewRecorder()
 
-			h.Options(rr, req)
+			h.ServeHTTP(rr, req)
 
 			// §5.1: the DAV header MUST carry "calendar-access" as a compliance class.
 			assertHeaderToken(t, rr, "DAV", "calendar-access",
@@ -53,7 +53,7 @@ func TestRFC4791_PrincipalHasCalendarHomeSet(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	homeSet := decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/principals/1/").
@@ -72,7 +72,7 @@ func TestRFC4791_PrincipalCalendarHomeSetNotInAllprop(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/principals/1/").
@@ -90,7 +90,7 @@ func TestRFC4791_RootAllpropOmitsPrincipalCalendarHomeSet(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/principals/1/").
@@ -116,7 +116,7 @@ func TestRFC4791_CalendarHomeListsCalendars(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// The birthday calendar is a always-present synthetic collection, so the
 	// href set is the home, both real calendars, and it.
@@ -147,7 +147,7 @@ func TestRFC4791_EmptyCalendarHomeReturnsNoCalendars(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// A user with no calendars still sees the home plus the synthetic birthday
 	// calendar, and nothing else.
@@ -171,7 +171,7 @@ func TestRFC4791_CalendarHomeDepthZero(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/")
 }
@@ -203,7 +203,7 @@ func TestRFC4791_CalendarDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		homeSet := decodeMultistatus(t, rr).
 			responseForHref(t, "/dav/principals/1/").
@@ -228,7 +228,7 @@ func TestRFC4791_CalendarDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		ms := decodeMultistatus(t, rr)
 		ms.assertHrefs(t, "/dav/calendars/", "/dav/calendars/-1/", "/dav/calendars/1/", "/dav/calendars/2/")
@@ -246,7 +246,7 @@ func TestRFC4791_CalendarDiscoverySequence(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/")
 	})
@@ -272,7 +272,7 @@ func TestRFC4791_XMLNamespacesCorrect(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// decodeMultistatus resolves every prefix against its declared namespace URI
 	// and fails the test on an undeclared one, so properties answering to their

@@ -441,8 +441,7 @@ func TestStoredUTCTZIDInAnyCaseIsReadAsUTC(t *testing.T) {
 		t.Errorf("matcher places the event at %s, want %s", got, want)
 	}
 	tr := &timeRange{Start: "20260701T095000Z", End: "20260701T110500Z"}
-	body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(),
-		freeBusyCandidates([]store.Event{{UID: "stored-utc", RawICAL: stored}}, floatingZone{}, nil), tr))
+	body := mustReportText(freeBusyBody(t.Context(), []store.Event{{UID: "stored-utc", RawICAL: stored}}, floatingZone{}, tr))
 	assertPublishedFreeBusy(t, parsedFreeBusyLines(t, body), []string{"FREEBUSY:20260701T100000Z/20260701T110000Z"})
 }
 

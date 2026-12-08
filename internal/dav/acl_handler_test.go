@@ -36,7 +36,7 @@ func TestACLNormalizesPrincipalHrefWithoutTrailingSlash(t *testing.T) {
 	req := httptest.NewRequest("ACL", "/dav/addressbooks/5/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), owner))
 	rr := httptest.NewRecorder()
-	h.Acl(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected ACL to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -74,7 +74,7 @@ func assertACLRejectedLeavesEntriesUnchanged(t *testing.T, body string, wantStat
 	req := httptest.NewRequest("ACL", "/dav/addressbooks/5/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), owner))
 	rr := httptest.NewRecorder()
-	h.Acl(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != wantStatus {
 		t.Fatalf("expected ACL to reject invalid privilege with %d, got %d: %s", wantStatus, rr.Code, rr.Body.String())
@@ -265,7 +265,7 @@ func TestACLRejectsInvalidACEs(t *testing.T) {
 			req := httptest.NewRequest("ACL", "/dav/addressbooks/5/", strings.NewReader(tc.body))
 			req = req.WithContext(auth.WithUser(req.Context(), owner))
 			rr := httptest.NewRecorder()
-			h.Acl(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("expected ACL to reject invalid ACE with 400, got %d: %s", rr.Code, rr.Body.String())
@@ -308,7 +308,7 @@ func TestPropfindACLUsesSpecialPrincipalElements(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := decodeMultistatus(t, rr).responseForHref(t, "/dav/addressbooks/5/")
 	aces := resp.aces(t)
@@ -382,7 +382,7 @@ func TestACLCanonicalizesAddressBookAliases(t *testing.T) {
 		aclReq := httptest.NewRequest("ACL", "/dav/addressbooks/Contacts/", strings.NewReader(body))
 		aclReq = aclReq.WithContext(auth.WithUser(aclReq.Context(), owner))
 		aclRR := httptest.NewRecorder()
-		h.Acl(aclRR, aclReq)
+		h.ServeHTTP(aclRR, aclReq)
 
 		if aclRR.Code != http.StatusOK {
 			t.Fatalf("expected ACL to succeed, got %d: %s", aclRR.Code, aclRR.Body.String())
@@ -395,7 +395,7 @@ func TestACLCanonicalizesAddressBookAliases(t *testing.T) {
 			t.Fatalf("expected ACL to be stored on canonical path, got %#v", entries)
 		}
 
-		getRR := serveDirectAs(h.Get, reader, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
+		getRR := serveDirectAs(h, reader, http.MethodGet, "/dav/addressbooks/5/alice.vcf", "", "")
 
 		if getRR.Code != http.StatusOK {
 			t.Fatalf("expected canonical GET to honor alias ACL grant, got %d: %s", getRR.Code, getRR.Body.String())
@@ -536,7 +536,7 @@ func (tc calendarACLWriteCase) serve(owner, delegate *store.User) *httptest.Resp
 	if tc.method == http.MethodDelete {
 		req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
 		req.Header.Set("If-Match", `"current"`)
-		h.Delete(rr, req.WithContext(auth.WithUser(req.Context(), delegate)))
+		h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), delegate)))
 		return rr
 	}
 	icalData := buildCalendarObject(buildVEvent("event", "DTSTART:20240601T100000Z"))
@@ -544,7 +544,7 @@ func (tc calendarACLWriteCase) serve(owner, delegate *store.User) *httptest.Resp
 	if tc.existing != nil {
 		req.Header.Set("If-Match", `"old-etag"`)
 	}
-	h.Put(rr, req.WithContext(auth.WithUser(req.Context(), delegate)))
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), delegate)))
 	return rr
 }
 

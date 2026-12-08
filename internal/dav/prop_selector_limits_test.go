@@ -44,7 +44,7 @@ func propSelectorPropfind(t testing.TB, h *DavServer, target, depth, body string
 	req.Header.Set("Depth", depth)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -93,7 +93,7 @@ func propSelectorCalendarReport(tb testing.TB, h *DavServer, body string) *httpt
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -250,7 +250,7 @@ func TestExpandPropertyRequestedPropertyLimit(t *testing.T) {
 		req.Header.Set("Depth", "0")
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 		return rr
 	}
 

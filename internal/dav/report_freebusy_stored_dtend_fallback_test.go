@@ -114,7 +114,7 @@ func TestFreeBusyStoredDTEndFallbackFollowsTheResolvedStart(t *testing.T) {
 	zone := floatingZone{defined: true, loc: berlin}
 	published := func(tr *timeRange, events ...store.Event) []string {
 		t.Helper()
-		body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(), freeBusyCandidates(events, zone, nil), tr))
+		body := mustReportText(freeBusyBody(t.Context(), events, zone, tr))
 		return parsedFreeBusyLines(t, body)
 	}
 	tr := &timeRange{Start: "20250301T000000Z", End: "20250302T000000Z"}

@@ -24,7 +24,7 @@ func TestVersionDeclaredWithParametersOrGroupConverts(t *testing.T) {
 				t.Fatalf("PUT status = %d: %s", rr.Code, rr.Body.String())
 			}
 			req := newDAVRequest(http.MethodGet, "/dav/addressbooks/5/u1.vcf", nil, map[string]string{"Accept": `text/vcard; version="4.0"`})
-			rr := serveDirect(h.Get, user, req)
+			rr := serveDirect(h, user, req)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("GET as 4.0 status = %d: %s", rr.Code, rr.Body.String())
 			}
@@ -68,7 +68,7 @@ func TestPutAcceptsUnderscoreInPropertyAndGroupNames(t *testing.T) {
 			if rr := putVCardAs(h, user, "/dav/addressbooks/5/u1.vcf", card, nil); rr.Code != http.StatusCreated {
 				t.Fatalf("PUT status = %d: %s", rr.Code, rr.Body.String())
 			}
-			rr := serveDirect(h.Get, user, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/u1.vcf", nil, nil))
+			rr := serveDirect(h, user, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/u1.vcf", nil, nil))
 			if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "\r\n"+line+"\r\n") {
 				t.Fatalf("GET = %d, want the line %q served back:\n%s", rr.Code, line, rr.Body.String())
 			}

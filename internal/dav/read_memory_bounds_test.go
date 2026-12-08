@@ -46,7 +46,7 @@ func TestExpandPropertyDepthInfinityStopsAtTheCeilingReadingBoundedBodies(t *tes
 	h, user, events := largeEventsServer(200, 16<<10)
 	h.cfg = byteBudgetConfig(maxBytes)
 
-	rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "infinity", expandCalendarDataBody)
+	rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "infinity", expandCalendarDataBody)
 	if rr.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d, want 507 past the ceiling: %.300s", rr.Code, rr.Body.String())
 	}
@@ -68,7 +68,7 @@ func TestExpandPropertyDepthInfinityStopsAtTheCeilingReadingBoundedBodies(t *tes
 	// The same report under a ceiling it fits is answered whole.
 	h, user, _ = largeEventsServer(4, 16<<10)
 	h.cfg = byteBudgetConfig(maxBytes)
-	ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "infinity", expandCalendarDataBody))
+	ms := decodeMultistatus(t, serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "infinity", expandCalendarDataBody))
 	if len(ms.Responses) != 5 {
 		t.Fatalf("answered %d responses, want the calendar and its four members", len(ms.Responses))
 	}
@@ -163,7 +163,7 @@ func TestDecorationReadsOnlyRequestedDeadPropertiesWithinTheBudget(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			h, user, dead := deadPropertyMemberServer(8, 16)
 			h.cfg = byteBudgetConfig(maxBytes)
-			ms := decodeMultistatus(t, serveDirectAs(h.ServeHTTP, user, tt.method, "/dav/calendars/1/", tt.depth, tt.body))
+			ms := decodeMultistatus(t, serveDirectAs(h, user, tt.method, "/dav/calendars/1/", tt.depth, tt.body))
 			ms.responseForHref(t, "/dav/calendars/1/event-001.ics").assertPropValue(t, qn("urn:example:custom", "note"), http.StatusOK, strings.Repeat("n", 16))
 			if len(dead.selectedNames) == 0 {
 				t.Fatalf("dead properties were not read through the selected read")
@@ -183,7 +183,7 @@ func TestDecorationReadsOnlyRequestedDeadPropertiesWithinTheBudget(t *testing.T)
 			// Notes that together pass the ceiling stop the read at it.
 			h, user, dead = deadPropertyMemberServer(64, 4<<10)
 			h.cfg = byteBudgetConfig(maxBytes)
-			rr := serveDirectAs(h.ServeHTTP, user, tt.method, "/dav/calendars/1/", tt.depth, tt.body)
+			rr := serveDirectAs(h, user, tt.method, "/dav/calendars/1/", tt.depth, tt.body)
 			if rr.Code != http.StatusInsufficientStorage {
 				t.Fatalf("status = %d, want 507 for notes past the ceiling: %.300s", rr.Code, rr.Body.String())
 			}
@@ -204,7 +204,7 @@ func TestFreeBusyReadsBodiesInCappedBatches(t *testing.T) {
 	h.cfg = byteBudgetConfig(maxBytes)
 	body := `<?xml version="1.0" encoding="utf-8"?><C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">` +
 		`<C:time-range start="20260101T000000Z" end="20260201T000000Z"/></C:free-busy-query>`
-	rr := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "1", body)
+	rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "1", body)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %.300s", rr.Code, rr.Body.String())
 	}

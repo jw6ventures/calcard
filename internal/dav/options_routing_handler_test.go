@@ -18,7 +18,7 @@ func TestOptionsAdvertisesDAVCapabilities(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodOptions, "/dav", nil)
 
-	h.Options(rr, req)
+	h.ServeHTTP(rr, req)
 
 	res := rr.Result()
 	if res.StatusCode != http.StatusNoContent {
@@ -54,7 +54,7 @@ func TestOptionsAdvertisesCopyMoveForSupportedResources(t *testing.T) {
 			rr := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodOptions, tc.path, nil)
 
-			h.Options(rr, req)
+			h.ServeHTTP(rr, req)
 
 			allow := rr.Result().Header.Get("Allow")
 			hasCopy := strings.Contains(allow, "COPY")
@@ -78,7 +78,7 @@ func TestGetRootIsNotAllowed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/dav", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", rr.Code)
@@ -123,7 +123,7 @@ func TestGetUnknownDavPathReturns404(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Get(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("GET on unknown /dav path = %d, want 404: %s", rr.Code, rr.Body.String())
@@ -217,7 +217,7 @@ func TestSupportedReportSetAdvertisedReportsActuallyWork(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	ms := decodeMultistatus(t, rr)
 	advertised := ms.responseForHref(t, "/dav/calendars/1/").supportedReports(t)
@@ -236,7 +236,7 @@ func TestSupportedReportSetAdvertisedReportsActuallyWork(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(tc.body))
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != tc.wantStatus {
 				t.Errorf("%s is advertised in supported-report-set but returned %d, want %d; body: %s",

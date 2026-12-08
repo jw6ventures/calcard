@@ -83,7 +83,7 @@ func TestReportAddressBookQueryReturnsContacts(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
@@ -156,7 +156,7 @@ func TestReportAddressBookNotFound(t *testing.T) {
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rr.Code)
 	}
@@ -182,7 +182,7 @@ func TestReportAddressBookAliasResolutionDistinguishesMissingAndPresentAliases(t
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
 
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("expected 207 for alias-based address book REPORT, got %d: %s", rr.Code, rr.Body.String())
@@ -199,7 +199,7 @@ func TestReportAddressBookAliasResolutionDistinguishesMissingAndPresentAliases(t
 		req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 		rr := httptest.NewRecorder()
 
-		h.Report(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("expected missing alias REPORT to return 404, got %d: %s", rr.Code, rr.Body.String())
@@ -220,7 +220,7 @@ func TestReportAddressBookQueryDepthZeroRequiresAccess(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 2}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for inaccessible depth-0 addressbook-query, got %d: %s", rr.Code, rr.Body.String())
@@ -244,7 +244,7 @@ func TestReportAddressBookMultiGetPath(t *testing.T) {
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
 	}
@@ -270,7 +270,7 @@ func TestReportAddressBookMultiGetResolvesAliasHrefWithinNumericRequest(t *testi
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -310,7 +310,7 @@ func deniedContactsServer(denySecret bool) *DavServer {
 func reportDeniedContacts(t *testing.T, h *DavServer, body, depth string) string {
 	t.Helper()
 	reader := &store.User{ID: 2, PrimaryEmail: "reader@example.com"}
-	rr := serveDirectAs(h.Report, reader, "REPORT", "/dav/addressbooks/5/", depth, body)
+	rr := serveDirectAs(h, reader, "REPORT", "/dav/addressbooks/5/", depth, body)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected REPORT to succeed, got %d: %s", rr.Code, rr.Body.String())
@@ -423,7 +423,7 @@ func TestReportRejectsAddressBookResourcePath(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if tc.supportedReport {
 				assertErrorConditions(t, rr, http.StatusForbidden, davQN("supported-report"))
@@ -457,7 +457,7 @@ func TestReportUnknownAddressBookReportReturns403(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, davQN("supported-report"))
 	if strings.Contains(rr.Body.String(), "secret") {
@@ -492,7 +492,7 @@ func TestAddressBookMultiGetBatchesContactLookups(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("addressbook-multiget = %d, want 207: %s", rr.Code, rr.Body.String())

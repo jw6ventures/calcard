@@ -179,7 +179,7 @@ func TestAddressBookSyncReturnsOnlyRequestedObjectProperties(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -203,7 +203,7 @@ func TestReportAddressBookRejectsInvalidSyncToken(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// RFC 6578 §3.2 names this failure DAV:valid-sync-token, and RFC 4918 §16
 	// returns a named condition as the child of a top-level DAV:error rather
@@ -296,7 +296,7 @@ func TestReportCalendarInvalidSyncToken(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for invalid calendar sync token, got %d", rr.Code)
@@ -326,7 +326,7 @@ func TestReportCalendarSyncCollectionViaHandler(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/2/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	// Decoding is the assertion: RFC 6578 §6.4 sequences DAV:multistatus as
 	// (response*, responsedescription?, sync-token?), so a sync token serialized
@@ -375,7 +375,7 @@ func TestReportCalendarSyncCollectionReturnsTombstoneForACLHiddenEvent(t *testin
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -422,7 +422,7 @@ func TestReportCalendarSyncCollectionDoesNotRepeatACLHiddenTombstoneAfterTokenAd
 	firstReq := httptest.NewRequest("REPORT", "/dav/calendars/2/", strings.NewReader(firstBody))
 	firstReq = firstReq.WithContext(auth.WithUser(firstReq.Context(), &store.User{ID: 1}))
 	firstRR := httptest.NewRecorder()
-	h.Report(firstRR, firstReq)
+	h.ServeHTTP(firstRR, firstReq)
 	if firstRR.Code != http.StatusMultiStatus {
 		t.Fatalf("expected first sync 207, got %d: %s", firstRR.Code, firstRR.Body.String())
 	}
@@ -434,7 +434,7 @@ func TestReportCalendarSyncCollectionDoesNotRepeatACLHiddenTombstoneAfterTokenAd
 	secondReq := httptest.NewRequest("REPORT", "/dav/calendars/2/", strings.NewReader(secondBody))
 	secondReq = secondReq.WithContext(auth.WithUser(secondReq.Context(), &store.User{ID: 1}))
 	secondRR := httptest.NewRecorder()
-	h.Report(secondRR, secondReq)
+	h.ServeHTTP(secondRR, secondReq)
 	if secondRR.Code != http.StatusMultiStatus {
 		t.Fatalf("expected second sync 207, got %d: %s", secondRR.Code, secondRR.Body.String())
 	}
@@ -466,7 +466,7 @@ func TestReportAddressBookSyncCollectionViaHandler(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/addressbooks/3/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
 	}
@@ -499,7 +499,7 @@ func TestReportAddressBookSyncCollectionUsesStoredResourceNames(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/addressbooks/3/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d", rr.Code)
 	}
@@ -563,7 +563,7 @@ func TestReportAddressBookSyncCollectionUsesCollectionACLAfterObjectDelete(t *te
 	req := httptest.NewRequest("REPORT", "/dav/addressbooks/3/", strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 2, PrimaryEmail: "delegate@example.com"}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
 	}

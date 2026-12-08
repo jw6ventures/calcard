@@ -20,10 +20,6 @@ func extractUIDFromVCard(vcardData string) (string, error) {
 	return uid, nil
 }
 
-func validateVCardEnvelope(data string) error {
-	return vcard.ValidateEnvelope(data)
-}
-
 func (h *DavServer) validateVCard(data string) error {
 	return vcard.ValidateSubmitted(data, true)
 }

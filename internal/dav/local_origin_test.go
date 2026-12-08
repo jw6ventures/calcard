@@ -282,7 +282,7 @@ func TestCalendarMultigetResolvesAbsoluteHrefsNamingThisServer(t *testing.T) {
 			}
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			server.Report(rr, req)
+			server.ServeHTTP(rr, req)
 
 			ms := decodeMultistatus(t, rr)
 			if len(ms.Responses) != 1 {

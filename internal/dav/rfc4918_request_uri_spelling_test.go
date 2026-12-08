@@ -71,11 +71,7 @@ func TestResponsesFollowTheRequestURISpellingOfTheCollection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h, user := spellingServer(t)
-			handler := h.Propfind
-			if test.method == "REPORT" {
-				handler = h.Report
-			}
-			rr := serveDirectAs(handler, user, test.method, test.target, test.depth, test.body)
+			rr := serveDirectAs(h, user, test.method, test.target, test.depth, test.body)
 			assertStrictMultistatus(t, rr.Body.Bytes(), nil)
 			ms := decodeMultistatus(t, rr)
 			ms.assertHrefs(t, test.want...)
@@ -103,7 +99,7 @@ func TestSyncTruncationMarksTheRequestURI(t *testing.T) {
 			if rr := putMember(h, user, "/dav/addressbooks/6/e.vcf", "e"); rr.Code != http.StatusCreated {
 				t.Fatalf("PUT e.vcf = %d", rr.Code)
 			}
-			rr := serveDirectAs(h.Report, user, "REPORT", test.target, "0", syncOneResult)
+			rr := serveDirectAs(h, user, "REPORT", test.target, "0", syncOneResult)
 			assertStrictMultistatus(t, rr.Body.Bytes(), nil)
 			ms := decodeMultistatus(t, rr)
 			hrefs := ms.hrefs()
@@ -139,10 +135,10 @@ func TestProppatchNamesTheResourceAsPropfindDoes(t *testing.T) {
 					t.Fatalf("PUT %s = %d: %s", test.create, rr.Code, rr.Body.String())
 				}
 			}
-			patch := serveDirectAs(h.Proppatch, user, "PROPPATCH", test.target, "", set)
+			patch := serveDirectAs(h, user, "PROPPATCH", test.target, "", set)
 			assertStrictMultistatus(t, patch.Body.Bytes(), []xml.Name{qn("urn:x", "tag")})
 			decodeMultistatus(t, patch).assertHrefs(t, test.want)
-			find := serveDirectAs(h.Propfind, user, "PROPFIND", test.target, "0", getetagPropfind)
+			find := serveDirectAs(h, user, "PROPFIND", test.target, "0", getetagPropfind)
 			if got := decodeMultistatus(t, find).Responses[0].Hrefs[0]; got != test.want {
 				t.Errorf("PROPFIND names %s as %q, PROPPATCH as %q", test.target, got, test.want)
 			}
@@ -163,7 +159,7 @@ func TestCollectionWithoutTrailingSlashCarriesContentLocation(t *testing.T) {
 	} {
 		t.Run(test.target, func(t *testing.T) {
 			h, user := spellingServer(t)
-			rr := serveDirectAs(h.Propfind, user, test.method, test.target, "0", test.body)
+			rr := serveDirectAs(h, user, test.method, test.target, "0", test.body)
 			if got := rr.Header().Get("Content-Location"); got != test.want {
 				t.Errorf("%s %s Content-Location = %q, want %q", test.method, test.target, got, test.want)
 			}
@@ -198,7 +194,7 @@ func TestRequestURIsNoResourceCanHaveAreRefused(t *testing.T) {
 				body = buildCalendarObject(buildVEvent("new"))
 			}
 			req := newDAVRequest(test.method, test.target, strings.NewReader(body), map[string]string{"Content-Type": "text/calendar", "Depth": "0"})
-			if rr := serveDirect(h.ServeHTTP, user, req); rr.Code != test.want {
+			if rr := serveDirect(h, user, req); rr.Code != test.want {
 				t.Errorf("%s %s = %d, want %d: %s", test.method, test.target, rr.Code, test.want, rr.Body.String())
 			}
 			listed := listedHrefs(t, h, user, "/dav/calendars/1/")
@@ -227,11 +223,11 @@ func TestMembersStoredUnderASlashNameStayListedAndReadable(t *testing.T) {
 	if listed := listedHrefs(t, h, user, "/dav/calendars/1/"); !slices.Contains(listed, href) {
 		t.Errorf("listing %v does not name %s", listed, href)
 	}
-	query := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/", "1", calendarQueryGetetag)
+	query := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "1", calendarQueryGetetag)
 	decodeMultistatus(t, query).responseForHref(t, href).assertPropstatNames(t, http.StatusOK, davQN("getetag"))
-	multiget := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/", "1", calendarMultigetGetetag(href))
+	multiget := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "1", calendarMultigetGetetag(href))
 	decodeMultistatus(t, multiget).responseForHref(t, href).assertPropstatNames(t, http.StatusOK, davQN("getetag"))
-	propfind := serveDirectAs(h.Propfind, user, "PROPFIND", href, "0", getetagPropfind)
+	propfind := serveDirectAs(h, user, "PROPFIND", href, "0", getetagPropfind)
 	decodeMultistatus(t, propfind).responseForHref(t, href).assertPropstatNames(t, http.StatusOK, davQN("getetag"))
 	for _, test := range []struct {
 		method, target string
@@ -247,7 +243,7 @@ func TestMembersStoredUnderASlashNameStayListedAndReadable(t *testing.T) {
 			body = strings.NewReader(buildCalendarObject(buildVEvent("new")))
 		}
 		req := newDAVRequest(test.method, test.target, body, map[string]string{"Content-Type": "text/calendar"})
-		if rr := serveDirect(h.ServeHTTP, user, req); rr.Code != test.want {
+		if rr := serveDirect(h, user, req); rr.Code != test.want {
 			t.Errorf("%s %s = %d, want %d: %s", test.method, test.target, rr.Code, test.want, rr.Body.String())
 		}
 	}
@@ -283,15 +279,15 @@ func TestCopyMoveLocationIsPercentEncoded(t *testing.T) {
 // Destination's %7E is "~".
 func TestPercentEncodedUnreservedCharactersNameTheSameResource(t *testing.T) {
 	h, user := spellingServer(t)
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/calendars/1/%61.ics", "", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "UID:a") {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/calendars/1/%61.ics", "", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "UID:a") {
 		t.Errorf("GET %%61.ics = %d, want a.ics: %s", rr.Code, rr.Body.String())
 	}
-	decodeMultistatus(t, serveDirectAs(h.Propfind, user, "PROPFIND", "/dav/calendars/1/%61.ics", "0", getetagPropfind)).assertHrefs(t, "/dav/calendars/1/a.ics")
+	decodeMultistatus(t, serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/%61.ics", "0", getetagPropfind)).assertHrefs(t, "/dav/calendars/1/a.ics")
 	move := serveCopyMove(h, newCopyMoveRequest("MOVE", "/dav/calendars/1/a.ics", "/dav/calendars/2/%7Ea.ics", user))
 	if move.Code != http.StatusCreated || move.Header().Get("Location") != "/dav/calendars/2/~a.ics" {
 		t.Fatalf("MOVE to %%7Ea.ics = %d with Location %q", move.Code, move.Header().Get("Location"))
 	}
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/calendars/2/~a.ics", "", ""); rr.Code != http.StatusOK {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/calendars/2/~a.ics", "", ""); rr.Code != http.StatusOK {
 		t.Errorf("GET ~a.ics after MOVE to %%7Ea.ics = %d, want 200", rr.Code)
 	}
 }

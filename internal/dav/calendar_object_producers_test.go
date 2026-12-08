@@ -370,7 +370,7 @@ func TestReportsPlaceAnUndefinedIANAZoneByTheHostDefinition(t *testing.T) {
 	if filterMatches(t, event, calQueryWithTimeRange("20260112T000000Z", "20260113T000000Z"), floatingZone{}) {
 		t.Error("calendar-query matched the excluded 2026-01-12 instance")
 	}
-	body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(), freeBusyCandidates([]store.Event{event}, floatingZone{}, nil),
+	body := mustReportText(freeBusyBody(t.Context(), []store.Event{event}, floatingZone{},
 		&timeRange{Start: "20260119T000000Z", End: "20260120T000000Z"}))
 	assertPublishedFreeBusy(t, parsedFreeBusyLines(t, body), []string{"FREEBUSY:20260119T080000Z/20260119T090000Z"})
 }

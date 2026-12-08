@@ -47,7 +47,7 @@ func TestLegacyDotSegmentMembersAreNeitherServedNorListed(t *testing.T) {
 		if !slices.Contains(listed, readable) {
 			t.Errorf("listing of %s %v does not name %s", domain.collection, listed, readable)
 		}
-		if rr := serveDirectAs(h.ServeHTTP, user, http.MethodGet, readable, "", ""); rr.Code != http.StatusOK {
+		if rr := serveDirectAs(h, user, http.MethodGet, readable, "", ""); rr.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200: %s", readable, rr.Code, rr.Body.String())
 		}
 		for _, name := range dotSegmentNames {
@@ -61,23 +61,23 @@ func TestLegacyDotSegmentMembersAreNeitherServedNorListed(t *testing.T) {
 				var rr *httptest.ResponseRecorder
 				switch method {
 				case "PROPFIND":
-					rr = serveDirectAs(h.ServeHTTP, user, method, href, "0", getetagPropfind)
+					rr = serveDirectAs(h, user, method, href, "0", getetagPropfind)
 				case http.MethodPut:
 					rr = putMember(h, user, href, "dot")
 				default:
-					rr = serveDirectAs(h.ServeHTTP, user, method, href, "", "")
+					rr = serveDirectAs(h, user, method, href, "", "")
 				}
 				if rr.Code != http.StatusNotFound {
 					t.Errorf("%s %s = %d, want 404: %s", method, href, rr.Code, rr.Body.String())
 				}
 			}
-			multiget := serveDirectAs(h.ServeHTTP, user, "REPORT", domain.collection, "0", singleHrefMultiget(domain.report, href))
+			multiget := serveDirectAs(h, user, "REPORT", domain.collection, "0", singleHrefMultiget(domain.report, href))
 			if got := memberStatusCode(t, multiget, href); !strings.Contains(got, "404") {
 				t.Errorf("multiget of %s = %q, want 404", href, got)
 			}
 		}
 	}
-	query := serveDirectAs(h.ServeHTTP, user, "REPORT", "/dav/calendars/1/", "1", calendarQueryGetetag)
+	query := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "1", calendarQueryGetetag)
 	queried := decodeMultistatus(t, query).hrefs()
 	if !slices.Contains(queried, calendarObjectHref("/dav/calendars/1/", "team/alice")) {
 		t.Errorf("calendar-query %v does not name team%%2Falice.ics", queried)
@@ -139,7 +139,7 @@ func TestLegacySlashMemberReadIsDecidedByItsOwnACL(t *testing.T) {
 		} {
 			href := domain.href(domain.collection, tc.name)
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
-				rr := serveDirectAs(h.ServeHTTP, delegate, method, href, "", "")
+				rr := serveDirectAs(h, delegate, method, href, "", "")
 				if rr.Code != tc.want {
 					t.Errorf("%s %s as the delegate = %d, want %d: %s", method, href, rr.Code, tc.want, rr.Body.String())
 				}
@@ -164,7 +164,7 @@ func TestUnservedMethodOnSlugMemberIsRefusedBeforeTheCollectionLookup(t *testing
 		{target: "/dav/addressbooks/Contacts/x.vcf", bookFails: -1},
 	} {
 		h, user := lookupFailureServer(tc.calendarFails, tc.bookFails)
-		rr := serveDirectAs(h.ServeHTTP, user, http.MethodPost, tc.target, "", "")
+		rr := serveDirectAs(h, user, http.MethodPost, tc.target, "", "")
 		if rr.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s with a failing collection lookup = %d, want 405: %s", tc.target, rr.Code, rr.Body.String())
 		}

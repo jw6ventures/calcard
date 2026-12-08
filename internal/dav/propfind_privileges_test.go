@@ -26,7 +26,7 @@ func privilegeSetPropfindResponse(t *testing.T, h *DavServer, user *store.User, 
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND %s: expected 207, got %d: %s", requestPath, rr.Code, rr.Body.String())
@@ -223,7 +223,7 @@ func TestPropfindBirthdayCalendarObjectPrivilegeSet(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -446,7 +446,7 @@ func TestSharedCalendarsAppearInCalendarHomeListing(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t,
 		"/dav/calendars/",
@@ -601,7 +601,7 @@ func TestPropfindBirthdayCalendarPrivilegeSetWithACLStore(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
@@ -640,7 +640,7 @@ func TestPropfindBirthdayCalendarACLMatchesEnforcedPrivileges(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	resp := rr.Body.String()
 	if strings.Contains(resp, httpStatusForbidden) {

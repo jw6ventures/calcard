@@ -40,7 +40,7 @@ func reportOnCalendar(t *testing.T, raw, body string) *httptest.ResponseRecorder
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 	return rr
 }
 

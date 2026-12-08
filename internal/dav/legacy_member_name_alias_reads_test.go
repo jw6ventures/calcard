@@ -31,7 +31,7 @@ func TestLegacyAliasHrefInGetetagMultigetReadsNoBody(t *testing.T) {
 			return contacts.resourceLookupCount, len(contacts.bodyBatchBytes)
 		}},
 	} {
-		rr := serveDirectAs(h.ServeHTTP, user, "REPORT", tc.collection, "0", singleHrefMultiget(tc.report, tc.href))
+		rr := serveDirectAs(h, user, "REPORT", tc.collection, "0", singleHrefMultiget(tc.report, tc.href))
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("%s of %s = %d, want 207: %s", tc.report, tc.href, rr.Code, rr.Body.String())
 		}

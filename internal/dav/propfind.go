@@ -93,7 +93,7 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		// would refuse it, before it is built whole, and after the request's
 		// preconditions, as a fully built one is.
 		if errors.Is(err, errMultistatusTooLarge) {
-			if h.requireReadPreconditions(w, r) {
+			if h.requireRequestPreconditions(w, r) {
 				writeInsufficientStorage(w)
 			}
 			return
@@ -111,17 +111,11 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		writeStatusText(w, status)
 		return
 	}
-	if !h.requireReadPreconditions(w, r) {
+	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
 	h.logger().Debug("Propfind", "%s returned %d responses", r.URL.Path, len(responses))
-	responses, limitExceeded := h.capMultistatusResponses(responses)
-	if limitExceeded {
-		setCollectionContentLocation(w, r)
-		h.writeBoundedMultiStatus(w, newMultistatus(responses, ""))
-		return
-	}
-
+	responses, _ = h.capMultistatusResponses(responses)
 	setCollectionContentLocation(w, r)
 	h.writeBoundedMultiStatus(w, newMultistatus(responses, ""))
 }

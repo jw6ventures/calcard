@@ -18,7 +18,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/1/", nil)
 		rr := httptest.NewRecorder()
 
-		h.Options(rr, req)
+		h.ServeHTTP(rr, req)
 
 		davHeader := rr.Header().Get("DAV")
 		allowHeader := rr.Header().Get("Allow")
@@ -38,7 +38,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 
 		objectReq := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/1/card.vcf", nil)
 		objectRR := httptest.NewRecorder()
-		h.Options(objectRR, objectReq)
+		h.ServeHTTP(objectRR, objectReq)
 		objectAllow := objectRR.Header().Get("Allow")
 		if !strings.Contains(objectAllow, "PUT") || !strings.Contains(objectAllow, "DELETE") || !strings.Contains(objectAllow, "GET") {
 			t.Errorf("RFC 6352 Sections 5.1 and 6.3.2: CardDAV servers MUST support address object retrieval/update lifecycle methods, got Allow=%q", objectAllow)
@@ -53,7 +53,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/1/", nil)
 		rr := httptest.NewRecorder()
 
-		h.Options(rr, req)
+		h.ServeHTTP(rr, req)
 
 		davHeader := rr.Header().Get("DAV")
 		if !strings.Contains(davHeader, "3") {
@@ -70,7 +70,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 			req := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/1/", nil)
 			rr := httptest.NewRecorder()
 
-			h.Options(rr, req)
+			h.ServeHTTP(rr, req)
 
 			allowHeader := rr.Header().Get("Allow")
 			for _, method := range []string{"LOCK", "UNLOCK", "ACL"} {
@@ -89,7 +89,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 			req := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/1/alice.vcf", nil)
 			rr := httptest.NewRecorder()
 
-			h.Options(rr, req)
+			h.ServeHTTP(rr, req)
 
 			allowHeader := rr.Header().Get("Allow")
 			for _, method := range []string{"COPY", "MOVE", "LOCK", "UNLOCK", "ACL"} {
@@ -124,7 +124,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req := newAddressBookPutRequest("/dav/addressbooks/5/locked.vcf", strings.NewReader(vcard))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusLocked {
 			t.Fatalf("RFC 6352 Section 3: depth-infinity collection locks must block child writes without the lock token, got %d", rr.Code)
@@ -134,7 +134,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req.Header.Set("If", "(<opaquelocktoken:book-lock>)")
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr = httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("RFC 6352 Section 3: writes with the matching lock token should succeed, got %d", rr.Code)
@@ -190,7 +190,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Get(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("RFC 6352 Sections 3 and 7: read ACLs must be enforced by GET handlers, got %d: %s", rr.Code, rr.Body.String())
@@ -222,7 +222,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Sections 3, 5.2 and 7: shared address books with read ACLs must be discoverable via PROPFIND, got %d: %s", rr.Code, rr.Body.String())
@@ -253,7 +253,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Get(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("RFC 6352 Sections 3 and 7: deny ACEs must be enforced by GET handlers with a non-disclosing 404, got %d: %s", rr.Code, rr.Body.String())
@@ -280,7 +280,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("RFC 6352 Sections 3 and 7: collection bind privileges must permit shared writes, got %d: %s", rr.Code, rr.Body.String())
@@ -316,7 +316,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Proppatch(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("RFC 6352 Sections 3, 6.2.1, and 7: write-properties ACLs must permit shared collection property updates, got %d: %s", rr.Code, rr.Body.String())
@@ -357,7 +357,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Acl(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Fatalf("RFC 6352 Sections 3 and 7: address book owners must be able to manage ACLs on address book collections, got %d: %s", rr.Code, rr.Body.String())
@@ -376,7 +376,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/dav/addressbooks/", nil)
 		rr := httptest.NewRecorder()
 
-		h.Options(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if !strings.Contains(rr.Header().Get("DAV"), "extended-mkcol") {
 			t.Errorf("RFC 6352 Section 3: CardDAV servers SHOULD support extended MKCOL and advertise extended-mkcol when they do")
@@ -399,7 +399,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		respBody := rr.Body.String()
 		if !strings.Contains(respBody, "current-user-principal") {
@@ -426,7 +426,7 @@ func TestRFC6352_RequirementsOverview(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Propfind(rr, req)
+		h.ServeHTTP(rr, req)
 
 		respBody := rr.Body.String()
 		if !strings.Contains(respBody, "current-user-principal-URL") {

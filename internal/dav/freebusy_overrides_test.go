@@ -94,7 +94,7 @@ func freeBusyOverDays(t *testing.T, h *DavServer, days int) *httptest.ResponseRe
 		first.AddDate(0, 0, days).Format("20060102T150405Z") + `"/>
 </C:free-busy-query>`
 	rr := httptest.NewRecorder()
-	h.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %.500s", rr.Code, rr.Body.String())
 	}

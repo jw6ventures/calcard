@@ -157,7 +157,7 @@ func cardLimitsReportRequest(t *testing.T, h *DavServer, body string) *httptest.
 	req.Header.Set("Depth", depth)
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -170,7 +170,7 @@ func cardLimitsObjectReportRequest(t *testing.T, h *DavServer, resourceName, bod
 	req.Header.Set("Depth", "0")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 

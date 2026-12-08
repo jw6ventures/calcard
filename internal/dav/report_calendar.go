@@ -332,15 +332,15 @@ var calendarTextProperties = nameSet(
 func calendarTextMatchValue(property *icalProperty) string {
 	if valueType, explicit := property.parameters["VALUE"]; explicit {
 		if strings.EqualFold(valueType, "TEXT") {
-			return unescapeCalendarText(property.value)
+			return ical.UnescapeText(property.value)
 		}
 		return property.value
 	}
 	if calendarTextProperties.contains(property.name) {
-		return unescapeCalendarText(property.value)
+		return ical.UnescapeText(property.value)
 	}
 	if _, standard := knownICalendarProperties[property.name]; !standard {
-		return unescapeCalendarText(property.value)
+		return ical.UnescapeText(property.value)
 	}
 	return property.value
 }
@@ -907,7 +907,7 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 	}
 
 	collectionHref := strings.TrimSuffix(req.collectionPath, "/") + "/"
-	syncToken, _ := h.calendarSyncTokenValue(req.cal)
+	syncToken := buildSyncToken("cal", req.cal.ID, req.cal.UpdatedAt)
 	selector := propertySelector{Prop: report.Prop}
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(req.user, selector, req.projection.requested(), nil, true))
 	if !page.More {

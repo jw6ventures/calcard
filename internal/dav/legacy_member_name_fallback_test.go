@@ -31,18 +31,18 @@ func TestLegacyMembersAnswerAtTheURLTheyWereWrittenTo(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h, user := legacyNameServer()
-			if rr := serveDirectAs(h.Get, user, http.MethodGet, test.target, "", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "UID:"+test.uid) {
+			if rr := serveDirectAs(h, user, http.MethodGet, test.target, "", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "UID:"+test.uid) {
 				t.Errorf("GET %s = %d, want the stored %s: %s", test.target, rr.Code, test.uid, rr.Body.String())
 			}
-			propfind := serveDirectAs(h.Propfind, user, "PROPFIND", test.target, "0", getetagPropfind)
+			propfind := serveDirectAs(h, user, "PROPFIND", test.target, "0", getetagPropfind)
 			decodeMultistatus(t, propfind).responseForHref(t, test.target).assertPropstatNames(t, http.StatusOK, davQN("getetag"))
 			if rr := putMember(h, user, test.target, test.uid); rr.Code != http.StatusNoContent {
 				t.Errorf("PUT %s with the stored UID = %d, want 204: %s", test.target, rr.Code, rr.Body.String())
 			}
-			if rr := serveDirectAs(h.Delete, user, http.MethodDelete, test.target, "", ""); rr.Code != http.StatusNoContent {
+			if rr := serveDirectAs(h, user, http.MethodDelete, test.target, "", ""); rr.Code != http.StatusNoContent {
 				t.Errorf("DELETE %s = %d, want 204: %s", test.target, rr.Code, rr.Body.String())
 			}
-			if rr := serveDirectAs(h.Get, user, http.MethodGet, test.target, "", ""); rr.Code != http.StatusNotFound {
+			if rr := serveDirectAs(h, user, http.MethodGet, test.target, "", ""); rr.Code != http.StatusNotFound {
 				t.Errorf("GET %s after DELETE = %d, want 404", test.target, rr.Code)
 			}
 		})
@@ -53,7 +53,7 @@ func TestLegacyMembersAnswerAtTheURLTheyWereWrittenTo(t *testing.T) {
 // answered for it, under that href.
 func TestLegacyMemberAnswersAMultigetAtTheClientsURL(t *testing.T) {
 	h, user := legacyNameServer()
-	rr := serveDirectAs(h.Report, user, "REPORT", "/dav/calendars/1/", "1", calendarMultigetGetetag("/dav/calendars/1/x.txt"))
+	rr := serveDirectAs(h, user, "REPORT", "/dav/calendars/1/", "1", calendarMultigetGetetag("/dav/calendars/1/x.txt"))
 	decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/x.txt").assertPropstatNames(t, http.StatusOK, davQN("getetag"))
 }
 
@@ -69,14 +69,14 @@ func TestNewMemberNamesDoNotFallBack(t *testing.T) {
 		t.Fatalf("PUT bob@example.com = %d with Location %q", put.Code, put.Header().Get("Location"))
 	}
 	for _, target := range []string{"/dav/addressbooks/5/bob@example.org", "/dav/addressbooks/5/bob@example.vcf"} {
-		if rr := serveDirectAs(h.Get, user, http.MethodGet, target, "", ""); rr.Code != http.StatusNotFound {
+		if rr := serveDirectAs(h, user, http.MethodGet, target, "", ""); rr.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404: %s", target, rr.Code, rr.Body.String())
 		}
 	}
 	if rr := putMember(h, user, "/dav/addressbooks/5/alice@example.com.vcf", "new-alice"); rr.Code != http.StatusCreated {
 		t.Fatalf("PUT alice@example.com.vcf beside the legacy alice@example = %d: %s", rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/addressbooks/5/alice@example.com", "", ""); !strings.Contains(rr.Body.String(), "UID:new-alice") {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/addressbooks/5/alice@example.com", "", ""); !strings.Contains(rr.Body.String(), "UID:new-alice") {
 		t.Errorf("GET alice@example.com = %d %s, want the member stored under that full name", rr.Code, rr.Body.String())
 	}
 }

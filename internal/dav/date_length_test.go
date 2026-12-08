@@ -28,7 +28,7 @@ func zonedReport(t *testing.T, timezone, raw, body string) (int, string) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 	return rr.Code, rr.Body.String()
 }
 

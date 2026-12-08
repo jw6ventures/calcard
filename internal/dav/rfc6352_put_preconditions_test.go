@@ -37,7 +37,7 @@ func TestRFC6352_UIDConflictIncludesHref(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
 
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusConflict {
 			t.Fatalf("RFC 6352 Section 6.3.2.1: duplicate UID should return 409, got %d: %s", rr.Code, rr.Body.String())

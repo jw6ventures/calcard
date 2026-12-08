@@ -847,7 +847,7 @@ func runPushdownCorpusQuery(t *testing.T, corpus map[string]string, body string,
 	req.Header.Set("Depth", "1")
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("status = %d, want 207; body: %s", rr.Code, rr.Body.String())
@@ -1459,7 +1459,7 @@ func TestOpenEndedCalendarQueryOverOutlookSeriesIsAnsweredPromptly(t *testing.T)
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("status = %d, want 207: %s", rr.Code, rr.Body.String())
@@ -1934,12 +1934,8 @@ func TestReportLoopsStopForACancelledRequest(t *testing.T) {
 	if matched, err := applyCalendarFilter(ctx, events, filter, floatingZone{}, nil); !errors.Is(err, context.Canceled) || matched != nil {
 		t.Fatalf("applyCalendarFilter() = %d events, %v; want none and context.Canceled", len(matched), err)
 	}
-	candidates, err := filterFreeBusyCandidatesByTimeRange(ctx, freeBusyCandidates(events, floatingZone{}, nil), &timeRange{Start: "20240601T000000Z", End: "20240701T000000Z"})
-	if !errors.Is(err, context.Canceled) || candidates != nil {
-		t.Fatalf("filterFreeBusyCandidatesByTimeRange() = %d candidates, %v; want none and context.Canceled", len(candidates), err)
-	}
-	if body, err := (&DavServer{}).generateFreeBusy(ctx, freeBusyCandidates(events, floatingZone{}, nil), &timeRange{Start: "20240601T000000Z", End: "20240701T000000Z"}); !errors.Is(err, context.Canceled) || body != "" {
-		t.Fatalf("generateFreeBusy() = %q, %v; want nothing and context.Canceled", body, err)
+	if body, err := freeBusyBody(ctx, events, floatingZone{}, &timeRange{Start: "20240601T000000Z", End: "20240701T000000Z"}); !errors.Is(err, context.Canceled) || body != "" {
+		t.Fatalf("freeBusyBody() = %q, %v; want nothing and context.Canceled", body, err)
 	}
 	expand := newCalendarDataProjection(&calendarDataEl{Expand: &calendarRange{Start: time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC)}}, floatingZone{})
 	selector := propertySelector{Prop: &reportProp{CalendarData: expand.selection}}
@@ -2004,7 +2000,7 @@ func TestReportAbandonedByTheClientIsNotAServerFailure(t *testing.T) {
 				req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body)).WithContext(ctx)
 				req.Header.Set("Depth", "1")
 				rr := httptest.NewRecorder()
-				h.Report(rr, req)
+				h.ServeHTTP(rr, req)
 
 				if rr.Code != statusClientClosedRequest {
 					t.Fatalf("status = %d, want %d: %s", rr.Code, statusClientClosedRequest, rr.Body.String())
@@ -2033,7 +2029,7 @@ func TestReportAbandonedByTheClientIsNotAServerFailure(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body)).WithContext(ctx)
 			req.Header.Set("Depth", "1")
 			rr := httptest.NewRecorder()
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != statusClientClosedRequest {
 				t.Fatalf("status = %d, want %d: %s", rr.Code, statusClientClosedRequest, rr.Body.String())
@@ -2055,7 +2051,7 @@ func TestReportAbandonedByTheClientIsNotAServerFailure(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			req.Header.Set("Depth", "1")
 			rr := httptest.NewRecorder()
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusInternalServerError {
 				t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
@@ -2120,7 +2116,7 @@ func TestReportAbandonedWhileFindingItsCollectionIsNotAServerFailure(t *testing.
 			req := httptest.NewRequest("REPORT", tt.path, strings.NewReader(tt.body)).WithContext(ctx)
 			req.Header.Set("Depth", tt.depth)
 			rr := httptest.NewRecorder()
-			h.Report(rr, req)
+			h.ServeHTTP(rr, req)
 
 			if rr.Code != statusClientClosedRequest {
 				t.Fatalf("status = %d, want %d: %s", rr.Code, statusClientClosedRequest, rr.Body.String())
@@ -2154,7 +2150,7 @@ func TestReportCutShortByADeadlineIsAnswered(t *testing.T) {
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body)).WithContext(ctx)
 	req.Header.Set("Depth", "1")
 	rr := httptest.NewRecorder()
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "number-of-matches-within-limits") {
 		t.Fatalf("status = %d: %s, want 403 DAV:number-of-matches-within-limits", rr.Code, rr.Body.String())

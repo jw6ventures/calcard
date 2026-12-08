@@ -45,7 +45,7 @@ func putCalendarObject(t *testing.T, h *DavServer, name, body string) *httptest.
 	req := newCalendarPutRequest("/dav/calendars/1/"+name, strings.NewReader(body))
 	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 

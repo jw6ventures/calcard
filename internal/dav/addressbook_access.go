@@ -37,17 +37,6 @@ func (h *DavServer) getAddressBook(ctx context.Context, id int64) (*store.Addres
 	return book, nil
 }
 
-func (h *DavServer) loadAddressBook(ctx context.Context, user *store.User, id int64) (*store.AddressBook, error) {
-	book, err := h.getAddressBook(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if book.UserID != user.ID {
-		return nil, store.ErrNotFound
-	}
-	return book, nil
-}
-
 func (h *DavServer) loadAddressBookByName(ctx context.Context, user *store.User, name string) (*store.AddressBook, error) {
 	if h.store == nil || h.store.AddressBooks == nil {
 		return nil, store.ErrNotFound
@@ -230,20 +219,6 @@ func (h *DavServer) requireAnyAddressBookPrivilege(ctx context.Context, user *st
 		return errForbidden
 	}
 	return errPrivilegeNotGranted
-}
-
-// addressBookPrivilegeDecisionFromEntries evaluates contact visibility from a
-// prefetched ACL map, preserving the object-deny-over-collection-fallback
-// semantics of addressBookPrivilegeDecision. Unlike calendars, address books
-// have no EffectivePrivileges fallback: a non-owner with no applicable ACL is
-// not allowed.
-func addressBookPrivilegeDecisionFromEntries(user *store.User, book *store.AddressBook, resourceName, privilege string, entriesByPath map[string][]store.ACLEntry) (bool, bool) {
-	if book == nil || user == nil {
-		return false, false
-	}
-	decider := newBatchedObjectACLDecider(user, book.UserID, addressBookCollectionResourcePath(book.ID), entriesByPath)
-	access := decider.decide(resourceName, privilege)
-	return access == memberAccessGranted, access == memberAccessDenied
 }
 
 // prefetchAddressBookACLEntries loads the ACL entries for a book's collection

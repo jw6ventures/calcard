@@ -204,7 +204,7 @@ func TestReportUnknownBirthdayReportReturns403(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, davQN("supported-report"))
 }

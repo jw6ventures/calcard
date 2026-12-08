@@ -67,7 +67,7 @@ func TestPutRetryResolvesTheRequestURIAfresh(t *testing.T) {
 				t.Fatalf("PUT %s after its legacy member vanished = %d with Location %q, want 201 with %s: %s", test.target, put.Code, put.Header().Get("Location"), test.location, put.Body.String())
 			}
 			for href, want := range map[string]int{test.location: http.StatusOK, test.target: http.StatusOK, test.legacyHref: http.StatusNotFound} {
-				if rr := serveDirectAs(h.Get, user, http.MethodGet, href, "", ""); rr.Code != want {
+				if rr := serveDirectAs(h, user, http.MethodGet, href, "", ""); rr.Code != want {
 					t.Errorf("GET %s = %d, want %d", href, rr.Code, want)
 				}
 			}
@@ -85,13 +85,13 @@ func TestAMemberAnswersAtItsNameWithAnyExtensionNoMemberHas(t *testing.T) {
 	if rr := putMember(h, user, "/dav/calendars/1/meeting", "meeting"); rr.Code != http.StatusCreated {
 		t.Fatalf("PUT meeting = %d: %s", rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/calendars/1/meeting.2026", "", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "UID:meeting") {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/calendars/1/meeting.2026", "", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "UID:meeting") {
 		t.Errorf("GET meeting.2026 = %d, want the member meeting: %s", rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Delete, user, http.MethodDelete, "/dav/calendars/1/meeting.2026", "", ""); rr.Code != http.StatusNoContent {
+	if rr := serveDirectAs(h, user, http.MethodDelete, "/dav/calendars/1/meeting.2026", "", ""); rr.Code != http.StatusNoContent {
 		t.Fatalf("DELETE meeting.2026 = %d: %s", rr.Code, rr.Body.String())
 	}
-	if rr := serveDirectAs(h.Get, user, http.MethodGet, "/dav/calendars/1/meeting.ics", "", ""); rr.Code != http.StatusNotFound {
+	if rr := serveDirectAs(h, user, http.MethodGet, "/dav/calendars/1/meeting.ics", "", ""); rr.Code != http.StatusNotFound {
 		t.Errorf("GET meeting.ics after DELETE meeting.2026 = %d, want 404", rr.Code)
 	}
 }

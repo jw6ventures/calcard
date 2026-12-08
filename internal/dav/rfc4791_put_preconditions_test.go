@@ -53,7 +53,7 @@ func TestRFC4791_RejectMalformedICalendar(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			// §1.3: resubmitting the same malformed body can only fail again,
 			// which is the 403 half of the precondition status rule.
@@ -80,7 +80,7 @@ func TestRFC4791_PutContentTypeValidation(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("Valid calendar data with proper Content-Type should succeed, got %d", rr.Code)
@@ -108,7 +108,7 @@ func TestRFC4791_Precondition_SupportedCalendarData_RejectUnsupportedMediaType(t
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Propfind(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
@@ -120,7 +120,7 @@ func TestRFC4791_Precondition_SupportedCalendarData_RejectUnsupportedMediaType(t
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-data"))
 }
@@ -153,7 +153,7 @@ func TestRFC4791_PutExceedsMaxAttendeesPerInstance(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-attendees-per-instance"))
 		})
@@ -176,7 +176,7 @@ func TestRFC4791_PutExceedsMaxInstances(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-instances"))
 }
@@ -214,7 +214,7 @@ func TestRFC4791_PutRejectsSubDailyAndOversizedRecurrence(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-instances"))
 		})
@@ -236,7 +236,7 @@ func TestRFC4791_PutExceedsMaxInstancesLowercaseParams(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-instances"))
 }
@@ -262,7 +262,7 @@ func TestRFC4791_PutExceedsMaxInstancesWithoutCount(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			h.Put(rr, req)
+			h.ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-instances"))
 		})
@@ -286,7 +286,7 @@ func TestRFC4791_PutExceedsMaxInstancesWithRDates(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-instances"))
 }
@@ -308,7 +308,7 @@ func TestRFC4791_PutWithUnsupportedMediaType(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-data"))
 }
@@ -328,7 +328,7 @@ func TestRFC4791_PutWithoutContentTypeRejected(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-data"))
 }
@@ -349,7 +349,7 @@ func TestRFC4791_PutWithTextPlainRejected(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-data"))
 }
@@ -394,7 +394,7 @@ func TestRFC4791_PutMediaTypeMatchesTheAdvertisedCalendarData(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			newServer().Put(rr, req)
+			newServer().ServeHTTP(rr, req)
 
 			if rr.Code != http.StatusCreated {
 				t.Errorf("PUT with Content-Type %q = %d, want 201; body: %s", contentType, rr.Code, rr.Body.String())
@@ -409,7 +409,7 @@ func TestRFC4791_PutMediaTypeMatchesTheAdvertisedCalendarData(t *testing.T) {
 			req = req.WithContext(auth.WithUser(req.Context(), user))
 			rr := httptest.NewRecorder()
 
-			newServer().Put(rr, req)
+			newServer().ServeHTTP(rr, req)
 
 			assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-data"))
 		})
@@ -435,7 +435,7 @@ func TestRFC4791_PutWithUnsupportedComponent(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-component"))
 }
@@ -458,7 +458,7 @@ func TestRFC4791_PutExceedsMaxResourceSize(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("max-resource-size"))
 }
@@ -479,7 +479,7 @@ func TestRFC4791_ValidCalendarObject_RejectMethodProperty(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-object-resource"))
 }
@@ -501,7 +501,7 @@ func TestRFC4791_ValidCalendarObject_RejectMixedComponentTypes(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-object-resource"))
 }
@@ -522,7 +522,7 @@ func TestRFC4791_ValidCalendarObject_RejectMissingUID(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-object-resource"))
 }
@@ -549,7 +549,7 @@ func TestRFC4791_UIDUniqueness_SameUIDMustBeSameResource(t *testing.T) {
 	req := newCalendarPutRequest("/dav/calendars/1/first.ics", strings.NewReader(icalData))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("initial PUT to an unmapped resource name = %d, want 201 Created", rr.Code)
@@ -559,7 +559,7 @@ func TestRFC4791_UIDUniqueness_SameUIDMustBeSameResource(t *testing.T) {
 	req = newCalendarPutRequest("/dav/calendars/1/second.ics", strings.NewReader(icalData))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertUIDConflict(t, rr, "/dav/calendars/1/first.ics")
 }
@@ -581,7 +581,7 @@ func TestRFC4791_UpdateDoesNotAllowChangingUID(t *testing.T) {
 	req := newCalendarPutRequest("/dav/calendars/1/same.ics", strings.NewReader(icalData))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("initial PUT to an unmapped resource name = %d, want 201 Created", rr.Code)
@@ -591,7 +591,7 @@ func TestRFC4791_UpdateDoesNotAllowChangingUID(t *testing.T) {
 	req = newCalendarPutRequest("/dav/calendars/1/same.ics", strings.NewReader(icalData))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertUIDConflict(t, rr, "/dav/calendars/1/same.ics")
 }
@@ -612,7 +612,7 @@ func TestRFC4791_PutWithDifferentUIDsRejected(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("valid-calendar-object-resource"))
 }
@@ -635,7 +635,7 @@ func TestRFC4791_PutCalendarObjectAtCalendarHomeRejected(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") == "" {
 		t.Errorf("PUT of a calendar object directly into the calendar home = %d with Allow %q, want 405 with Allow", rr.Code, rr.Header().Get("Allow"))
@@ -650,7 +650,7 @@ func TestRFC4791_CollectionComponentSetIsEnforcedOnPut(t *testing.T) {
 	h, _, user := calendarPropertyServer(store.Calendar{SupportedComponents: []string{"VTODO"}})
 
 	rr := httptest.NewRecorder()
-	h.Propfind(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-component-set"))
+	h.ServeHTTP(rr, newCalendarPropfind(t, user, "/dav/calendars/1/", "cal:supported-calendar-component-set"))
 	decodeMultistatus(t, rr).
 		responseForHref(t, "/dav/calendars/1/").
 		assertSupportedComponents(t, "VTODO")
@@ -658,7 +658,7 @@ func TestRFC4791_CollectionComponentSetIsEnforcedOnPut(t *testing.T) {
 	req := newCalendarPutRequest("/dav/calendars/1/task.ics", strings.NewReader(buildCalendarObject(buildVTodo("restricted-todo"))))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusCreated {
 		t.Errorf("PUT of an advertised component type = %d, want 201; body: %s", rr.Code, rr.Body.String())
 	}
@@ -666,6 +666,6 @@ func TestRFC4791_CollectionComponentSetIsEnforcedOnPut(t *testing.T) {
 	req = newCalendarPutRequest("/dav/calendars/1/meeting.ics", strings.NewReader(buildCalendarObject(buildVEvent("restricted-event"))))
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr = httptest.NewRecorder()
-	h.Put(rr, req)
+	h.ServeHTTP(rr, req)
 	assertErrorConditions(t, rr, http.StatusForbidden, calQN("supported-calendar-component"))
 }

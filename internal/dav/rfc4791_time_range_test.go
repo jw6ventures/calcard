@@ -76,7 +76,7 @@ func TestRFC4791_TimeRangeFilteringAccuracy(t *testing.T) {
   </C:filter>
 </C:calendar-query>`, tt.rangeStart, tt.rangeEnd)
 
-			rr := serveDirectAs(h.Report, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
+			rr := serveDirectAs(h, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
 
 			ms := decodeMultistatus(t, rr)
 			if tt.shouldMatch {
@@ -125,7 +125,7 @@ func TestRFC4791_TimeRangeFilteringWithRecurringEvents(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), user))
 	rr := httptest.NewRecorder()
 
-	h.Report(rr, req)
+	h.ServeHTTP(rr, req)
 
 	decodeMultistatus(t, rr).assertHrefs(t, "/dav/calendars/1/recurring.ics")
 }

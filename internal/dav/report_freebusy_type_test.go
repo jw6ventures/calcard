@@ -47,7 +47,7 @@ func publishedFreeBusyOver(t *testing.T, tr *timeRange, events ...store.Event) [
 // in, which RFC 5545 §3.8.2.6 constrains and the sorted view above discards.
 func publishedFreeBusyInEmissionOrder(t *testing.T, tr *timeRange, events ...store.Event) []string {
 	t.Helper()
-	body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(), freeBusyCandidates(events, floatingZone{}, nil), tr))
+	body := mustReportText(freeBusyBody(t.Context(), events, floatingZone{}, tr))
 	return parsedFreeBusyLines(t, body)
 }
 
@@ -649,7 +649,7 @@ func TestFreeBusyQueryOverAHeterogeneousCollection(t *testing.T) {
 		`<C:time-range start="20240601T000000Z" end="20240604T000000Z"/></C:free-busy-query>`
 
 	rr := httptest.NewRecorder()
-	heterogeneousFreeBusyServer(t).Report(rr,
+	heterogeneousFreeBusyServer(t).ServeHTTP(rr,
 		freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
 
 	if rr.Code != http.StatusOK {
@@ -736,7 +736,7 @@ func TestCalendarDataAndFreeBusyComposeAcrossSubmittedTimezoneTransition(t *test
 		req := reportRequestFor("/dav/calendars/1/", body, user)
 		req.Header.Set("Depth", "1")
 		rr := httptest.NewRecorder()
-		server.Report(rr, req)
+		server.ServeHTTP(rr, req)
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("calendar-query = %d, want 207: %s", rr.Code, rr.Body.String())
 		}
@@ -762,7 +762,7 @@ func TestCalendarDataAndFreeBusyComposeAcrossSubmittedTimezoneTransition(t *test
 		body := `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">` +
 			`<C:time-range start="20240309T000000Z" end="20240312T000000Z"/></C:free-busy-query>`
 		rr := httptest.NewRecorder()
-		server.Report(rr, freeBusyRequestFor("/dav/calendars/1/", body, user))
+		server.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, user))
 		if rr.Code != http.StatusOK {
 			t.Fatalf("free-busy-query = %d, want 200: %s", rr.Code, rr.Body.String())
 		}

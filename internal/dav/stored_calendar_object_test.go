@@ -48,7 +48,7 @@ func TestReportsReadAnEventInANestedVCALENDAR(t *testing.T) {
 	if filterMatches(t, event, calQueryWithTimeRange("20260113T000000Z", "20260114T000000Z"), floatingZone{}) {
 		t.Error("calendar-query matched a day without the nested event")
 	}
-	body := mustReportText((&DavServer{}).generateFreeBusy(t.Context(), freeBusyCandidates([]store.Event{event}, floatingZone{}, nil),
+	body := mustReportText(freeBusyBody(t.Context(), []store.Event{event}, floatingZone{},
 		&timeRange{Start: "20260112T000000Z", End: "20260113T000000Z"}))
 	assertPublishedFreeBusy(t, parsedFreeBusyLines(t, body), []string{"FREEBUSY:20260112T090000Z/20260112T100000Z"})
 }
@@ -101,7 +101,7 @@ func TestReportsReadStoredObjectsPUTRefuses(t *testing.T) {
 				req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(report.body))
 				req.Header.Set("Depth", "1")
 				rr := httptest.NewRecorder()
-				h.Report(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
+				h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 				if rr.Code != report.status || !report.want.MatchString(rr.Body.String()) {
 					t.Fatalf("want %d matching %q, got %d:\n%s", report.status, report.want, rr.Code, rr.Body.String())
 				}

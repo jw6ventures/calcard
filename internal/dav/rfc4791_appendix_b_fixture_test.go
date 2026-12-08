@@ -100,7 +100,7 @@ func loadAppendixBCalendar(t *testing.T) *appendixBCalendar {
 		req := newCalendarPutRequest(href, bytes.NewReader(object.Body))
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 		rr := httptest.NewRecorder()
-		h.Put(rr, req)
+		h.ServeHTTP(rr, req)
 		loaded.Puts = append(loaded.Puts, appendixBPut{
 			Object:   object,
 			Href:     href,
