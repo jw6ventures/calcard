@@ -158,7 +158,7 @@ func requiredPropertyEdits(raw string, lines []string, offsets []int, now time.T
 		switch {
 		case ical.HasPrefixFold(line, "BEGIN:"):
 			depth++
-			_, scheduled := scheduledComponentTypes[strings.ToUpper(strings.TrimSpace(line[len("BEGIN:"):]))]
+			scheduled := scheduledComponentTypes.contains(strings.ToUpper(strings.TrimSpace(line[len("BEGIN:"):])))
 			switch {
 			case depth == 1:
 				calendarBegin = i

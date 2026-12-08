@@ -16,11 +16,11 @@ type calendarObjectFault struct {
 }
 
 func invalidCalendarData() *calendarObjectFault {
-	return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"valid-calendar-data"}}
+	return forbiddenFault(conditionValidCalendarData)
 }
 
 func invalidCalendarObjectResource() *calendarObjectFault {
-	return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"valid-calendar-object-resource"}}
+	return forbiddenFault(conditionValidCalendarObjectResource)
 }
 
 func writeCalendarObjectFault(w http.ResponseWriter, fault *calendarObjectFault) {
@@ -28,4 +28,15 @@ func writeCalendarObjectFault(w http.ResponseWriter, fault *calendarObjectFault)
 		return
 	}
 	writeCalDAVErrorMulti(w, fault.status, fault.conditions...)
+}
+
+// forbiddenFault is the 403 fault for one failed precondition.
+func forbiddenFault(condition string) *calendarObjectFault {
+	return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{condition}}
+}
+
+// withCause records cause on f and returns f.
+func (f *calendarObjectFault) withCause(err error) *calendarObjectFault {
+	f.cause = err
+	return f
 }

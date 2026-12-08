@@ -1,7 +1,6 @@
 package dav
 
 import (
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -20,9 +19,7 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 	// §4.1: the METHOD property makes the object a scheduling message rather
 	// than a calendar object resource, whatever else it carries.
 	if root.count("METHOD") > 0 {
-		fault := invalidCalendarObjectResource()
-		fault.cause = calobject.ErrSchedulingMessage
-		return fault
+		return invalidCalendarObjectResource().withCause(calobject.ErrSchedulingMessage)
 	}
 	// VERSION is how vCalendar 1.0, a different format, is told from
 	// iCalendar, so an object needing a version other than 2.0 is refused.
@@ -43,10 +40,10 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 	// only an object of nothing else is judged by it.
 	var scheduled, extensions []*icalNode
 	for _, child := range root.children {
-		if _, ok := allowedCalendarComponents[child.name]; !ok && !nonStandardICalendarName(child.name) {
-			return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"supported-calendar-component"}}
+		if !rfc5545Components.contains(child.name) && !nonStandardICalendarName(child.name) {
+			return forbiddenFault(conditionSupportedCalendarComponent)
 		}
-		if _, ok := scheduledComponentTypes[child.name]; ok {
+		if scheduledComponentTypes.contains(child.name) {
 			scheduled = append(scheduled, child)
 		} else if nonStandardICalendarName(child.name) {
 			extensions = append(extensions, child)
@@ -64,7 +61,7 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 		// is the VTIMEZONE-only resource §5.2.3 lets CalCard decline; a body
 		// carrying no component at all is not iCalendar (RFC 5545 §3.4).
 		if root.childCount("VTIMEZONE") > 0 {
-			return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"supported-calendar-component"}}
+			return forbiddenFault(conditionSupportedCalendarComponent)
 		}
 		return invalidCalendarData()
 	}
@@ -128,9 +125,7 @@ func validateRecurrenceSet(scheduled []*icalNode) *calendarObjectFault {
 		if uid == "" {
 			uid = value
 		} else if value != uid {
-			fault := invalidCalendarObjectResource()
-			fault.cause = calobject.ErrMultipleUIDs
-			return fault
+			return invalidCalendarObjectResource().withCause(calobject.ErrMultipleUIDs)
 		}
 
 		switch component.count("RECURRENCE-ID") {
@@ -300,9 +295,7 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 		}
 	})
 	if missing {
-		fault := invalidCalendarObjectResource()
-		fault.cause = calobject.ErrUndefinedTimezone
-		return fault
+		return invalidCalendarObjectResource().withCause(calobject.ErrUndefinedTimezone)
 	}
 	return nil
 }
@@ -336,7 +329,7 @@ func validateComponentContentModel(node *icalNode) *calendarObjectFault {
 		if _, ok := rules.allowed[property.name]; ok {
 			continue
 		}
-		if _, standard := knownICalendarProperties[property.name]; standard {
+		if knownICalendarProperties.contains(property.name) {
 			return invalidCalendarData()
 		}
 	}
@@ -376,7 +369,7 @@ func validateComponentPairs(node *icalNode) *calendarObjectFault {
 			}
 			if _, rscale := ical.RRuleParam(property.value, "RSCALE"); !valid && rscale {
 				// RFC 7529 §10: a server without RSCALE support SHOULD say so.
-				return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"supported-rscale"}}
+				return forbiddenFault("supported-rscale")
 			}
 			if !valid {
 				return invalidCalendarData()
@@ -446,7 +439,7 @@ func alarmPropertiesMatchAction(node *icalNode, action string) bool {
 		if allowed.contains(property.name) || alarmExtensionProperties.contains(property.name) {
 			continue
 		}
-		if _, standard := knownICalendarProperties[property.name]; standard {
+		if knownICalendarProperties.contains(property.name) {
 			return false
 		}
 	}

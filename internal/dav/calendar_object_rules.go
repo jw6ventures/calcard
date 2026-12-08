@@ -2,6 +2,7 @@ package dav
 
 import (
 	"encoding/xml"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -13,9 +14,9 @@ import (
 // resource may carry as its single §4.1 component type. VTIMEZONE is excluded
 // deliberately: §5.2.3 admits a VTIMEZONE-only resource only from a server that
 // stores one, and CalCard advertises no such support.
-var scheduledComponentTypes = map[string]struct{}{
-	"VEVENT": {}, "VTODO": {}, "VJOURNAL": {}, "VFREEBUSY": {},
-}
+var scheduledComponentTypes = nameSet(
+	"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY",
+)
 
 // icalComponentRules is the RFC 5545 §3.6 content model of one component: the
 // properties it requires, the standard properties it admits, those that may not
@@ -182,7 +183,7 @@ func parseSupportedComponentSet(innerXML string) ([]string, bool) {
 	depth := 0
 	for {
 		token, err := decoder.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

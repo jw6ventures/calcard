@@ -16,25 +16,25 @@ type icalProperty struct {
 	parameters map[string]string
 }
 
-var knownICalendarProperties = map[string]struct{}{
-	"ACTION": {}, "ATTACH": {}, "ATTENDEE": {}, "CALSCALE": {}, "CATEGORIES": {},
-	"CLASS": {}, "COMMENT": {}, "COMPLETED": {}, "CONTACT": {}, "CREATED": {},
-	"DESCRIPTION": {}, "DTEND": {}, "DTSTAMP": {}, "DTSTART": {}, "DUE": {}, "BEGIN": {}, "END": {},
-	"DURATION": {}, "EXDATE": {}, "FREEBUSY": {}, "GEO": {}, "LAST-MODIFIED": {},
-	"LOCATION": {}, "METHOD": {}, "ORGANIZER": {}, "PERCENT-COMPLETE": {},
-	"PRIORITY": {}, "PRODID": {}, "RDATE": {}, "RECURRENCE-ID": {}, "RELATED-TO": {},
-	"REPEAT": {}, "REQUEST-STATUS": {}, "RESOURCES": {}, "RRULE": {}, "SEQUENCE": {},
-	"STATUS": {}, "SUMMARY": {}, "TRANSP": {}, "TRIGGER": {}, "TZID": {},
-	"TZNAME": {}, "TZOFFSETFROM": {}, "TZOFFSETTO": {}, "TZURL": {}, "UID": {},
-	"URL": {}, "VERSION": {},
-}
+var knownICalendarProperties = nameSet(
+	"ACTION", "ATTACH", "ATTENDEE", "CALSCALE", "CATEGORIES",
+	"CLASS", "COMMENT", "COMPLETED", "CONTACT", "CREATED",
+	"DESCRIPTION", "DTEND", "DTSTAMP", "DTSTART", "DUE", "BEGIN", "END",
+	"DURATION", "EXDATE", "FREEBUSY", "GEO", "LAST-MODIFIED",
+	"LOCATION", "METHOD", "ORGANIZER", "PERCENT-COMPLETE",
+	"PRIORITY", "PRODID", "RDATE", "RECURRENCE-ID", "RELATED-TO",
+	"REPEAT", "REQUEST-STATUS", "RESOURCES", "RRULE", "SEQUENCE",
+	"STATUS", "SUMMARY", "TRANSP", "TRIGGER", "TZID",
+	"TZNAME", "TZOFFSETFROM", "TZOFFSETTO", "TZURL", "UID",
+	"URL", "VERSION",
+)
 
-var knownICalendarParameters = map[string]struct{}{
-	"ALTREP": {}, "CN": {}, "CUTYPE": {}, "DELEGATED-FROM": {}, "DELEGATED-TO": {},
-	"DIR": {}, "ENCODING": {}, "FMTTYPE": {}, "FBTYPE": {}, "LANGUAGE": {},
-	"MEMBER": {}, "PARTSTAT": {}, "RANGE": {}, "RELATED": {}, "RELTYPE": {},
-	"ROLE": {}, "RSVP": {}, "SENT-BY": {}, "TZID": {}, "VALUE": {},
-}
+var knownICalendarParameters = nameSet(
+	"ALTREP", "CN", "CUTYPE", "DELEGATED-FROM", "DELEGATED-TO",
+	"DIR", "ENCODING", "FMTTYPE", "FBTYPE", "LANGUAGE",
+	"MEMBER", "PARTSTAT", "RANGE", "RELATED", "RELTYPE",
+	"ROLE", "RSVP", "SENT-BY", "TZID", "VALUE",
+)
 
 // icalReading is how a content line is read, which depends on where the object
 // holding it comes from.

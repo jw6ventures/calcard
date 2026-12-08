@@ -27,8 +27,6 @@ func writeCalDAVErrorMulti(w http.ResponseWriter, status int, conditions ...stri
 // resource and resubmit. Callers resolve the conflicting resource before using
 // this response because DAV:href is part of the precondition's content model.
 func writeCalDAVUIDConflict(w http.ResponseWriter, conflictHref string) {
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusConflict)
 	var body strings.Builder
 	body.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:no-uid-conflict>`)
 	var escaped strings.Builder
@@ -38,7 +36,7 @@ func writeCalDAVUIDConflict(w http.ResponseWriter, conflictHref string) {
 		body.WriteString("</D:href>")
 	}
 	body.WriteString(`</C:no-uid-conflict></D:error>`)
-	_, _ = fmt.Fprint(w, body.String())
+	writeXML(w, http.StatusConflict, body.String())
 }
 
 // writeCalDAVSupportedFilter answers the CALDAV:supported-filter precondition
@@ -46,8 +44,6 @@ func writeCalDAVUIDConflict(w http.ResponseWriter, conflictHref string) {
 // param-filter*): §7.8 asks the server to name the filter elements it could not
 // honour, so the offending ones are echoed back with their name attributes.
 func writeCalDAVSupportedFilter(w http.ResponseWriter, offending []filterElementRef) {
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusForbidden)
 	var body strings.Builder
 	body.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-filter>`)
 	for _, ref := range offending {
@@ -61,7 +57,7 @@ func writeCalDAVSupportedFilter(w http.ResponseWriter, offending []filterElement
 		fmt.Fprintf(&body, `<C:%s name="%s"/>`, ref.Element, escaped.String())
 	}
 	body.WriteString(`</C:supported-filter></D:error>`)
-	_, _ = fmt.Fprint(w, body.String())
+	writeXML(w, http.StatusForbidden, body.String())
 }
 
 // writeNumberOfMatchesWithinLimits answers the DAV:number-of-matches-within-limits
@@ -70,5 +66,5 @@ func writeCalDAVSupportedFilter(w http.ResponseWriter, offending []filterElement
 // and no resubmission of the same report can bring the match set inside them.
 // The client narrows its filter or its time-range instead.
 func writeNumberOfMatchesWithinLimits(w http.ResponseWriter) {
-	writeDAVError(w, http.StatusForbidden, "number-of-matches-within-limits")
+	writeDAVError(w, http.StatusForbidden, conditionNumberOfMatchesWithinLimits)
 }

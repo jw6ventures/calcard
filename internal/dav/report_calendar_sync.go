@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
 func (h *DavServer) calendarSyncCollection(ctx context.Context, req calendarReportRequest, report reportRequest) (reportAnswer, error) {
-	position, err := parseStoredSyncPosition(report.SyncToken, "cal", req.cal.ID)
+	position, err := parseStoredSyncPosition(report.SyncToken, syncKindCalendar, req.cal.ID)
 	if err != nil {
 		return reportAnswer{}, err
 	}
@@ -57,8 +56,8 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 		return nil, "", err
 	}
 
-	collectionHref := strings.TrimSuffix(req.collectionPath, "/") + "/"
-	syncToken := buildSyncToken("cal", req.cal.ID, req.cal.UpdatedAt)
+	collectionHref := ensureCollectionHref(req.collectionPath)
+	syncToken := buildSyncToken(syncKindCalendar, req.cal.ID, req.cal.UpdatedAt)
 	selector := propertySelector{Prop: report.Prop}
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(req.user, selector, req.projection.requested(), nil, true))
 	if !page.More {
@@ -109,7 +108,7 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 
 	if page.More {
 		responses = append(responses, syncTruncationMarker(collectionHref))
-		syncToken = buildSyncPageToken("cal", req.cal.ID, position, page.Last)
+		syncToken = buildSyncPageToken(syncKindCalendar, req.cal.ID, position, page.Last)
 	}
 	return responses, syncToken, nil
 }

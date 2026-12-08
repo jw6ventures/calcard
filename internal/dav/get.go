@@ -17,7 +17,7 @@ import (
 func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 	h.logger().Trace("Get", "handling GET %s", r.URL.Path)
 	cleanPath := path.Clean(r.URL.Path)
-	if !strings.HasPrefix(cleanPath, "/dav") {
+	if !strings.HasPrefix(cleanPath, davRootPath) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -28,15 +28,7 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if calendarID, uid, matched, err := h.parseCalendarResourcePath(r.Context(), user, cleanPath); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous calendar path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to load calendar")
+		writeResolutionError(w, err, "failed to load calendar")
 		return
 	} else if matched {
 		if calendarID == birthdayCalendarID {
@@ -72,15 +64,7 @@ func (h *DavServer) get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(r.Context(), user, cleanPath); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousAddressBook) {
-			http.Error(w, "ambiguous address book path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to load address book")
+		writeResolutionError(w, err, "failed to load address book")
 		return
 	} else if matched {
 		if _, err := h.loadAddressBookForObjectRead(r.Context(), user, addressBookID, resourceName); err != nil {
@@ -158,7 +142,7 @@ func (h *DavServer) writeAddressBookContact(w http.ResponseWriter, r *http.Reque
 	data, converted, err := vcardDataForAccept(r.Context(), contact.RawVCard, r.Header.Get("Accept"))
 	switch {
 	case errors.Is(err, errVCardConversionRefused):
-		writeCardDAVPrecondition(w, http.StatusNotAcceptable, "supported-address-data-conversion")
+		writeCardDAVPrecondition(w, http.StatusNotAcceptable, conditionSupportedAddressDataConversion)
 		return
 	case errors.Is(err, context.Canceled):
 		h.logger().Debug("writeAddressBookContact", "conversion of %q abandoned by the client: %v", r.URL.Path, err)

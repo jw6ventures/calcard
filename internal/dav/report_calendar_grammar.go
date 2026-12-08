@@ -40,7 +40,7 @@ type calendarMultigetRequest struct {
 // wherever it appears.
 func applyCalendarReportGrammar(report *reportRequest, body []byte) *reportGrammarFault {
 	switch report.XMLName.Local {
-	case "calendar-query":
+	case reportNameCalendarQuery:
 		parsed, fault := parseCalendarQueryRequest(body)
 		if fault != nil {
 			return fault
@@ -50,7 +50,7 @@ func applyCalendarReportGrammar(report *reportRequest, body []byte) *reportGramm
 		report.Filter = parsed.Filter
 		report.Timezone = parsed.Timezone
 		report.Hrefs = nil
-	case "calendar-multiget":
+	case reportNameCalendarMultiget:
 		parsed, fault := parseCalendarMultigetRequest(body)
 		if fault != nil {
 			return fault
@@ -59,7 +59,7 @@ func applyCalendarReportGrammar(report *reportRequest, body []byte) *reportGramm
 		report.Prop = parsed.Selector.Prop
 		report.Hrefs = parsed.Hrefs
 		report.Filter = nil
-	case "free-busy-query":
+	case reportNameFreeBusyQuery:
 		parsed, fault := parseFreeBusyQueryRequest(body)
 		if fault != nil {
 			return fault
@@ -89,7 +89,7 @@ func applyCalendarReportGrammar(report *reportRequest, body []byte) *reportGramm
 // header is absent -- considers the collection alone and matches nothing. An
 // object-resource Request-URI has no members, so Depth never narrows it.
 func calendarQueryExcludedByDepth(r *http.Request, report reportRequest, targetResource string) bool {
-	if report.XMLName.Local != "calendar-query" || targetResource != "" {
+	if report.XMLName.Local != reportNameCalendarQuery || targetResource != "" {
 		return false
 	}
 	depth, ok := reportDepth(r)
@@ -109,7 +109,7 @@ const (
 )
 
 func parseCalendarQueryRequest(body []byte) (*calendarQueryRequest, *reportGrammarFault) {
-	decoder, start, fault := openReportBody(body, calDAVQName("calendar-query"))
+	decoder, start, fault := openReportBody(body, calDAVQName(reportNameCalendarQuery))
 	if fault != nil {
 		return nil, fault
 	}
@@ -166,7 +166,7 @@ func parseCalendarQueryRequest(body []byte) (*calendarQueryRequest, *reportGramm
 }
 
 func parseCalendarMultigetRequest(body []byte) (*calendarMultigetRequest, *reportGrammarFault) {
-	decoder, start, fault := openReportBody(body, calDAVQName("calendar-multiget"))
+	decoder, start, fault := openReportBody(body, calDAVQName(reportNameCalendarMultiget))
 	if fault != nil {
 		return nil, fault
 	}

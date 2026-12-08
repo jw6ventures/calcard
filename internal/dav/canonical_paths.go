@@ -3,8 +3,8 @@ package dav
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -26,12 +26,12 @@ func (h *DavServer) resolveCanonicalDAVPath(ctx context.Context, user *store.Use
 	switch {
 	case cleanPath == "", cleanPath == "/":
 		return cleanPath, nil
-	case cleanPath == "/dav/addressbooks", cleanPath == "/dav/calendars", cleanPath == "/dav/principals", cleanPath == "/dav":
+	case isDAVRootPath(cleanPath):
 		return cleanPath, nil
-	case strings.HasPrefix(cleanPath, "/dav/addressbooks/"):
-		return h.canonicalCollectionPath(ctx, user, cleanPath, "/dav/addressbooks", h.resolveAddressBookID)
-	case strings.HasPrefix(cleanPath, "/dav/calendars/"):
-		return h.canonicalCollectionPath(ctx, user, cleanPath, "/dav/calendars", h.resolveCalendarID)
+	case strings.HasPrefix(cleanPath, addressBookPrefix+"/"):
+		return h.canonicalCollectionPath(ctx, user, cleanPath, addressBookPrefix, h.resolveAddressBookID)
+	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):
+		return h.canonicalCollectionPath(ctx, user, cleanPath, calendarPrefix, h.resolveCalendarID)
 	default:
 		return cleanPath, nil
 	}
@@ -70,7 +70,7 @@ func (h *DavServer) canonicalCollectionPath(ctx context.Context, user *store.Use
 		return cleanPath, nil
 	}
 
-	canonical := path.Join(prefix, fmt.Sprint(id))
+	canonical := path.Join(prefix, strconv.FormatInt(id, 10))
 	if !member {
 		return canonical, nil
 	}
@@ -117,12 +117,12 @@ func memberDecisionPath(prefix string, id int64, resourceName string) (string, e
 }
 
 func pendingCollectionPath(prefix string, userID int64, segment string) string {
-	return path.Join(prefix, pendingCollectionSegment, fmt.Sprint(userID), segment)
+	return path.Join(prefix, pendingCollectionSegment, strconv.FormatInt(userID, 10), segment)
 }
 
 func publicPendingCollectionPath(canonicalPath string) (string, bool) {
 	cleanPath := cleanDAVPath(canonicalPath)
-	for _, prefix := range []string{"/dav/addressbooks", "/dav/calendars"} {
+	for _, prefix := range []string{addressBookPrefix, calendarPrefix} {
 		if !strings.HasPrefix(cleanPath, prefix+"/"+pendingCollectionSegment+"/") {
 			continue
 		}

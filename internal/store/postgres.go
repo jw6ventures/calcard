@@ -2852,7 +2852,7 @@ func touchACLDependentStates(ctx context.Context, tx *sql.Tx, resourcePaths []st
 	for _, key := range order {
 		entry := byCollection[key]
 		collectionTable, memberTable, memberCollection := "calendars", "events", "calendar_id"
-		if key.kind == "addressbook" {
+		if key.kind == CollectionKindAddressBook {
 			collectionTable, memberTable, memberCollection = "address_books", "contacts", "address_book_id"
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE `+collectionTable+` SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`, key.id); err != nil {
@@ -2881,8 +2881,8 @@ func aclResourceIdentity(resourcePath string) (kind string, id int64, isCollecti
 		prefix string
 		kind   string
 	}{
-		{prefix: "/dav/calendars/", kind: "calendar"},
-		{prefix: "/dav/addressbooks/", kind: "addressbook"},
+		{prefix: "/dav/calendars/", kind: CollectionKindCalendar},
+		{prefix: "/dav/addressbooks/", kind: CollectionKindAddressBook},
 	} {
 		rest, found := strings.CutPrefix(resourcePath, candidate.prefix)
 		if !found {

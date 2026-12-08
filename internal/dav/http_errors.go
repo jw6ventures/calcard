@@ -2,6 +2,7 @@ package dav
 
 import (
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -85,4 +86,37 @@ func (h *DavServer) writeResponseError(w http.ResponseWriter, err error) bool {
 	h.logger().Error("Put", "extension put validator refused the request with an unclassified error: %v", err)
 	http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 	return true
+}
+
+const xmlContentType = "application/xml; charset=utf-8"
+
+// startXML sets the XML content type and status for a body the caller streams.
+func startXML(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", xmlContentType)
+	w.WriteHeader(status)
+}
+
+// writeXML answers status with body, an XML document.
+func writeXML(w http.ResponseWriter, status int, body string) {
+	startXML(w, status)
+	_, _ = io.WriteString(w, body)
+}
+
+// writeLocked answers a write refused by a lock the request does not hold.
+func writeLocked(w http.ResponseWriter) {
+	http.Error(w, "resource is locked", http.StatusLocked)
+}
+
+// writeResolutionError answers a collection or path resolution failure: 404 "not found"
+// for store.ErrNotFound, 409 with the ambiguity sentinel's text for several matching
+// collections, and otherwise writeServerFailure with failure.
+func writeResolutionError(w http.ResponseWriter, err error, failure string) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		http.Error(w, "not found", http.StatusNotFound)
+	case isAmbiguousCollection(err):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		writeServerFailure(w, err, failure)
+	}
 }

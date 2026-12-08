@@ -2,6 +2,8 @@ package dav
 
 import (
 	"math"
+
+	"github.com/jw6ventures/calcard/internal/config"
 )
 
 const (
@@ -25,26 +27,29 @@ const (
 // built.
 func (h *DavServer) reportBodyBatchBytes() int {
 	_, maxBytes := h.multistatusLimits()
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxMultistatusBytes
-	}
 	return min(maxBytes, maxReportBodyBatchBytes)
 }
 
-func (h *DavServer) multistatusLimits() (int, int) {
+// configuredLimit returns the positive value pick selects from the server's configuration, else fallback.
+func (h *DavServer) configuredLimit(pick func(*config.Config) int, fallback int) int {
 	if h != nil && h.cfg != nil {
-		return h.cfg.DAV.MaxMultistatusResponses, h.cfg.DAV.MaxMultistatusBytes
+		if v := pick(h.cfg); v > 0 {
+			return v
+		}
 	}
-	return defaultMaxMultistatusResponses, defaultMaxMultistatusBytes
+	return fallback
+}
+
+// multistatusLimits returns the configured multistatus response and byte ceilings, each defaulted when unset.
+func (h *DavServer) multistatusLimits() (maxResponses, maxBytes int) {
+	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxMultistatusResponses }, defaultMaxMultistatusResponses),
+		h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxMultistatusBytes }, defaultMaxMultistatusBytes)
 }
 
 // maxReportResponses is the number of DAV:response elements one report may
 // return, the count DAV:number-of-matches-within-limits measures against.
 func (h *DavServer) maxReportResponses() int {
 	maxResponses, _ := h.multistatusLimits()
-	if maxResponses <= 0 {
-		return defaultMaxMultistatusResponses
-	}
 	return maxResponses
 }
 
@@ -53,31 +58,18 @@ func (h *DavServer) maxReportResponses() int {
 // work per row as one matching everything, so the row budget is what bounds a
 // report whose response count never grows.
 func (h *DavServer) reportCandidateRowLimit() int {
-	if h != nil && h.cfg != nil && h.cfg.DAV.MaxReportCandidateRows > 0 {
-		return h.cfg.DAV.MaxReportCandidateRows
-	}
-	return defaultMaxReportCandidateRows
+	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxReportCandidateRows }, defaultMaxReportCandidateRows)
 }
 
 // multigetHrefLimit is how many DAV:href elements one multiget may carry. It is
 // capped by the response limit as well, since every href owes a DAV:response
 // and a report cannot answer more responses than it may return.
 func (h *DavServer) multigetHrefLimit() int {
-	limit := defaultMaxMultigetHrefs
-	if h != nil && h.cfg != nil && h.cfg.DAV.MaxMultigetHrefs > 0 {
-		limit = h.cfg.DAV.MaxMultigetHrefs
-	}
-	if maxResponses := h.maxReportResponses(); limit > maxResponses {
-		return maxResponses
-	}
-	return limit
+	return min(h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxMultigetHrefs }, defaultMaxMultigetHrefs), h.maxReportResponses())
 }
 
 func (h *DavServer) multistatusBuildLimit() int {
 	maxResponses, _ := h.multistatusLimits()
-	if maxResponses <= 0 {
-		maxResponses = defaultMaxMultistatusResponses
-	}
 	if maxResponses == math.MaxInt {
 		return maxResponses
 	}
@@ -90,9 +82,6 @@ func (h *DavServer) capMultistatusResponses(responses []response) ([]response, b
 		return responses[:buildLimit], true
 	}
 	maxResponses, _ := h.multistatusLimits()
-	if maxResponses <= 0 {
-		maxResponses = defaultMaxMultistatusResponses
-	}
 	return responses, len(responses) > maxResponses
 }
 

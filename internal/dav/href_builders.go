@@ -2,7 +2,6 @@ package dav
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -71,7 +70,7 @@ func addressObjectHref(collectionHref, resourceName string) string {
 }
 
 func objectHref(collectionHref, resourceName, extension string) string {
-	return strings.TrimSuffix(collectionHref, "/") + "/" + url.PathEscape(resourceName) + extension
+	return ensureCollectionHref(collectionHref) + url.PathEscape(resourceName) + extension
 }
 
 // requestCollectionHref is the href of the collection the decoded, cleaned
@@ -123,7 +122,7 @@ func setCollectionContentLocation(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanPath := cleanDAVPath(r.URL.Path)
 	target := parseDAVTarget(cleanPath)
-	collection := (target.Valid && !target.Resource) || cleanPath == "/dav" || strings.HasPrefix(cleanPath, "/dav/principals")
+	collection := (target.Valid && !target.Resource) || cleanPath == davRootPath || strings.HasPrefix(cleanPath, principalPrefix)
 	if collection {
 		w.Header().Set("Content-Location", requestCollectionHref(cleanPath))
 	}
@@ -153,11 +152,11 @@ func calendarObjectConflictHref(calendarID int64, event *store.Event) string {
 	if event == nil {
 		return ""
 	}
-	return calendarObjectHref(fmt.Sprintf("/dav/calendars/%d", calendarID), eventResourceName(*event))
+	return calendarObjectHref(calendarCollectionResourcePath(calendarID), eventResourceName(*event))
 }
 
 // addressObjectConflictHref is its CardDAV:no-uid-conflict counterpart, which
 // RFC 6352 §6.3.2.1 asks for in the same way.
 func addressObjectConflictHref(addressBookID int64, resourceName string) string {
-	return addressObjectHref(fmt.Sprintf("/dav/addressbooks/%d", addressBookID), resourceName)
+	return addressObjectHref(addressBookCollectionResourcePath(addressBookID), resourceName)
 }

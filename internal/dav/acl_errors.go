@@ -52,12 +52,13 @@ func writePrivilegeRequirementError(w http.ResponseWriter, err error) bool {
 	if !errors.As(err, &requirement) {
 		return false
 	}
+	refused := isPrivilegeRefusal(requirement.cause)
 	switch {
 	case errors.Is(requirement.cause, store.ErrNotFound) && !isPrivilegeNotGranted(requirement.cause):
 		http.Error(w, "not found", http.StatusNotFound)
-	case (errors.Is(requirement.cause, errForbidden) || isPrivilegeNotGranted(requirement.cause)) && !requirement.concealNotFound:
+	case refused && !requirement.concealNotFound:
 		writeNeedPrivileges(w, requirement.href, requirement.privilege)
-	case errors.Is(requirement.cause, errForbidden) || isPrivilegeNotGranted(requirement.cause):
+	case refused:
 		http.Error(w, "not found", http.StatusNotFound)
 	default:
 		writeServerFailure(w, err, "failed to evaluate privileges")
@@ -71,9 +72,7 @@ func writeNeedPrivileges(w http.ResponseWriter, resourcePath, privilege string) 
 	var escapedHref strings.Builder
 	_ = xml.EscapeText(&escapedHref, []byte(escapeDAVPath(cleanDAVPath(resourcePath))))
 	privilegeXML := davPrivilegeErrorElement(privilege)
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusForbidden)
-	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:need-privileges><D:resource><D:href>%s</D:href><D:privilege>%s</D:privilege></D:resource></D:need-privileges></D:error>`, escapedHref.String(), privilegeXML)
+	writeXML(w, http.StatusForbidden, fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:need-privileges><D:resource><D:href>%s</D:href><D:privilege>%s</D:privilege></D:resource></D:need-privileges></D:error>`, escapedHref.String(), privilegeXML))
 }
 
 func davPrivilegeErrorElement(privilege string) string {

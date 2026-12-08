@@ -458,7 +458,7 @@ func (s *Store) SetACLAndState(ctx context.Context, resourcePath string, entries
 		}
 		if expected.ResourceState != nil {
 			switch expected.CollectionKind {
-			case "calendar":
+			case CollectionKindCalendar:
 				if s.Events == nil {
 					return ErrNotFound
 				}
@@ -469,7 +469,7 @@ func (s *Store) SetACLAndState(ctx context.Context, resourcePath string, entries
 				if !eventDAVStateMatches(*expected.ResourceState, current) {
 					return ErrResourceStateChanged
 				}
-			case "addressbook":
+			case CollectionKindAddressBook:
 				if s.Contacts == nil {
 					return ErrNotFound
 				}
@@ -557,9 +557,9 @@ func (s *Store) CreateLockAndState(ctx context.Context, lock Lock, acl *ACLGuard
 func validateTargetStateTx(ctx context.Context, tx *sql.Tx, kind string, collectionID int64, state *DAVResourceState) error {
 	var table string
 	switch kind {
-	case "calendar":
+	case CollectionKindCalendar:
 		table = "calendars"
-	case "addressbook":
+	case CollectionKindAddressBook:
 		table = "address_books"
 	default:
 		return nil
@@ -575,7 +575,7 @@ func validateTargetStateTx(ctx context.Context, tx *sql.Tx, kind string, collect
 	if state == nil {
 		return nil
 	}
-	if kind == "calendar" {
+	if kind == CollectionKindCalendar {
 		current, err := selectEventTx(ctx, tx, `resource_name`, collectionID, state.ResourceName)
 		if err != nil {
 			return err
@@ -1589,3 +1589,9 @@ func (s *Store) copyDeadPropertiesFallback(ctx context.Context, fromPath, toPath
 	}
 	return s.DeadProperties.Apply(ctx, toPath, setDestination)
 }
+
+// Collection kinds a DAV state expectation or dead-property patch names.
+const (
+	CollectionKindCalendar    = "calendar"
+	CollectionKindAddressBook = "addressbook"
+)

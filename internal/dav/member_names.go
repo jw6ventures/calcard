@@ -25,9 +25,9 @@ func refusedMemberName(w http.ResponseWriter, target davTarget) bool {
 		return false
 	}
 	if target.Domain == davPathAddressBook {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 	} else {
-		writeCalDAVError(w, http.StatusForbidden, "valid-calendar-object-resource")
+		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
 	}
 	return true
 }

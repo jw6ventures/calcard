@@ -1,7 +1,6 @@
 package dav
 
 import (
-	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -63,7 +62,7 @@ func validateTransferredCalendarObject(raw string, cal *store.CalendarAccess, po
 // depend on this one.
 func validateCalendarObjectReadAs(raw string, cal *store.CalendarAccess, reading icalReading, pool *ical.RequestWork) (*validatedCalendarObject, *calendarObjectFault) {
 	if int64(len(raw)) > maxDAVBodyBytes {
-		return nil, &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"max-resource-size"}}
+		return nil, forbiddenFault(conditionMaxResourceSize)
 	}
 	stored := raw
 	raw = ical.TrimByteOrderMark(raw)
@@ -89,7 +88,7 @@ func validateCalendarObjectReadAs(raw string, cal *store.CalendarAccess, reading
 	times := ical.NewObjectTimes(readLines, sharedTimezoneOnsets, pool)
 	validated, fault := validateReadCalendarObject(raw, stored, lines, readLines, root, times, cal, reading)
 	if pool.Exhausted() && (times.Starved() || root.submittedZones().work.Starved()) {
-		return nil, &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"max-instances"}}
+		return nil, forbiddenFault(conditionMaxInstances)
 	}
 	return validated, fault
 }
@@ -114,17 +113,17 @@ func validateReadCalendarObject(raw, stored string, lines, readLines []string, r
 		return nil, invalidCalendarData()
 	}
 	if !calendarAcceptsComponents(cal, analysis.Components) {
-		return nil, &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"supported-calendar-component"}}
+		return nil, forbiddenFault(conditionSupportedCalendarComponent)
 	}
 	if analysis.MaxAttendees > ical.MaxAttendeesPerInstance {
-		return nil, &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"max-attendees-per-instance"}}
+		return nil, forbiddenFault(conditionMaxAttendeesPerInstance)
 	}
 	exceedsInstances, validRecurrence := ical.RecurrenceSetExceedsLimitOf(times, ical.MaxRecurrenceInstances)
 	if !validRecurrence {
 		return nil, invalidCalendarData()
 	}
 	if exceedsInstances {
-		return nil, &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"max-instances"}}
+		return nil, forbiddenFault(conditionMaxInstances)
 	}
 	uid, err := analysis.uid()
 	if err != nil {
@@ -136,9 +135,7 @@ func validateReadCalendarObject(raw, stored string, lines, readLines []string, r
 	if len(uid) > store.MaxIdentifierOctets {
 		// The UID is a unique index key, whose entries PostgreSQL bounds in
 		// size.
-		fault := invalidCalendarObjectResource()
-		fault.cause = calobject.ErrUIDTooLong
-		return nil, fault
+		return nil, invalidCalendarObjectResource().withCause(calobject.ErrUIDTooLong)
 	}
 	// The completion changes nothing the analysis above read -- a DATE DTEND
 	// on its DTSTART is read as the day after, and the definitions speak for

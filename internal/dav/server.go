@@ -16,6 +16,23 @@ import (
 // logClass is the component tag applied to every DAV log line.
 const logClass = "DAV"
 
+// WebDAV, CalDAV and ACL method names; the standard ones use http.MethodX.
+const (
+	methodPropfind   = "PROPFIND"
+	methodProppatch  = "PROPPATCH"
+	methodMkcol      = "MKCOL"
+	methodMkcalendar = "MKCALENDAR"
+	methodReport     = "REPORT"
+	methodCopy       = "COPY"
+	methodMove       = "MOVE"
+	methodLock       = "LOCK"
+	methodUnlock     = "UNLOCK"
+	methodACL        = "ACL"
+)
+
+// depthInfinity is the Depth header value for an unbounded scope (RFC 4918 §10.2).
+const depthInfinity = "infinity"
+
 // Options configures a DAV server instance.
 type Options struct {
 	Config     *config.Config
@@ -207,29 +224,29 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 		h.options(w, r)
 	case http.MethodGet, http.MethodHead:
 		h.get(w, r)
-	case "PROPFIND":
+	case methodPropfind:
 		h.propfind(w, r)
-	case "PROPPATCH":
+	case methodProppatch:
 		h.proppatch(w, r)
-	case "MKCOL":
+	case methodMkcol:
 		h.mkcol(w, r)
-	case "MKCALENDAR":
+	case methodMkcalendar:
 		h.mkcalendar(w, r)
 	case http.MethodPut:
 		h.put(w, r)
 	case http.MethodDelete:
 		h.delete(w, r)
-	case "REPORT":
+	case methodReport:
 		h.report(w, r)
-	case "COPY":
+	case methodCopy:
 		h.copy(w, r)
-	case "MOVE":
+	case methodMove:
 		h.move(w, r)
-	case "LOCK":
+	case methodLock:
 		h.lock(w, r)
-	case "UNLOCK":
+	case methodUnlock:
 		h.unlock(w, r)
-	case "ACL":
+	case methodACL:
 		h.acl(w, r)
 	default:
 		h.refuseUnservedMethod(w, r, h.allowedMethods(path.Clean(r.URL.Path)))
@@ -242,7 +259,7 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 // safe by RFC 3253 §3.6.
 func readSnapshotMethod(method string) bool {
 	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND", "REPORT":
+	case http.MethodGet, http.MethodHead, http.MethodOptions, methodPropfind, methodReport:
 		return true
 	}
 	return false
@@ -309,10 +326,10 @@ func (h *DavServer) isRecognisedMethod(method string) bool {
 
 func registerDefaultDAVModules(r *Registry) {
 	for _, prefix := range []string{
-		"/dav",
-		"/dav/principals",
-		"/dav/calendars",
-		"/dav/addressbooks",
+		davRootPath,
+		principalPrefix,
+		calendarPrefix,
+		addressBookPrefix,
 	} {
 		r.RegisterCollection(prefix)
 	}
@@ -353,18 +370,18 @@ func unservableTargetStatus(r *http.Request) int {
 	if request.Resource && strings.Contains(request.MemberSegment, "/") && !addressableMemberName(request.ResourceName) {
 		return http.StatusNotFound
 	}
-	if r.Method == "MKCOL" || r.Method == "MKCALENDAR" {
+	if r.Method == methodMkcol || r.Method == methodMkcalendar {
 		return 0
 	}
 	switch {
 	case request.Resource && strings.Contains(request.MemberSegment, "/"):
 		switch r.Method {
-		case http.MethodGet, http.MethodHead, "PROPFIND", "REPORT", http.MethodOptions:
+		case http.MethodGet, http.MethodHead, methodPropfind, methodReport, http.MethodOptions:
 			return 0
 		}
 		return http.StatusForbidden
 	case !request.Valid && (request.CollectionSegment != "" || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f")):
-		if r.Method == http.MethodPut || r.Method == "LOCK" {
+		if r.Method == http.MethodPut || r.Method == methodLock {
 			return http.StatusForbidden
 		}
 		return http.StatusNotFound

@@ -25,7 +25,7 @@ func (r rawXMLValue) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 	for {
 		token, err := dec.Token()
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			return err

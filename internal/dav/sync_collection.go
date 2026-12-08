@@ -34,7 +34,7 @@ func (h *DavServer) syncPageLimit(limit *syncCollectionLimit) (int, error) {
 func syncTruncationMarker(collectionHref string) response {
 	return response{
 		Href:   collectionHref,
-		Status: "HTTP/1.1 507 Insufficient Storage",
+		Status: httpStatusInsufficientStorage,
 		Error:  &responseError{NumberOfMatchesWithinLimits: &struct{}{}},
 	}
 }
@@ -61,12 +61,6 @@ func (e *syncPageOverflow) Error() string {
 // and the answer carries that encoding to be written.
 func (h *DavServer) fitSyncPage(limit int, build func(limit int) ([]response, string, error)) (reportAnswer, error) {
 	maxResponses, maxBytes := h.multistatusLimits()
-	if maxResponses <= 0 {
-		maxResponses = defaultMaxMultistatusResponses
-	}
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxMultistatusBytes
-	}
 	for {
 		responses, token, err := build(limit)
 		var overflow *syncPageOverflow

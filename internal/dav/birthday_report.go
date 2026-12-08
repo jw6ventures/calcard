@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
+	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -16,7 +16,7 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
 		return
 	}
-	if report.XMLName.Local == "free-busy-query" {
+	if report.XMLName.Local == reportNameFreeBusyQuery {
 		// Out of Depth reach the report publishes nothing, so the collection is
 		// not generated at all -- the stored path answers §7.10's empty
 		// VFREEBUSY without a read, and a budget this request cannot spend must
@@ -41,7 +41,7 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	responses, syncToken, err := h.birthdayCalendarReportResponses(r.Context(), user, h.principalURL(user), cleanPath, targetResource, report, r)
+	responses, syncToken, err := h.birthdayCalendarReportResponses(r.Context(), user, aclutil.PrincipalHref(user.ID), cleanPath, targetResource, report, r)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "calendar object not found", http.StatusNotFound)
@@ -64,7 +64,7 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 // collection, and one whose answer passes the ceiling stops there.
 func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *store.User, principalHref, cleanPath, targetResource string, report reportRequest, request *http.Request) ([]response, string, error) {
 	switch report.XMLName.Local {
-	case "calendar-multiget", "calendar-query", "sync-collection":
+	case reportNameCalendarMultiget, reportNameCalendarQuery, reportNameSyncCollection:
 	default:
 		// RFC 3253 §3.6: unknown report types must be refused, not answered
 		// with a full dump of the collection. Refused ahead of the read as
@@ -76,7 +76,7 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read birthday collection state: %w", err)
 	}
-	if report.XMLName.Local == "sync-collection" && report.SyncToken != "" {
+	if report.XMLName.Local == reportNameSyncCollection && report.SyncToken != "" {
 		return h.birthdayCalendarSyncFromToken(ctx, user, principalHref, cleanPath, state, report)
 	}
 	contacts, err := h.listBoundedBirthdayContacts(ctx, user.ID)
@@ -87,7 +87,7 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 			// calendar-query the DAV:number-of-matches-within-limits
 			// postcondition for one; §7.9 and RFC 6578 give the other two
 			// reports none, so they keep the RFC 4918 capacity status.
-			if report.XMLName.Local == "calendar-query" {
+			if report.XMLName.Local == reportNameCalendarQuery {
 				return nil, "", errNumberOfMatchesExceeded
 			}
 			return nil, "", err
@@ -110,13 +110,13 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 	}
 
 	switch report.XMLName.Local {
-	case "calendar-multiget":
+	case reportNameCalendarMultiget:
 		res, err := h.birthdayCalendarMultiGet(ctx, user, source, report.Hrefs, collectionPath, targetResource, report.selector, birthdayCalendarDataProjection(ctx, report), request)
 		return res, "", err
-	case "calendar-query":
+	case reportNameCalendarQuery:
 		res, err := h.birthdayCalendarQuery(ctx, user, source, collectionPath, report)
 		return res, "", err
-	case "sync-collection":
+	case reportNameSyncCollection:
 		return h.birthdayCalendarSync(ctx, user, source, principalHref, cleanPath, state, report)
 	default:
 		// Unreachable: the guard above refuses every other report type.
@@ -195,7 +195,7 @@ func (h *DavServer) birthdayCalendarQuery(ctx context.Context, user *store.User,
 	// the same one.
 	projection := birthdayCalendarDataProjection(ctx, report)
 	filterWork := davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget)
-	baseHref := strings.TrimSuffix(collectionPath, "/") + "/"
+	baseHref := ensureCollectionHref(collectionPath)
 	matches := h.newCalendarMatches(user, report.selector, projection, func(event store.Event) string {
 		return calendarObjectHref(baseHref, eventResourceName(event))
 	})
@@ -240,7 +240,7 @@ func birthdayHrefs(baseHref string, names []string) []string {
 // as it is built. The collection keeps no change history to page through, so
 // an answer past the response or byte limit is refused whole.
 func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, source birthdaySource, principalHref, cleanPath string, state birthdayCollectionState, report reportRequest) ([]response, string, error) {
-	collectionHref := strings.TrimSuffix(cleanPath, "/") + "/"
+	collectionHref := ensureCollectionHref(cleanPath)
 	projection := birthdayCalendarDataProjection(ctx, report)
 	selector := propertySelector{Prop: report.Prop}
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, selector, projection.requested(), nil, true))
@@ -279,14 +279,14 @@ func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, 
 // the only way a contact removed since the token was issued is reported gone.
 func (h *DavServer) birthdayCalendarSyncFromToken(ctx context.Context, user *store.User, principalHref, cleanPath string, state birthdayCollectionState, report reportRequest) ([]response, string, error) {
 	info, err := parseSyncToken(report.SyncToken)
-	if err != nil || info.Kind != "cal" || info.ID != birthdayCalendarID {
+	if err != nil || info.Kind != syncKindCalendar || info.ID != birthdayCalendarID {
 		return nil, "", errInvalidSyncToken
 	}
 	syncToken := state.syncToken()
 	if report.SyncToken != syncToken {
 		return nil, "", errInvalidSyncToken
 	}
-	collectionHref := strings.TrimSuffix(cleanPath, "/") + "/"
+	collectionHref := ensureCollectionHref(cleanPath)
 	projection := birthdayCalendarDataProjection(ctx, report)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: report.Prop}, projection.requested(), nil, true))
 	if err := out.add(ctx, []response{birthdayCalendarCollection(collectionHref, principalHref, state)}); err != nil {

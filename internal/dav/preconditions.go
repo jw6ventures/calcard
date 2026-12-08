@@ -270,7 +270,7 @@ func (e *ifHeaderEvaluator) canonicalPath(resourcePath string) (string, bool, er
 	switch {
 	case err == nil:
 		return target.canonicalPath, true, nil
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
+	case collectionSegmentUnresolved(err):
 		return "", false, nil
 	default:
 		return "", false, err
@@ -347,7 +347,7 @@ func (h *DavServer) readableValidators(ctx context.Context, user *store.User, cl
 	target := parsedDAVTarget(ctx, cleanPath)
 	switch {
 	case target.Domain == davPathUnknown || (target.Valid && target.CollectionSegment == ""):
-		return resourceValidators{Validators: httpcond.Validators{Exists: strings.HasPrefix(target.CleanPath, "/dav")}}, nil
+		return resourceValidators{Validators: httpcond.Validators{Exists: strings.HasPrefix(target.CleanPath, davRootPath)}}, nil
 	case !target.Valid:
 		return resourceValidators{unreadable: true}, nil
 	case target.Domain == davPathCalendar && target.Resource:
@@ -405,7 +405,7 @@ func (h *DavServer) readableCalendarValidators(ctx context.Context, user *store.
 	if err != nil {
 		return refusedValidators(err)
 	}
-	return collectionValidators(buildSyncToken("cal", cal.ID, cal.UpdatedAt)), nil
+	return collectionValidators(buildSyncToken(syncKindCalendar, cal.ID, cal.UpdatedAt)), nil
 }
 
 func (h *DavServer) readableAddressBookValidators(ctx context.Context, user *store.User, segment, cleanPath string) (resourceValidators, error) {
@@ -417,7 +417,7 @@ func (h *DavServer) readableAddressBookValidators(ctx context.Context, user *sto
 	if err != nil {
 		return refusedValidators(err)
 	}
-	return collectionValidators(buildSyncToken("card", book.ID, book.UpdatedAt)), nil
+	return collectionValidators(buildSyncToken(syncKindAddressBook, book.ID, book.UpdatedAt)), nil
 }
 
 // refusedValidators is the state of a resource whose lookup or read check
@@ -432,7 +432,7 @@ func refusedValidators(err error) (resourceValidators, error) {
 func absentOnLookupFailure(err error) error {
 	switch {
 	case err == nil, errors.Is(err, store.ErrNotFound), errors.Is(err, errForbidden),
-		errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook), isPrivilegeRefusal(err):
+		isAmbiguousCollection(err), isPrivilegeRefusal(err):
 		return nil
 	default:
 		return err

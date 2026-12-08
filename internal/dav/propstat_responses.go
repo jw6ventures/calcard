@@ -105,11 +105,11 @@ func statusOKPropWithExtras(name string, rtype resourceType, principalHref strin
 		p.DisplayName = stringPtr(name)
 	}
 	if includeCalendarHome {
-		p.CalendarHomeSet = &hrefListProp{Href: []string{"/dav/calendars/"}}
+		p.CalendarHomeSet = &hrefListProp{Href: []string{calendarPrefix + "/"}}
 		p.SupportedReportSet = calendarSupportedReports()
 	}
 	if includeAddressHome {
-		p.AddressbookHomeSet = &hrefListProp{Href: []string{"/dav/addressbooks/"}}
+		p.AddressbookHomeSet = &hrefListProp{Href: []string{addressBookPrefix + "/"}}
 		p.SupportedReportSet = addressbookSupportedReports()
 	}
 	if !includeCalendarHome && !includeAddressHome {

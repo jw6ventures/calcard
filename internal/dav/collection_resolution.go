@@ -13,8 +13,12 @@ import (
 // user's -- none, or more than one -- rather than that the lookup failed. The
 // first is the client's answer (a 404 or 409, or a member 404 in a multiget);
 // the second is the server's and is answered as a failure.
+func isAmbiguousCollection(err error) bool {
+	return errors.Is(err, errAmbiguousCalendar) || errors.Is(err, errAmbiguousAddressBook)
+}
+
 func collectionSegmentUnresolved(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, errAmbiguousCalendar) || errors.Is(err, errAmbiguousAddressBook)
+	return errors.Is(err, store.ErrNotFound) || isAmbiguousCollection(err)
 }
 
 func (h *DavServer) resolveAddressBookID(ctx context.Context, user *store.User, segment string) (int64, bool, error) {

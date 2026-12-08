@@ -1,7 +1,7 @@
 package dav
 
 import (
-	"fmt"
+	"errors"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -76,23 +76,23 @@ func validateCardFilter(filter *cardFilter) error {
 		// Allow standard vCard properties from the allowlist and any X- extension
 		// properties (RFC 6352 Section 8.5: servers MAY support non-standard properties).
 		if _, ok := supportedCardDAVFilterProps[baseName]; !ok && !strings.HasPrefix(baseName, "X-") {
-			return fmt.Errorf("unsupported filter")
+			return errors.New("unsupported filter")
 		}
 		if propFilter.TextMatch != nil {
 			if _, ok := supportedCardDAVCollations[strings.ToLower(strings.TrimSpace(propFilter.TextMatch.Collation))]; !ok {
-				return fmt.Errorf("unsupported collation")
+				return errors.New("unsupported collation")
 			}
 		}
 		for _, paramFilter := range propFilter.ParamFilter {
 			paramName := strings.ToUpper(strings.TrimSpace(paramFilter.Name))
 			if _, ok := supportedCardDAVFilterParams[paramName]; !ok {
-				return fmt.Errorf("unsupported filter")
+				return errors.New("unsupported filter")
 			}
 			if paramFilter.TextMatch == nil {
 				continue
 			}
 			if _, ok := supportedCardDAVCollations[strings.ToLower(strings.TrimSpace(paramFilter.TextMatch.Collation))]; !ok {
-				return fmt.Errorf("unsupported collation")
+				return errors.New("unsupported collation")
 			}
 		}
 	}

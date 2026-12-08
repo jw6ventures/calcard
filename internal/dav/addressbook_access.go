@@ -45,8 +45,8 @@ func (h *DavServer) loadAddressBookByName(ctx context.Context, user *store.User,
 		if match != nil {
 			return nil, errAmbiguousAddressBook
 		}
-		copy := book
-		match = &copy
+		matched := book
+		match = &matched
 	}
 	if match == nil {
 		return nil, store.ErrNotFound

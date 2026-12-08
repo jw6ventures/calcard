@@ -10,9 +10,25 @@ import (
 	"strings"
 	"time"
 
+	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+)
+
+// REPORT local names (RFC 3253, RFC 3744, RFC 4791, RFC 6352, RFC 6578).
+const (
+	reportNameCalendarQuery              = "calendar-query"
+	reportNameCalendarMultiget           = "calendar-multiget"
+	reportNameFreeBusyQuery              = "free-busy-query"
+	reportNameAddressbookQuery           = "addressbook-query"
+	reportNameAddressbookMultiget        = "addressbook-multiget"
+	reportNameSyncCollection             = "sync-collection"
+	reportNameExpandProperty             = "expand-property"
+	reportNameACLPrincipalPropSet        = "acl-principal-prop-set"
+	reportNamePrincipalMatch             = "principal-match"
+	reportNamePrincipalPropertySearch    = "principal-property-search"
+	reportNamePrincipalSearchPropertySet = "principal-search-property-set"
 )
 
 func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +67,7 @@ func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
 	}
 	h.logger().Trace("Report", "REPORT %s type=%s", cleanPath, report.XMLName.Local)
 	var expandReq *expandPropertyRequest
-	if report.XMLName.Local == "expand-property" {
+	if report.XMLName.Local == reportNameExpandProperty {
 		expandReq, err = parseExpandPropertyRequest(body)
 		if err != nil {
 			http.Error(w, "invalid REPORT body", http.StatusBadRequest)
@@ -65,18 +81,18 @@ func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
 		writeReportGrammarFault(w, fault)
 		return
 	}
-	if report.XMLName.Local == "calendar-query" || report.XMLName.Local == "calendar-multiget" {
+	if report.XMLName.Local == reportNameCalendarQuery || report.XMLName.Local == reportNameCalendarMultiget {
 		if !supportedCalendarDataRequest(reportCalendarData(report)) {
 			// RFC 4791 §7.8.5 and §7.9.4; §1.3 makes it a 403, because no
 			// resubmission of the same request can make the server return a
 			// media type it does not serve.
-			writeCalDAVError(w, http.StatusForbidden, "supported-calendar-data")
+			writeCalDAVError(w, http.StatusForbidden, conditionSupportedCalendarData)
 			return
 		}
 	}
 	// RFC 4791 §7.8 and §7.10 both process a request carrying no Depth header as
 	// Depth: 0, and RFC 4918 §10.2 fixes the three legal values.
-	if report.XMLName.Local == "calendar-query" || report.XMLName.Local == "free-busy-query" {
+	if report.XMLName.Local == reportNameCalendarQuery || report.XMLName.Local == reportNameFreeBusyQuery {
 		if _, ok := reportDepth(r); !ok {
 			http.Error(w, "invalid Depth header", http.StatusBadRequest)
 			return
@@ -94,7 +110,7 @@ func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
 	// bounds still have to be usable. Checked here, before dispatch, so every
 	// calendar type -- including the virtual birthday collection -- is covered
 	// by the single guard rather than reading a whole collection first.
-	if report.XMLName.Local == "free-busy-query" && !freeBusyHasTimeRange(report.TimeRange) {
+	if report.XMLName.Local == reportNameFreeBusyQuery && !freeBusyHasTimeRange(report.TimeRange) {
 		http.Error(w, "time-range required", http.StatusBadRequest)
 		return
 	}
@@ -124,36 +140,36 @@ func (h *DavServer) report(w http.ResponseWriter, r *http.Request) {
 	// RFC 3253 §3.8 defines expand-property over any resource, and its report
 	// is the same on all of them: the properties the body names, with each
 	// href-valued one expanded. One path serves every target.
-	if report.XMLName.Local == "expand-property" {
+	if report.XMLName.Local == reportNameExpandProperty {
 		h.reportExpandProperty(w, r, user, cleanPath, expandReq)
 		return
 	}
 
-	if report.XMLName.Local == "calendar-query" || report.XMLName.Local == "calendar-multiget" {
+	if report.XMLName.Local == reportNameCalendarQuery || report.XMLName.Local == reportNameCalendarMultiget {
 		// RFC 4791 §7: both reports are supported on calendar object resources
 		// as well as on calendar collections, so only a target outside the
 		// calendar namespace is refused here. RFC 4791 §7.2 leaves them optional
 		// on an ordinary collection and RFC 3253 §3.6 spells the decline:
 		// DAV:supported-report under a top-level DAV:error.
-		if !strings.HasPrefix(cleanPath, "/dav/calendars/") {
-			writeDAVError(w, http.StatusForbidden, "supported-report")
+		if !strings.HasPrefix(cleanPath, calendarPrefix+"/") {
+			writeDAVError(w, http.StatusForbidden, conditionSupportedReport)
 			return
 		}
 	}
 
-	if report.XMLName.Local == "free-busy-query" {
+	if report.XMLName.Local == reportNameFreeBusyQuery {
 		if target.Domain == davPathCalendar && target.Resource {
 			http.Error(w, "free-busy-query not allowed on calendar object resources", http.StatusForbidden)
 			return
 		}
 	}
 
-	if strings.HasPrefix(cleanPath, "/dav/calendars/") {
+	if strings.HasPrefix(cleanPath, calendarPrefix+"/") {
 		h.reportCalendar(w, r, user, cleanPath, report)
 		return
 	}
 
-	if strings.HasPrefix(cleanPath, "/dav/addressbooks/") {
+	if strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
 		h.reportAddressBook(w, r, user, cleanPath, report)
 		return
 	}
@@ -170,10 +186,10 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 	resourceName := ""
 	if target.Domain == davPathCalendar && target.Resource {
 		switch report.XMLName.Local {
-		case "calendar-query", "calendar-multiget":
+		case reportNameCalendarQuery, reportNameCalendarMultiget:
 			resourceName = target.ResourceName
 		default:
-			writeDAVError(w, http.StatusForbidden, "supported-report")
+			writeDAVError(w, http.StatusForbidden, conditionSupportedReport)
 			return
 		}
 	}
@@ -181,7 +197,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		http.Error(w, "invalid calendar path", http.StatusBadRequest)
 		return
 	}
-	if resourceName != "" && report.XMLName.Local == "calendar-multiget" {
+	if resourceName != "" && report.XMLName.Local == reportNameCalendarMultiget {
 		if len(report.Hrefs) != 1 {
 			http.Error(w, "calendar-multiget href must identify the request resource", http.StatusBadRequest)
 			return
@@ -208,7 +224,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		http.Error(w, "invalid calendar id", http.StatusBadRequest)
 		return
 	}
-	if resourceName != "" && report.XMLName.Local == "calendar-multiget" {
+	if resourceName != "" && report.XMLName.Local == reportNameCalendarMultiget {
 		equivalent, err := h.calendarMultigetHrefIdentifiesResource(r.Context(), user, calID, resourceName, report.Hrefs[0], r)
 		if err != nil {
 			if h.answerInterruptedReport(w, r, report.XMLName.Local, err) {
@@ -229,7 +245,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 	}
 
 	loadPrivilege := "read"
-	if report.XMLName.Local == "free-busy-query" {
+	if report.XMLName.Local == reportNameFreeBusyQuery {
 		loadPrivilege = "read-free-busy"
 	}
 	cal, err := h.loadCalendarWithPrivilege(r.Context(), user, calID, cleanPath, loadPrivilege)
@@ -237,11 +253,11 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		if !collectionLoadRefused(err) && h.answerInterruptedReport(w, r, report.XMLName.Local, err) {
 			return
 		}
-		if report.XMLName.Local == "free-busy-query" {
+		if report.XMLName.Local == reportNameFreeBusyQuery {
 			_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, cleanPath, loadPrivilege))
 			return
 		}
-		if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+		if isPrivilegeRefusal(err) {
 			writeNeedPrivileges(w, cleanPath, loadPrivilege)
 			return
 		}
@@ -258,7 +274,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
 		return
 	}
-	if report.XMLName.Local == "free-busy-query" {
+	if report.XMLName.Local == reportNameFreeBusyQuery {
 		// Out of Depth reach is the empty VFREEBUSY §7.10 requires when nothing
 		// matches, answered without reading the collection at all.
 		var freeBusyData string
@@ -280,7 +296,7 @@ func (h *DavServer) reportCalendar(w http.ResponseWriter, r *http.Request, user 
 		_, _ = w.Write([]byte(freeBusyData))
 		return
 	}
-	answer, err := h.calendarReportResponses(r.Context(), user, cal, h.principalURL(user), responsePath, resourceName, report, r)
+	answer, err := h.calendarReportResponses(r.Context(), user, cal, aclutil.PrincipalHref(user.ID), responsePath, resourceName, report, r)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "calendar object not found", http.StatusNotFound)
@@ -329,8 +345,7 @@ func (h *DavServer) writeReportAnswer(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	h.logger().Debug("Report", "%s %s returned %d responses", reportName, r.URL.Path, len(answer.responses))
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusMultiStatus)
+	startXML(w, http.StatusMultiStatus)
 	_, _ = w.Write(answer.encoded)
 }
 
@@ -403,7 +418,7 @@ func isDeadlineSymptom(err error) bool {
 
 // writeReportDeadlineExceeded answers a REPORT stopped by its deadline.
 func writeReportDeadlineExceeded(w http.ResponseWriter, reportName string) {
-	if reportName == "calendar-multiget" || reportName == "addressbook-multiget" {
+	if reportName == reportNameCalendarMultiget || reportName == reportNameAddressbookMultiget {
 		writeInsufficientStorage(w)
 		return
 	}
@@ -425,7 +440,7 @@ func (h *DavServer) reportDeadlineExpired(w http.ResponseWriter, r *http.Request
 // with an answer for the client -- absent, or not theirs to read -- rather
 // than a failure of the server's.
 func collectionLoadRefused(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) || isPrivilegeNotGranted(err)
+	return errors.Is(err, store.ErrNotFound) || isPrivilegeRefusal(err)
 }
 
 // statusClientClosedRequest is the nonstandard 499 proxies such as nginx log
@@ -443,7 +458,7 @@ func writeReportError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errTooManyHrefs), errors.Is(err, errTooManyCandidateRows), errors.Is(err, errMultistatusTooLarge):
 		writeInsufficientStorage(w)
 	case errors.Is(err, errUnsupportedReport):
-		writeDAVError(w, http.StatusForbidden, "supported-report")
+		writeDAVError(w, http.StatusForbidden, conditionSupportedReport)
 	case errors.Is(err, errInvalidSyncToken):
 		writeDAVError(w, http.StatusForbidden, "valid-sync-token")
 	default:
@@ -476,11 +491,11 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	// An empty Depth is no legal value (RFC 4918 §10.2), so it counts as absent.
 	hasDepth := strings.TrimSpace(r.Header.Get("Depth")) != ""
 	depth, depthValid := reportDepth(r) // case-insensitive; "" when malformed
-	if report.XMLName.Local == "addressbook-query" && report.CardFilter == nil {
+	if report.XMLName.Local == reportNameAddressbookQuery && report.CardFilter == nil {
 		http.Error(w, "filter required", http.StatusBadRequest)
 		return
 	}
-	if report.XMLName.Local == "addressbook-multiget" {
+	if report.XMLName.Local == reportNameAddressbookMultiget {
 		if !hasDepth || depth != "0" {
 			http.Error(w, "Depth: 0 required", http.StatusBadRequest)
 			return
@@ -491,12 +506,12 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 		}
 	}
 	if err := validateAddressDataRequest(report.AddressData); err != nil {
-		writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, "supported-address-data")
+		writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, conditionSupportedAddressData)
 		return
 	}
 	if report.Prop != nil {
 		if err := validateAddressDataRequest(report.Prop.AddressData); err != nil {
-			writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, "supported-address-data")
+			writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, conditionSupportedAddressData)
 			return
 		}
 	}
@@ -504,9 +519,9 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "collation") {
 			status = http.StatusNotImplemented
-			writeCardDAVPrecondition(w, status, "supported-collation")
+			writeCardDAVPrecondition(w, status, conditionSupportedCollation)
 		} else {
-			writeCardDAVPrecondition(w, status, "supported-filter")
+			writeCardDAVPrecondition(w, status, conditionSupportedFilter)
 		}
 		return
 	}
@@ -539,7 +554,7 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	}
 	if target.Resource {
 		switch report.XMLName.Local {
-		case "addressbook-query", "addressbook-multiget":
+		case reportNameAddressbookQuery, reportNameAddressbookMultiget:
 			if !hasDepth {
 				http.Error(w, "REPORT not allowed on address book object resources", http.StatusForbidden)
 				return
@@ -548,15 +563,15 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 			// RFC 3253 §3.6 spells the decline of a report a resource does not
 			// support: DAV:supported-report under a top-level DAV:error, the
 			// same answer the calendar path above gives.
-			writeDAVError(w, http.StatusForbidden, "supported-report")
+			writeDAVError(w, http.StatusForbidden, conditionSupportedReport)
 			return
 		}
 	}
-	if report.XMLName.Local == "addressbook-query" && !hasDepth {
+	if report.XMLName.Local == reportNameAddressbookQuery && !hasDepth {
 		http.Error(w, "Depth header required", http.StatusBadRequest)
 		return
 	}
-	if report.XMLName.Local == "addressbook-query" && !depthValid {
+	if report.XMLName.Local == reportNameAddressbookQuery && !depthValid {
 		http.Error(w, "invalid Depth header", http.StatusBadRequest)
 		return
 	}
@@ -566,7 +581,7 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 		if !collectionLoadRefused(err) && h.answerInterruptedReport(w, r, report.XMLName.Local, err) {
 			return
 		}
-		if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+		if isPrivilegeRefusal(err) {
 			writeNeedPrivileges(w, cleanPath, "read")
 			return
 		}
@@ -580,11 +595,11 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	}
 	// Depth:0 on a collection for addressbook-query means only the collection
 	// itself, not its children — return empty multistatus after access checks.
-	if report.XMLName.Local == "addressbook-query" && !target.Resource && depth == "0" {
+	if report.XMLName.Local == reportNameAddressbookQuery && !target.Resource && depth == "0" {
 		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
 		return
 	}
-	answer, err := h.addressBookReportResponses(r.Context(), user, book, h.principalURL(user), cleanPath, report, r)
+	answer, err := h.addressBookReportResponses(r.Context(), user, book, aclutil.PrincipalHref(user.ID), cleanPath, report, r)
 	if err != nil {
 		h.writeReportFailure(w, r, report.XMLName.Local, err)
 		return
@@ -603,7 +618,7 @@ func reportDepth(r *http.Request) (string, bool) {
 	switch depth {
 	case "":
 		return "0", true
-	case "0", "1", "infinity":
+	case "0", "1", depthInfinity:
 		return depth, true
 	default:
 		return "", false

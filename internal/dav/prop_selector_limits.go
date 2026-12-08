@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/xml"
 	"math"
+
+	"github.com/jw6ventures/calcard/internal/config"
 )
 
 const (
@@ -16,10 +18,7 @@ const (
 )
 
 func (h *DavServer) requestedPropertyLimit() int {
-	if h != nil && h.cfg != nil && h.cfg.DAV.MaxRequestedProperties > 0 {
-		return h.cfg.DAV.MaxRequestedProperties
-	}
-	return defaultMaxRequestedProperties
+	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxRequestedProperties }, defaultMaxRequestedProperties)
 }
 
 // requestedPropertyCounter counts the distinct property names a request body

@@ -42,9 +42,6 @@ type multistatusByteBudget struct {
 // ceiling, the one writeBoundedMultiStatus encodes against.
 func (h *DavServer) newMultistatusByteBudget() *multistatusByteBudget {
 	_, maxBytes := h.multistatusLimits()
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxMultistatusBytes
-	}
 	return &multistatusByteBudget{remaining: maxBytes}
 }
 

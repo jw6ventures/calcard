@@ -284,14 +284,14 @@ func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.
 // canonicalize the path they are given take requestPath: a canonical object
 // path would lose its name's own extension to them.
 func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resourcePath, requestPath string, p *prop, mask propDecorationMask) error {
-	if p == nil || resourcePath == "" || !strings.HasPrefix(resourcePath, "/dav") {
+	if p == nil || resourcePath == "" || !strings.HasPrefix(resourcePath, davRootPath) {
 		return nil
 	}
 
 	// These are static or cheap to build, so always populate them.
 	p.SupportedLock = defaultSupportedLock()
 	p.SupportedPrivilegeSet = defaultSupportedPrivilegeSet()
-	p.PrincipalCollectionSet = &hrefListProp{Href: []string{"/dav/principals/"}}
+	p.PrincipalCollectionSet = &hrefListProp{Href: []string{principalPrefix + "/"}}
 	p.Group = &hrefProp{}
 	p.ACLRestrictions = &aclRestrictionsProp{NoInvert: &struct{}{}}
 	p.InheritedACLSet = &hrefListProp{}
@@ -307,7 +307,7 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 			p.InheritedACLSet.Href = []string{ensureCollectionHref(inheritedACLPath)}
 		}
 	}
-	if strings.HasPrefix(cleanDAVPath(resourcePath), "/dav/principals/") {
+	if strings.HasPrefix(cleanDAVPath(resourcePath), principalPrefix+"/") {
 		p.AlternateURISet = &hrefListProp{}
 		p.GroupMembership = &hrefListProp{}
 	}
@@ -361,7 +361,7 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 	}
 
 	if user != nil && p.CurrentUserPrincipal == nil {
-		principalHref := h.principalURL(user)
+		principalHref := aclutil.PrincipalHref(user.ID)
 		p.CurrentUserPrincipal = &hrefProp{Href: principalHref}
 		p.CurrentUserPrincipalURL = &hrefProp{Href: principalHref}
 	}

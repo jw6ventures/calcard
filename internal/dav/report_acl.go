@@ -14,12 +14,13 @@ import (
 	"strconv"
 	"strings"
 
+	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
 func isACLReport(name string) bool {
 	switch name {
-	case "acl-principal-prop-set", "principal-match", "principal-property-search", "principal-search-property-set":
+	case reportNameACLPrincipalPropSet, reportNamePrincipalMatch, reportNamePrincipalPropertySearch, reportNamePrincipalSearchPropertySet:
 		return true
 	default:
 		return false
@@ -81,7 +82,7 @@ type principalPropertySearchElement struct {
 
 func (s *principalPropertySearchElement) UnmarshalXML(decoder *xml.Decoder, start xml.StartElement) error {
 	if start.Name != davReportName("property-search") {
-		return fmt.Errorf("invalid property-search element")
+		return errors.New("invalid property-search element")
 	}
 	var children []xml.Name
 	for {
@@ -101,14 +102,14 @@ func (s *principalPropertySearchElement) UnmarshalXML(decoder *xml.Decoder, star
 			switch len(children) {
 			case 1:
 				if token.Name != davReportName("prop") {
-					return fmt.Errorf("property-search must begin with prop")
+					return errors.New("property-search must begin with prop")
 				}
 				if err := decoder.DecodeElement(&s.Prop, &token); err != nil {
 					return err
 				}
 			case 2:
 				if token.Name != davReportName("match") {
-					return fmt.Errorf("property-search must end with match")
+					return errors.New("property-search must end with match")
 				}
 				match, err := decodeStrictXMLText(decoder, token)
 				if err != nil {
@@ -116,16 +117,16 @@ func (s *principalPropertySearchElement) UnmarshalXML(decoder *xml.Decoder, star
 				}
 				s.Match = match
 			default:
-				return fmt.Errorf("too many property-search children")
+				return errors.New("too many property-search children")
 			}
 		case xml.CharData:
 			if strings.TrimSpace(string(token)) != "" {
-				return fmt.Errorf("unexpected property-search text")
+				return errors.New("unexpected property-search text")
 			}
 		case xml.EndElement:
 			if token.Name == start.Name {
 				if len(children) != 2 || len(s.Prop.Properties) == 0 || strings.TrimSpace(s.Match) == "" {
-					return fmt.Errorf("invalid property-search content")
+					return errors.New("invalid property-search content")
 				}
 				return nil
 			}
@@ -152,13 +153,13 @@ func (h *DavServer) reportACL(w http.ResponseWriter, r *http.Request, user *stor
 	switch reportName, err := xmlRootName(body); {
 	case err != nil:
 		http.Error(w, "invalid ACL REPORT body", http.StatusBadRequest)
-	case reportName == davReportName("acl-principal-prop-set"):
+	case reportName == davReportName(reportNameACLPrincipalPropSet):
 		h.reportACLPrincipalPropSet(w, r, user, cleanPath, body)
-	case reportName == davReportName("principal-match"):
+	case reportName == davReportName(reportNamePrincipalMatch):
 		h.reportPrincipalMatch(w, r, user, cleanPath, body)
-	case reportName == davReportName("principal-property-search"):
+	case reportName == davReportName(reportNamePrincipalPropertySearch):
 		h.reportPrincipalPropertySearch(w, r, user, cleanPath, body)
-	case reportName == davReportName("principal-search-property-set"):
+	case reportName == davReportName(reportNamePrincipalSearchPropertySet):
 		h.reportPrincipalSearchPropertySet(w, r, cleanPath, body)
 	default:
 		http.Error(w, "unsupported ACL REPORT", http.StatusBadRequest)
@@ -261,7 +262,7 @@ func (h *DavServer) reportACLPrincipalPropSet(w http.ResponseWriter, r *http.Req
 		writeServerFailure(w, err, "failed to build ACL principal response")
 		return
 	}
-	h.writeReportMultiStatus(w, r, "acl-principal-prop-set", responses, "")
+	h.writeReportMultiStatus(w, r, reportNameACLPrincipalPropSet, responses, "")
 }
 
 // aclPrincipalResponse describes one principal an ACL names. RFC 3744 section
@@ -282,8 +283,8 @@ func (h *DavServer) aclPrincipalResponse(ctx context.Context, current *store.Use
 	}
 	var principal *store.User
 	if current != nil && current.ID == id {
-		copy := *current
-		principal = &copy
+		self := *current
+		principal = &self
 	} else if h != nil && h.store != nil && h.store.Users != nil {
 		var err error
 		principal, err = h.store.Users.GetByID(ctx, id)
@@ -315,7 +316,7 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 	// principal-match is a collection report (RFC 3744 §9.3); RFC 3253 §3.6
 	// refuses a report a resource does not support with DAV:supported-report.
 	if !h.isDAVCollection(r.Context(), user, cleanPath) {
-		writeDAVError(w, http.StatusForbidden, "supported-report")
+		writeDAVError(w, http.StatusForbidden, conditionSupportedReport)
 		return
 	}
 	responses, err := h.principalMatchResponses(r, user, cleanPath, request)
@@ -330,7 +331,7 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 		}
 		return
 	}
-	h.writeReportMultiStatus(w, r, "principal-match", responses, "")
+	h.writeReportMultiStatus(w, r, reportNamePrincipalMatch, responses, "")
 }
 
 // principalMatchResponses answers principal-match (RFC 3744 §9.3) over the
@@ -345,16 +346,13 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 // answer, which stops at the ceiling with errMultistatusTooLarge.
 func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, cleanPath string, request principalMatchRequest) ([]response, error) {
 	requestHref := ensureCollectionHref(cleanDAVPath(cleanPath))
-	currentPrincipal := ensureCollectionHref(h.principalURL(user))
+	currentPrincipal := ensureCollectionHref(aclutil.PrincipalHref(user.ID))
 	var property xml.Name
 	sourceMask := propDecorationMask{}
 	if request.PrincipalProperty != nil {
 		property = request.PrincipalProperty.Properties[0].XMLName
 		if property != davReportName("owner") && property != davReportName("principal-URL") {
 			_, maxBytes := h.multistatusLimits()
-			if maxBytes <= 0 {
-				maxBytes = defaultMaxMultistatusBytes
-			}
 			sourceMask = propDecorationMask{
 				deadProperties: true,
 				deadNames:      []store.QName{{NamespaceURI: property.Space, LocalName: property.Local}},
@@ -372,7 +370,7 @@ func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, c
 		mask.deadBudget = budget
 	}
 	responses := []response{}
-	err := h.walkPropfindCandidates(r.Context(), cleanPath, "infinity", user, func(ctx context.Context, batch []response) error {
+	err := h.walkPropfindCandidates(r.Context(), cleanPath, depthInfinity, user, func(ctx context.Context, batch []response) error {
 		// RFC 3744 §9.3 reports the members of the Request-URI, not the
 		// Request-URI itself, so it is dropped before anything is read for
 		// it: a property it stores is never compared, nor charged.
@@ -552,12 +550,12 @@ func (h *DavServer) reportPrincipalPropertySearch(w http.ResponseWriter, r *http
 		writeServerFailure(w, err, "failed to build principal search response")
 		return
 	}
-	h.writeReportMultiStatus(w, r, "principal-property-search", responses, "")
+	h.writeReportMultiStatus(w, r, reportNamePrincipalPropertySearch, responses, "")
 }
 
 func holdsPrincipalMembers(cleanPath string) bool {
 	switch cleanDAVPath(cleanPath) {
-	case "/dav", "/dav/principals":
+	case davRootPath, principalPrefix:
 		return true
 	default:
 		return false
@@ -582,7 +580,7 @@ func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, requ
 		if !principalMatchesSearches(principal, request.Searches, request.Test == "anyof") {
 			continue
 		}
-		href := h.principalURL(principal)
+		href := aclutil.PrincipalHref(principal.ID)
 		allowed, err := h.checkACLPrivilege(ctx, user, href, "read")
 		if err != nil {
 			return nil, err
@@ -662,8 +660,8 @@ func searchablePrincipalValue(principal *store.User, name xml.Name) (string, boo
 func (h *DavServer) reportPrincipalSearchPropertySet(w http.ResponseWriter, r *http.Request, cleanPath string, body []byte) {
 	// RFC 3744 §9.5 defines the report on the principal collection, and RFC
 	// 3253 §3.6 refuses it elsewhere as a report the resource does not support.
-	if cleanDAVPath(cleanPath) != "/dav/principals" {
-		writeDAVError(w, http.StatusForbidden, "supported-report")
+	if cleanDAVPath(cleanPath) != principalPrefix {
+		writeDAVError(w, http.StatusForbidden, conditionSupportedReport)
 		return
 	}
 	children, err := directXMLChildNames(body)
@@ -681,9 +679,7 @@ func (h *DavServer) reportPrincipalSearchPropertySet(w http.ResponseWriter, r *h
 	if !h.requireRequestPreconditions(w, r) {
 		return
 	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, out.String())
+	writeXML(w, http.StatusOK, out.String())
 }
 
 func (h *DavServer) selectACLReportProperties(r *http.Request, user *store.User, responses []response, requested *reportProp) ([]response, error) {
@@ -708,7 +704,7 @@ func (h *DavServer) selectACLReportProperties(r *http.Request, user *store.User,
 
 func (h *DavServer) isDAVCollection(ctx context.Context, user *store.User, cleanPath string) bool {
 	cleanPath = cleanDAVPath(cleanPath)
-	if cleanPath == "/dav" || cleanPath == "/dav/calendars" || cleanPath == "/dav/addressbooks" || cleanPath == "/dav/principals" {
+	if isDAVRootPath(cleanPath) {
 		return true
 	}
 	target := parsedDAVTarget(ctx, cleanPath)
@@ -781,8 +777,8 @@ func localPrincipalID(href string) (int64, bool) {
 		return 0, false
 	}
 	principalPath := path.Clean(parsed.Path)
-	segments := strings.Split(strings.Trim(strings.TrimPrefix(principalPath, "/dav/principals"), "/"), "/")
-	if !strings.HasPrefix(principalPath, "/dav/principals/") || len(segments) != 1 {
+	segments := strings.Split(strings.Trim(strings.TrimPrefix(principalPath, principalPrefix), "/"), "/")
+	if !strings.HasPrefix(principalPath, principalPrefix+"/") || len(segments) != 1 {
 		return 0, false
 	}
 	id, err := strconv.ParseInt(segments[0], 10, 64)

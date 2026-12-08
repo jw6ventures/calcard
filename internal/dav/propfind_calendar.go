@@ -3,12 +3,11 @@ package dav
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 
+	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -16,16 +15,16 @@ import (
 // depth.
 func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth string, res []response) ([]response, error) {
 	h, user := b.h, b.user
-	relPath := strings.Trim(strings.TrimPrefix(cleanPath, "/dav/calendars"), "/")
+	relPath := strings.Trim(strings.TrimPrefix(cleanPath, calendarPrefix), "/")
 	if relPath == "" {
-		base := ensureCollectionHref("/dav/calendars")
+		base := ensureCollectionHref(calendarPrefix)
 		res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Calendars")})
 		if depthIncludesChildren(depth) {
 			cals, err := h.accessibleCalendars(ctx, user)
 			if err != nil {
 				return nil, err
 			}
-			principalHref := h.principalURL(user)
+			principalHref := aclutil.PrincipalHref(user.ID)
 
 			birthdayHref := birthdayCalendarHref()
 			birthdayState, err := h.birthdayCollectionState(ctx, user.ID)
@@ -33,7 +32,7 @@ func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth 
 				return nil, err
 			}
 			res = h.appendMultistatusResponses(res, []response{birthdayCalendarCollection(birthdayHref, principalHref, birthdayState)})
-			if depth == "infinity" && !h.multistatusBuildComplete(res) && h.store != nil && h.store.Contacts != nil {
+			if depth == depthInfinity && !h.multistatusBuildComplete(res) && h.store != nil && h.store.Contacts != nil {
 				res, err = b.appendBirthdayMembers(ctx, birthdayHref, res)
 				if err != nil {
 					return nil, err
@@ -51,11 +50,11 @@ func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth 
 				if !readable {
 					continue
 				}
-				href := ensureCollectionHref(path.Join("/dav/calendars", fmt.Sprint(c.ID)))
+				href := ensureCollectionHref(collectionResourcePath(calendarPrefix, c.ID))
 				ctag := strconv.FormatInt(c.CTag, 10)
-				syncToken := buildSyncToken("cal", c.ID, c.UpdatedAt)
+				syncToken := buildSyncToken(syncKindCalendar, c.ID, c.UpdatedAt)
 				res = h.appendMultistatusResponses(res, []response{calendarCollectionResponseWithPrivileges(href, c.Name, c.Calendar, principalHref, syncToken, ctag, c.EffectivePrivileges())})
-				if depth == "infinity" && !h.multistatusBuildComplete(res) {
+				if depth == depthInfinity && !h.multistatusBuildComplete(res) {
 					res, err = b.appendCalendarMembers(ctx, c, href, res)
 					if err != nil {
 						return nil, err
@@ -73,7 +72,7 @@ func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth 
 	calID, err := strconv.ParseInt(segments[0], 10, 64)
 	if calID == birthdayCalendarID {
 		href := birthdayCalendarHref()
-		principalHref := h.principalURL(user)
+		principalHref := aclutil.PrincipalHref(user.ID)
 		state, err := h.birthdayCollectionState(ctx, user.ID)
 		if err != nil {
 			return nil, err
@@ -136,8 +135,8 @@ func (b *propfindBuild) calendarResponses(ctx context.Context, cleanPath, depth 
 
 	href := requestCollectionHref(cleanPath)
 	ctag := strconv.FormatInt(cal.CTag, 10)
-	syncToken := buildSyncToken("cal", cal.ID, cal.UpdatedAt)
-	principalHref := h.principalURL(user)
+	syncToken := buildSyncToken(syncKindCalendar, cal.ID, cal.UpdatedAt)
+	principalHref := aclutil.PrincipalHref(user.ID)
 	res = h.appendMultistatusResponses(res, []response{calendarCollectionResponseWithPrivileges(href, cal.Name, cal.Calendar, principalHref, syncToken, ctag, cal.EffectivePrivileges())})
 	if depthIncludesChildren(depth) {
 		return b.appendCalendarMembers(ctx, cal, ensureCollectionHref(href), res)
@@ -153,7 +152,7 @@ func (b *propfindBuild) appendBirthdayMembers(ctx context.Context, baseHref stri
 	if err != nil {
 		return nil, err
 	}
-	base := strings.TrimSuffix(baseHref, "/") + "/"
+	base := ensureCollectionHref(baseHref)
 	source := birthdaySource{contacts: contacts, year: birthdayGenerationYear()}
 	err = source.each(ctx, func(event store.Event) error {
 		if h.multistatusBuildComplete(res) {
@@ -201,8 +200,8 @@ func (h *DavServer) loadDiscoverableCalendar(ctx context.Context, user *store.Us
 	}
 	for _, candidate := range calendars {
 		if candidate.ID == calendarID {
-			copy := candidate
-			return &copy, nil
+			matched := candidate
+			return &matched, nil
 		}
 	}
 	return nil, store.ErrNotFound

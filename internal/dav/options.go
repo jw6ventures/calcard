@@ -9,7 +9,7 @@ import (
 
 // davAllowMethods lists, in header order, the methods a DAV resource may
 // support. allowHeaderForPath removes those the target's kind cannot serve.
-var davAllowMethods = []string{"OPTIONS", "HEAD", "GET", "PROPFIND", "PROPPATCH", "MKCOL", "MKCALENDAR", "PUT", "DELETE", "REPORT", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL"}
+var davAllowMethods = []string{http.MethodOptions, http.MethodHead, http.MethodGet, methodPropfind, methodProppatch, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodReport, methodCopy, methodMove, methodLock, methodUnlock, methodACL}
 
 // allowResourceKind classifies a DAV path by what it can be: the fixed structure
 // above the collections, a collection, or a member of one.
@@ -44,20 +44,20 @@ const (
 // calendar's write methods are refused 403 before this table is consulted and
 // are left out so a client sees it is read-only.
 var unsupportedMethods = map[allowResourceKind][]string{
-	allowKindStructure:        {"GET", "HEAD", "PROPPATCH", "MKCOL", "MKCALENDAR", "PUT", "DELETE", "COPY", "MOVE"},
-	allowKindCalendarHome:     {"GET", "HEAD", "PROPPATCH", "MKCOL", "PUT", "DELETE", "COPY", "MOVE"},
-	allowKindCalendar:         {"GET", "HEAD", "MKCOL", "PUT"},
-	allowKindCalendarObject:   {"MKCOL"},
-	allowKindAddressBookHome:  {"GET", "HEAD", "PROPPATCH", "MKCOL", "MKCALENDAR", "PUT", "DELETE", "COPY", "MOVE"},
-	allowKindAddressBook:      {"GET", "HEAD", "PUT", "DELETE", "COPY", "MOVE"},
-	allowKindAddressObject:    {"MKCOL", "MKCALENDAR"},
-	allowKindBirthdayCalendar: {"GET", "HEAD", "MKCOL", "MKCALENDAR", "PUT", "DELETE", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL"},
-	allowKindBirthdayObject:   {"MKCOL", "MKCALENDAR", "PUT", "DELETE", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL"},
+	allowKindStructure:        {http.MethodGet, http.MethodHead, methodProppatch, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
+	allowKindCalendarHome:     {http.MethodGet, http.MethodHead, methodProppatch, methodMkcol, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
+	allowKindCalendar:         {http.MethodGet, http.MethodHead, methodMkcol, http.MethodPut},
+	allowKindCalendarObject:   {methodMkcol},
+	allowKindAddressBookHome:  {http.MethodGet, http.MethodHead, methodProppatch, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
+	allowKindAddressBook:      {http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
+	allowKindAddressObject:    {methodMkcol, methodMkcalendar},
+	allowKindBirthdayCalendar: {http.MethodGet, http.MethodHead, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove, methodLock, methodUnlock, methodACL},
+	allowKindBirthdayObject:   {methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove, methodLock, methodUnlock, methodACL},
 }
 
 func classifyAllowResource(cleanPath string) allowResourceKind {
 	switch {
-	case cleanPath == "/dav" || cleanPath == "/dav/principals" || strings.HasPrefix(cleanPath, "/dav/principals/"):
+	case cleanPath == davRootPath || cleanPath == principalPrefix || strings.HasPrefix(cleanPath, principalPrefix+"/"):
 		return allowKindStructure
 	case cleanPath == calendarPrefix:
 		return allowKindCalendarHome
@@ -85,7 +85,7 @@ func classifyAllowResource(cleanPath string) allowResourceKind {
 }
 
 func (h *DavServer) davHeaderForPath(cleanPath string) string {
-	if cleanPath == "/dav" {
+	if cleanPath == davRootPath {
 		return "1, 2, 3, access-control, calendar-access, addressbook"
 	}
 	if h != nil && h.davRegistry().isExtensionPath(cleanPath) {
@@ -114,8 +114,8 @@ func (h *DavServer) allowedMethods(cleanPath string) []string {
 		unsupported[method] = struct{}{}
 	}
 	if !supportsCopyMove(cleanPath) {
-		unsupported["COPY"] = struct{}{}
-		unsupported["MOVE"] = struct{}{}
+		unsupported[methodCopy] = struct{}{}
+		unsupported[methodMove] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(davAllowMethods))
 	allow := make([]string, 0, len(davAllowMethods))
@@ -149,10 +149,10 @@ func supportsCopyMove(cleanPath string) bool {
 	switch {
 	case cleanPath == "" || cleanPath == "/" || cleanPath == ".":
 		return false
-	case strings.HasPrefix(cleanPath, "/dav/calendars/"):
+	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):
 		target := parseDAVTarget(cleanPath)
 		return target.Valid && target.Domain == davPathCalendar && target.CollectionSegment != ""
-	case strings.HasPrefix(cleanPath, "/dav/addressbooks/"):
+	case strings.HasPrefix(cleanPath, addressBookPrefix+"/"):
 		target := parseDAVTarget(cleanPath)
 		return target.Valid && target.Domain == davPathAddressBook && target.Resource
 	default:

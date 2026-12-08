@@ -21,7 +21,7 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
 	if depth == "" {
 		// RFC 4918 §9.1: a missing Depth header means Depth: infinity.
-		depth = "infinity"
+		depth = depthInfinity
 	}
 	h.logger().Trace("Propfind", "PROPFIND %s depth=%s", r.URL.Path, depth)
 
@@ -33,11 +33,11 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 
 	switch depth {
 	case "0", "1":
-	case "infinity":
+	case depthInfinity:
 		// RFC 4918 §9.1.1: servers may refuse infinite-depth PROPFIND, but
 		// must say so instead of silently degrading the depth.
 		if !h.propfindInfinityEnabled() {
-			writeDAVError(w, http.StatusForbidden, "propfind-finite-depth")
+			writeDAVError(w, http.StatusForbidden, conditionPropfindFiniteDepth)
 			return
 		}
 	default:
@@ -101,7 +101,7 @@ func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {
 		// The request was validated before the build began, so a failure the
 		// build does not name is the server's own.
 		status := serverFailureStatus(err)
-		if errors.Is(err, errAmbiguousCalendar) || errors.Is(err, errAmbiguousAddressBook) {
+		if isAmbiguousCollection(err) {
 			status = http.StatusConflict
 		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, http.ErrNotSupported) {

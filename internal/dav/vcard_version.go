@@ -3,7 +3,6 @@ package dav
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -249,14 +248,14 @@ func storedVCardVersion(raw string) (string, error) {
 	versions := vcard.ReadStructure(raw).Versions
 	switch len(versions) {
 	case 0:
-		return "", fmt.Errorf("no VERSION property found in vCard data")
+		return "", errors.New("no VERSION property found in vCard data")
 	case 1:
 		if versions[0] == "" {
-			return "", fmt.Errorf("empty VERSION property")
+			return "", errors.New("empty VERSION property")
 		}
 		return versions[0], nil
 	default:
-		return "", fmt.Errorf("multiple VERSION properties found in vCard data")
+		return "", errors.New("multiple VERSION properties found in vCard data")
 	}
 }
 

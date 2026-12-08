@@ -39,9 +39,7 @@ func writeDAVError(w http.ResponseWriter, status int, condition string) {
 // named elements of one namespace under a top-level DAV:error, the placement
 // RFC 4918 §16 and RFC 4791 §1.3 both require outside a multistatus.
 func writeConditionError(w http.ResponseWriter, status int, namespace string, conditions ...string) {
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = fmt.Fprint(w, buildConditionErrorXML(namespace, conditions))
+	writeXML(w, status, buildConditionErrorXML(namespace, conditions))
 }
 
 // buildConditionErrorXML renders the DAV:error body. A name that is no
@@ -71,3 +69,27 @@ func buildConditionErrorXML(namespace string, conditions []string) string {
 	builder.WriteString("</D:error>")
 	return builder.String()
 }
+
+// Precondition and postcondition element names (RFC 3744, RFC 4791, RFC 4918, RFC 6352).
+const (
+	conditionValidCalendarObjectResource    = "valid-calendar-object-resource"
+	conditionSupportedCalendarComponent     = "supported-calendar-component"
+	conditionSupportedCalendarData          = "supported-calendar-data"
+	conditionMaxResourceSize                = "max-resource-size"
+	conditionMaxInstances                   = "max-instances"
+	conditionMaxAttendeesPerInstance        = "max-attendees-per-instance"
+	conditionMinDateTime                    = "min-date-time"
+	conditionMaxDateTime                    = "max-date-time"
+	conditionValidFilter                    = "valid-filter"
+	conditionSupportedFilter                = "supported-filter"
+	conditionSupportedCollation             = "supported-collation"
+	conditionValidAddressData               = "valid-address-data"
+	conditionSupportedAddressData           = "supported-address-data"
+	conditionSupportedAddressDataConversion = "supported-address-data-conversion"
+	conditionNumberOfMatchesWithinLimits    = "number-of-matches-within-limits"
+	conditionSupportedReport                = "supported-report"
+	conditionPropfindFiniteDepth            = "propfind-finite-depth"
+	conditionNoProtectedACEConflict         = "no-protected-ace-conflict"
+	conditionAllowedPrincipal               = "allowed-principal"
+	conditionRecognizedPrincipal            = "recognized-principal"
+)

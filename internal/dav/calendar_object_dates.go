@@ -1,7 +1,6 @@
 package dav
 
 import (
-	"net/http"
 	"strings"
 	"time"
 
@@ -157,10 +156,10 @@ func validateCalendarObjectDateValues(root *icalNode) *calendarObjectFault {
 func dateLimitFault(values []time.Time, minDate, maxDate time.Time) *calendarObjectFault {
 	for _, value := range values {
 		if value.Before(minDate) {
-			return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"min-date-time"}}
+			return forbiddenFault(conditionMinDateTime)
 		}
 		if value.After(maxDate) {
-			return &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"max-date-time"}}
+			return forbiddenFault(conditionMaxDateTime)
 		}
 	}
 	return nil
@@ -200,7 +199,7 @@ func icalPropertyDateValues(root, node *icalNode, property icalProperty) ([]time
 	case property.name == "TRIGGER" && node.name == "VALARM":
 		return icalTriggerValue(root, property)
 	}
-	if _, standard := knownICalendarProperties[property.name]; !standard {
+	if !knownICalendarProperties.contains(property.name) {
 		switch strings.ToUpper(strings.TrimSpace(property.parameters["VALUE"])) {
 		case "DATE", "DATE-TIME":
 			return icalDateList(root, property)

@@ -34,7 +34,7 @@ func (h *DavServer) lockDiscoveryForPath(ctx context.Context, resourcePath strin
 		if lock.ExpiresAt.Before(now) {
 			continue
 		}
-		if !sameLockRoot(lock.ResourcePath, resourcePath) && lock.Depth != "infinity" {
+		if !sameLockRoot(lock.ResourcePath, resourcePath) && lock.Depth != depthInfinity {
 			continue
 		}
 		activeLocks = append(activeLocks, activeLockFromStoreLock(&lock, user != nil && lock.UserID == user.ID))
@@ -96,7 +96,7 @@ func (h *DavServer) prefetchLockBatchIndex(ctx context.Context, responses []resp
 			continue
 		}
 		resourcePath := normalizeDAVHref(responses[i].Href)
-		if resourcePath == "" || !strings.HasPrefix(resourcePath, "/dav") {
+		if resourcePath == "" || !strings.HasPrefix(resourcePath, davRootPath) {
 			continue
 		}
 		_, paths := h.lockLookupPathsForResource(ctx, resourcePath)

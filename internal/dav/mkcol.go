@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"net/http"
 	"path"
 	"strconv"
@@ -25,11 +24,11 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanPath := path.Clean(r.URL.Path)
-	if !strings.HasPrefix(cleanPath, "/dav/addressbooks/") {
+	if !strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
 		http.Error(w, "unsupported path", http.StatusBadRequest)
 		return
 	}
-	parts := strings.Split(strings.TrimPrefix(cleanPath, "/dav/addressbooks"), "/")
+	parts := strings.Split(strings.TrimPrefix(cleanPath, addressBookPrefix), "/")
 	if len(parts) > 2 || (len(parts) == 2 && parts[0] != "" && parts[1] != "") {
 		http.Error(w, "nested address book collections not allowed", http.StatusForbidden)
 		return
@@ -97,7 +96,7 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 	}
 	invalidateDAVRequestState(r.Context())
 	if created != nil {
-		location := path.Join("/dav/addressbooks", fmt.Sprint(created.ID)) + "/"
+		location := collectionResourcePath(addressBookPrefix, created.ID) + "/"
 		if err := h.rebindCollectionLocks(r.Context(), pendingLockPath, strings.TrimSuffix(location, "/")); err != nil {
 			if deleteErr := h.store.AddressBooks.Delete(r.Context(), user.ID, created.ID); deleteErr != nil && !errors.Is(deleteErr, store.ErrNotFound) {
 				h.logger().Error("Mkcol", "failed to roll back address book %d after lock rebind failure: %v", created.ID, deleteErr)
@@ -214,7 +213,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 	invalidateDAVRequestState(r.Context())
 	if err != nil {
 		if errors.Is(err, store.ErrLockConflict) {
-			http.Error(w, "resource is locked", http.StatusLocked)
+			writeLocked(w)
 			return
 		}
 		if errors.Is(err, store.ErrDeadPropertyQuota) {
@@ -247,12 +246,12 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 // could not be judged at all, which is the server's failure rather than the
 // client's.
 func (h *DavServer) mkcalendarLocation(ctx context.Context, user *store.User, cleanPath string) (string, int, error) {
-	if !strings.HasPrefix(cleanPath, "/dav/calendars/") {
+	if !strings.HasPrefix(cleanPath, calendarPrefix+"/") {
 		// CalCard hosts calendar collections only under /dav/calendars/, and
 		// that namespace is fixed, so no user action makes such a URI work.
 		return "", http.StatusForbidden, nil
 	}
-	segments := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, "/dav/calendars"), "/"), "/")
+	segments := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, calendarPrefix), "/"), "/")
 	if len(segments) > 1 {
 		// A deeper URI is either nested inside an existing calendar collection,
 		// which RFC 4791 §4.2 forbids outright, or hangs off a parent that does
@@ -438,7 +437,6 @@ func writeMkcalendarResponse(w http.ResponseWriter, applied []xml.Name) {
 	if names := uniqueXMLNames(applied); len(names) != 0 {
 		payload.Propstat = []propstat{{PropNames: names, Status: httpStatusOK}}
 	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusCreated)
+	startXML(w, http.StatusCreated)
 	_ = xml.NewEncoder(w).Encode(payload)
 }

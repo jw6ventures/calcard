@@ -13,13 +13,13 @@ import (
 func (h *DavServer) addressBookReportResponses(ctx context.Context, user *store.User, book *store.AddressBook, principalHref, cleanPath string, report reportRequest, request *http.Request) (reportAnswer, error) {
 	addressDataReq := reportAddressData(report)
 	switch report.XMLName.Local {
-	case "addressbook-multiget":
+	case reportNameAddressbookMultiget:
 		res, err := h.addressBookMultiGetReport(ctx, user, book, report.Hrefs, cleanPath, report.Prop, addressDataReq, request)
 		return reportAnswer{responses: res}, err
-	case "addressbook-query":
+	case reportNameAddressbookQuery:
 		res, err := h.addressBookQuery(ctx, user, book, cleanPath, report.CardFilter, report.Prop, addressDataReq, report.Limit)
 		return reportAnswer{responses: res}, err
-	case "sync-collection":
+	case reportNameSyncCollection:
 		return h.addressBookSyncCollection(ctx, user, book, principalHref, cleanPath, report)
 	default:
 		// RFC 3253 §3.6: unknown report types must be refused, not answered
@@ -141,7 +141,7 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 	if truncated {
 		responses = append(responses, response{
 			Href:   requestHref,
-			Status: "HTTP/1.1 507 Insufficient Storage",
+			Status: httpStatusInsufficientStorage,
 			Error:  &responseError{NumberOfMatchesWithinLimits: &struct{}{}},
 		})
 	}
@@ -445,7 +445,7 @@ func (h *DavServer) readAddressBookMultigetMembers(ctx context.Context, book *st
 }
 
 func (h *DavServer) addressBookSyncCollection(ctx context.Context, user *store.User, book *store.AddressBook, principalHref, cleanPath string, report reportRequest) (reportAnswer, error) {
-	position, err := parseStoredSyncPosition(report.SyncToken, "card", book.ID)
+	position, err := parseStoredSyncPosition(report.SyncToken, syncKindAddressBook, book.ID)
 	if err != nil {
 		return reportAnswer{}, err
 	}
@@ -498,7 +498,7 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 	}
 
 	collectionHref := requestCollectionHref(cleanPath)
-	syncToken := buildSyncToken("card", book.ID, book.UpdatedAt)
+	syncToken := buildSyncToken(syncKindAddressBook, book.ID, book.UpdatedAt)
 	addressDataReq := reportAddressData(report)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: report.Prop}, false, addressDataReq, false))
 	if !page.More {
@@ -554,7 +554,7 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 
 	if page.More {
 		responses = append(responses, syncTruncationMarker(collectionHref))
-		syncToken = buildSyncPageToken("card", book.ID, position, page.Last)
+		syncToken = buildSyncPageToken(syncKindAddressBook, book.ID, position, page.Last)
 	}
 	return responses, syncToken, nil
 }

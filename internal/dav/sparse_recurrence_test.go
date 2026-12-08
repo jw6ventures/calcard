@@ -2,13 +2,14 @@ package dav
 
 import (
 	"fmt"
-	"github.com/jw6ventures/calcard/internal/auth"
-	"github.com/jw6ventures/calcard/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jw6ventures/calcard/internal/auth"
+	"github.com/jw6ventures/calcard/internal/store"
 )
 
 func TestSparseRecurrenceTimeRange(t *testing.T) {

@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -121,7 +122,7 @@ func parseICalendarTree(lines []string, reading icalReading) (*icalNode, error) 
 				if stored {
 					return nil
 				}
-				return fmt.Errorf("malformed content line")
+				return errors.New("malformed content line")
 			}
 			node.properties = append(node.properties, property)
 			return nil

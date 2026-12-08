@@ -3,12 +3,11 @@ package dav
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 
+	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -16,16 +15,16 @@ import (
 // down to depth.
 func (b *propfindBuild) addressBookResponses(ctx context.Context, cleanPath, depth string, res []response) ([]response, error) {
 	h, user := b.h, b.user
-	relPath := strings.Trim(strings.TrimPrefix(cleanPath, "/dav/addressbooks"), "/")
+	relPath := strings.Trim(strings.TrimPrefix(cleanPath, addressBookPrefix), "/")
 	if relPath == "" {
-		base := ensureCollectionHref("/dav/addressbooks")
+		base := ensureCollectionHref(addressBookPrefix)
 		res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Address Books")})
 		if depthIncludesChildren(depth) {
 			books, err := h.accessibleAddressBooks(ctx, user)
 			if err != nil {
 				return nil, err
 			}
-			principalHref := h.principalURL(user)
+			principalHref := aclutil.PrincipalHref(user.ID)
 			for i := range books {
 				if h.multistatusBuildComplete(res) {
 					break
@@ -38,11 +37,11 @@ func (b *propfindBuild) addressBookResponses(ctx context.Context, cleanPath, dep
 				if !readable {
 					continue
 				}
-				href := ensureCollectionHref(path.Join("/dav/addressbooks", fmt.Sprint(book.ID)))
+				href := ensureCollectionHref(collectionResourcePath(addressBookPrefix, book.ID))
 				ctag := strconv.FormatInt(book.CTag, 10)
-				syncToken := buildSyncToken("card", book.ID, book.UpdatedAt)
+				syncToken := buildSyncToken(syncKindAddressBook, book.ID, book.UpdatedAt)
 				res = h.appendMultistatusResponses(res, []response{addressBookCollectionResponse(href, book.Name, book.Description, principalHref, syncToken, ctag)})
-				if depth == "infinity" && !h.multistatusBuildComplete(res) {
+				if depth == depthInfinity && !h.multistatusBuildComplete(res) {
 					res, err = b.appendAddressBookMembers(ctx, book, href, res)
 					if err != nil {
 						return nil, err
@@ -108,8 +107,8 @@ func (b *propfindBuild) addressBookResponses(ctx context.Context, cleanPath, dep
 	}
 	href := collectionHref
 	ctag := strconv.FormatInt(book.CTag, 10)
-	syncToken := buildSyncToken("card", book.ID, book.UpdatedAt)
-	principalHref := h.principalURL(user)
+	syncToken := buildSyncToken(syncKindAddressBook, book.ID, book.UpdatedAt)
+	principalHref := aclutil.PrincipalHref(user.ID)
 	res = h.appendMultistatusResponses(res, []response{addressBookCollectionResponse(href, book.Name, book.Description, principalHref, syncToken, ctag)})
 	if depthIncludesChildren(depth) {
 		return b.appendAddressBookMembers(ctx, book, ensureCollectionHref(href), res)

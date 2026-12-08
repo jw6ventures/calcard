@@ -105,7 +105,7 @@ func (h *DavServer) admissionContext(r *http.Request) (context.Context, context.
 		}
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-refusalMargin(writeTimeout)))
 	}
-	if r.Method == "REPORT" {
+	if r.Method == methodReport {
 		if timeout := h.reportTimeout(); timeout > 0 {
 			var cancelReport context.CancelFunc
 			ctx, cancelReport = context.WithTimeout(ctx, timeout)

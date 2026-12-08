@@ -2,7 +2,7 @@ package dav
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -16,10 +16,10 @@ func validateAddressDataRequest(query *addressDataQuery) error {
 	contentType := strings.ToLower(strings.TrimSpace(query.ContentType))
 	version := strings.TrimSpace(query.Version)
 	if contentType != "" && contentType != "text/vcard" {
-		return fmt.Errorf("unsupported address-data type")
+		return errors.New("unsupported address-data type")
 	}
 	if version != "" && version != "3.0" && version != "4.0" {
-		return fmt.Errorf("unsupported address-data version")
+		return errors.New("unsupported address-data version")
 	}
 	return nil
 }

@@ -143,15 +143,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		return
 	}
 	if calendarID, uid, matched, err := h.parseCalendarResourcePath(r.Context(), user, cleanPath); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous calendar path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to load calendar")
+		writeResolutionError(w, err, "failed to load calendar")
 		return
 	} else if matched {
 		aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
@@ -206,7 +198,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		expected.ACL = aclGuard
 		if err := h.store.DeleteEventAndState(r.Context(), calendarID, expected, canonicalPath, lockPreconditions); err != nil {
 			if errors.Is(err, store.ErrLockConflict) {
-				http.Error(w, "resource is locked", http.StatusLocked)
+				writeLocked(w)
 				return
 			}
 			if errors.Is(err, store.ErrResourceStateChanged) {
@@ -230,15 +222,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		return
 	}
 	if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(r.Context(), user, cleanPath); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousAddressBook) {
-			http.Error(w, "ambiguous address book path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to load address book")
+		writeResolutionError(w, err, "failed to load address book")
 		return
 	} else if matched {
 		aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
@@ -297,7 +281,7 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		expected.ACL = aclGuard
 		if err := h.store.DeleteContactAndState(r.Context(), addressBookID, expected, canonicalPath, lockPreconditions); err != nil {
 			if errors.Is(err, store.ErrLockConflict) {
-				http.Error(w, "resource is locked", http.StatusLocked)
+				writeLocked(w)
 				return
 			}
 			if errors.Is(err, store.ErrResourceStateChanged) {
@@ -369,14 +353,14 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	}
 	lockedBelow, err := h.lockedPathsBelow(r.Context(), calendarCollectionResourcePath(source.ID))
 	if err != nil {
-		writeLockStateError(w, err)
+		writeResolutionError(w, err, "failed to verify lock state")
 		return
 	}
 	lockPaths = append(lockPaths, lockedBelow...)
 	if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
 		return
 	}
-	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken("cal", source.ID, source.UpdatedAt))) {
+	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt))) {
 		return
 	}
 	lockPreconditions, ok := h.writeLockPreconditions(w, r, lockPaths...)
@@ -398,7 +382,7 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 		case errors.Is(err, store.ErrResourceStateChanged):
 			http.Error(w, "calendar changed while deleting", http.StatusConflict)
 		case errors.Is(err, store.ErrLockConflict):
-			http.Error(w, "resource is locked", http.StatusLocked)
+			writeLocked(w)
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "calendar not found", http.StatusNotFound)
 		default:

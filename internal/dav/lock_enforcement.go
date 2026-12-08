@@ -2,7 +2,6 @@ package dav
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -93,7 +92,7 @@ func (h *DavServer) lockAllowsWrite(r *http.Request, target resolvedLockTarget, 
 			continue
 		}
 		// Ancestor locks only apply if they have depth-infinity.
-		if cleanDAVPath(lock.ResourcePath) != targetPath && lock.Depth != "infinity" {
+		if cleanDAVPath(lock.ResourcePath) != targetPath && lock.Depth != depthInfinity {
 			continue
 		}
 		hasActiveLock = true
@@ -223,27 +222,12 @@ func (h *DavServer) lockedPathsBelow(ctx context.Context, collectionPath string)
 	return paths, nil
 }
 
-// writeLockStateError answers a lock check that could not be made: 404 or 409
-// for a target whose collection is missing or ambiguous, as LOCK answers such
-// a path, and for any other failure 503 while the store is unavailable and
-// 500 otherwise.
-func writeLockStateError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		http.Error(w, "not found", http.StatusNotFound)
-	case errors.Is(err, errAmbiguousAddressBook), errors.Is(err, errAmbiguousCalendar):
-		http.Error(w, "ambiguous path", http.StatusConflict)
-	default:
-		writeServerFailure(w, err, "failed to verify lock state")
-	}
-}
-
 // writeLockPreconditions is lockPreconditions for a handler: it answers the
 // failure and reports false when the preconditions cannot be captured.
 func (h *DavServer) writeLockPreconditions(w http.ResponseWriter, r *http.Request, resourcePaths ...string) ([]store.LockPrecondition, bool) {
 	preconditions, err := h.lockPreconditions(r, resourcePaths...)
 	if err != nil {
-		writeLockStateError(w, err)
+		writeResolutionError(w, err, "failed to verify lock state")
 		return nil, false
 	}
 	return preconditions, true
@@ -262,7 +246,7 @@ func (h *DavServer) requireLocks(w http.ResponseWriter, r *http.Request, lockedM
 	}
 	allowed, err := h.checkLocks(r, resourcePaths...)
 	if err != nil {
-		writeLockStateError(w, err)
+		writeResolutionError(w, err, "failed to verify lock state")
 		return false
 	}
 	if !allowed {

@@ -155,8 +155,8 @@ func parseStoredSyncPosition(token, kind string, id int64) (syncPosition, error)
 		return syncPosition{}, errInvalidSyncToken
 	}
 	switch parts[1] {
-	case "m":
-	case "t":
+	case syncRowMember:
+	case syncRowTombstone:
 		position.after.Removal = true
 	default:
 		return syncPosition{}, errInvalidSyncToken
@@ -182,9 +182,9 @@ func buildSyncPageToken(kind string, id int64, position syncPosition, last store
 	if position.listing {
 		phase = syncPageListing
 	}
-	row := "m"
+	row := syncRowMember
 	if last.Removal {
-		row = "t"
+		row = syncRowTombstone
 	}
 	state := fmt.Sprintf("%s-%s-%d-%d", phase, row, last.ID, syncTokenNanos(last.Stamp))
 	return buildSyncTokenWithState(kind, id, position.anchor, state)
@@ -196,3 +196,11 @@ func (h *DavServer) syncHistoryRetention() time.Duration {
 	}
 	return 0
 }
+
+// Sync-token collection kinds and page-position row kinds.
+const (
+	syncKindCalendar    = "cal"
+	syncKindAddressBook = "card"
+	syncRowMember       = "m"
+	syncRowTombstone    = "t"
+)

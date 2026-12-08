@@ -111,7 +111,7 @@ func (s *Store) PatchObjectDeadProperties(ctx context.Context, kind string, coll
 			return err
 		}
 		switch kind {
-		case "calendar":
+		case CollectionKindCalendar:
 			if s.Events == nil {
 				return ErrNotFound
 			}
@@ -122,7 +122,7 @@ func (s *Store) PatchObjectDeadProperties(ctx context.Context, kind string, coll
 			if !eventDAVStateMatches(expected, current) {
 				return ErrResourceStateChanged
 			}
-		case "addressbook":
+		case CollectionKindAddressBook:
 			if s.Contacts == nil {
 				return ErrNotFound
 			}
@@ -150,7 +150,7 @@ func (s *Store) PatchObjectDeadProperties(ctx context.Context, kind string, coll
 		return err
 	}
 	switch kind {
-	case "calendar":
+	case CollectionKindCalendar:
 		current, err := selectEventTx(ctx, tx, `resource_name`, collectionID, expected.ResourceName)
 		if err != nil {
 			return err
@@ -158,7 +158,7 @@ func (s *Store) PatchObjectDeadProperties(ctx context.Context, kind string, coll
 		if !eventDAVStateMatches(expected, current) {
 			return ErrResourceStateChanged
 		}
-	case "addressbook":
+	case CollectionKindAddressBook:
 		current, err := selectContactTx(ctx, tx, `resource_name`, collectionID, expected.ResourceName)
 		if err != nil {
 			return err

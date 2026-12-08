@@ -495,7 +495,7 @@ func readUndeclaredBody(ctx context.Context, src io.Reader, reservation *bodyRes
 	for {
 		n, err := src.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return buf, nil
 		}
 		if err != nil {
@@ -505,7 +505,7 @@ func readUndeclaredBody(ctx context.Context, src io.Reader, reservation *bodyRes
 			continue
 		}
 		var probe [1]byte
-		if _, err := io.ReadFull(src, probe[:]); err == io.EOF {
+		if _, err := io.ReadFull(src, probe[:]); errors.Is(err, io.EOF) {
 			return buf, nil
 		} else if err != nil {
 			return buf, err
@@ -702,9 +702,9 @@ var methodsWithoutBody = map[string]struct{}{
 	http.MethodHead:    {},
 	http.MethodDelete:  {},
 	http.MethodOptions: {},
-	"COPY":             {},
-	"MOVE":             {},
-	"UNLOCK":           {},
+	methodCopy:         {},
+	methodMove:         {},
+	methodUnlock:       {},
 }
 
 // rejectUnexpectedBody answers 415 to a request that sends a body with a method

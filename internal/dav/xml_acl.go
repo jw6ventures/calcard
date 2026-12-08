@@ -2,6 +2,7 @@ package dav
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -128,7 +129,7 @@ func (a *ace) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) error {
 			}
 		case xml.CharData:
 			if strings.TrimSpace(string(token)) != "" {
-				return fmt.Errorf("unexpected character data in DAV:ace")
+				return errors.New("unexpected character data in DAV:ace")
 			}
 		case xml.EndElement:
 			if token.Name == start.Name {

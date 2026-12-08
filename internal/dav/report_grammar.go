@@ -196,19 +196,19 @@ func cardDAVQName(local string) xml.Name {
 }
 
 func invalidFilter(format string, args ...any) *reportGrammarFault {
-	return &reportGrammarFault{condition: "valid-filter", reason: fmt.Sprintf(format, args...)}
+	return &reportGrammarFault{condition: conditionValidFilter, reason: fmt.Sprintf(format, args...)}
 }
 
 // invalidReportCalendarData names the CALDAV:valid-calendar-data precondition,
 // which RFC 4791 §7.8 raises when the timezone a REPORT carries is not a valid
 // iCalendar object holding a single valid VTIMEZONE.
 func invalidReportCalendarData(format string, args ...any) *reportGrammarFault {
-	return &reportGrammarFault{condition: "valid-calendar-data", reason: fmt.Sprintf(format, args...)}
+	return &reportGrammarFault{condition: conditionValidCalendarData, reason: fmt.Sprintf(format, args...)}
 }
 
 func unsupportedFilterElement(element, name string) *reportGrammarFault {
 	return &reportGrammarFault{
-		condition: "supported-filter",
+		condition: conditionSupportedFilter,
 		offending: []filterElementRef{{Element: element, Name: name}},
 		reason:    fmt.Sprintf("%s names %q, which is not an iCalendar name", element, name),
 	}
@@ -216,7 +216,7 @@ func unsupportedFilterElement(element, name string) *reportGrammarFault {
 
 func unsupportedCollation(collation string) *reportGrammarFault {
 	return &reportGrammarFault{
-		condition: "supported-collation",
+		condition: conditionSupportedCollation,
 		reason:    fmt.Sprintf("unsupported collation %q", collation),
 	}
 }
@@ -229,7 +229,7 @@ func writeReportGrammarFault(w http.ResponseWriter, fault *reportGrammarFault) {
 	switch fault.condition {
 	case "":
 		http.Error(w, "invalid REPORT body", http.StatusBadRequest)
-	case "supported-filter":
+	case conditionSupportedFilter:
 		writeCalDAVSupportedFilter(w, fault.offending)
 	default:
 		writeCalDAVError(w, http.StatusForbidden, fault.condition)

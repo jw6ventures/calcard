@@ -19,7 +19,7 @@ const birthdayCalendarName = "Birthdays"
 const birthdayCalendarDescription = "Contact birthdays from your address books"
 
 func birthdayCalendarHref() string {
-	return ensureCollectionHref(fmt.Sprintf("/dav/calendars/%d", birthdayCalendarID))
+	return ensureCollectionHref(collectionResourcePath(calendarPrefix, birthdayCalendarID))
 }
 
 // birthdayCollectionState versions the generated birthday collection. The
@@ -54,7 +54,7 @@ func (s birthdayCollectionState) tag() string {
 }
 
 func (s birthdayCollectionState) syncToken() string {
-	return buildSyncTokenWithState("cal", birthdayCalendarID, s.updatedAt, s.tag())
+	return buildSyncTokenWithState(syncKindCalendar, birthdayCalendarID, s.updatedAt, s.tag())
 }
 
 // birthdayCollectionState reads the version of the generated collection. A
@@ -118,7 +118,7 @@ func isBirthdayCalendarPath(ctx context.Context, rawPath string) bool {
 
 func isBirthdayCalendarMutation(method string) bool {
 	switch method {
-	case http.MethodPut, http.MethodDelete, "MKCOL", "MKCALENDAR", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL":
+	case http.MethodPut, http.MethodDelete, methodMkcol, methodMkcalendar, methodCopy, methodMove, methodLock, methodUnlock, methodACL:
 		return true
 	default:
 		return false

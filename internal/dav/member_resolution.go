@@ -2,7 +2,6 @@ package dav
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sync"
 
@@ -130,19 +129,6 @@ func (h *DavServer) invalidateRequestResolution(r *http.Request) error {
 	return h.resolvePrimaryMemberName(r)
 }
 
-// writeRetryResolutionFailure answers a retried request whose Request-URI no
-// longer resolves: its collection went away or became ambiguous meanwhile.
-func writeRetryResolutionFailure(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		http.Error(w, "collection not found", http.StatusNotFound)
-	case errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
-		http.Error(w, "ambiguous collection path", http.StatusConflict)
-	default:
-		writeServerFailure(w, err, "failed to resolve resource")
-	}
-}
-
 // retriedMember resolves cleanPath, a retried write's Request-URI, again
 // through parse after the store refused the write with
 // store.ErrResourceStateChanged, and returns the member name it now names in
@@ -165,7 +151,7 @@ func (h *DavServer) retriedMember(w http.ResponseWriter, r *http.Request, user *
 	}
 	currentID, name, _, err := parse(r.Context(), user, cleanPath)
 	if err != nil {
-		writeRetryResolutionFailure(w, err)
+		writeResolutionError(w, err, "failed to resolve resource")
 		return "", false
 	}
 	if currentID != collectionID {

@@ -60,13 +60,13 @@ func parseLockTimeout(header string) int {
 func parseLockDepth(header string) (string, error) {
 	depth := strings.ToLower(strings.TrimSpace(header))
 	if depth == "" {
-		return "infinity", nil
+		return depthInfinity, nil
 	}
 	switch depth {
-	case "0", "infinity":
+	case "0", depthInfinity:
 		return depth, nil
 	default:
-		return "", fmt.Errorf("invalid lock depth")
+		return "", errors.New("invalid lock depth")
 	}
 }
 
@@ -81,15 +81,7 @@ func (h *DavServer) lock(w http.ResponseWriter, r *http.Request) {
 	cleanPath := path.Clean(r.URL.Path)
 	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousAddressBook) || errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to resolve path")
+		writeResolutionError(w, err, "failed to resolve path")
 		return
 	}
 	depth, err := parseLockDepth(r.Header.Get("Depth"))
@@ -302,7 +294,7 @@ func lockScopeIncludes(lock *store.Lock, canonicalPath string) bool {
 		return true
 	}
 	root := strings.TrimSuffix(cleanDAVPath(lock.ResourcePath), "/")
-	return lock.Depth == "infinity" && strings.HasPrefix(cleanDAVPath(canonicalPath), root+"/")
+	return lock.Depth == depthInfinity && strings.HasPrefix(cleanDAVPath(canonicalPath), root+"/")
 }
 
 // ownLockRootedAt returns an unexpired lock of user's rooted at canonicalPath
@@ -352,7 +344,7 @@ func (h *DavServer) populateLockExpectation(ctx context.Context, user *store.Use
 		if _, err := h.getCalendar(ctx, calendarID); err != nil {
 			return err
 		}
-		lock.ExpectedCollection = "calendar"
+		lock.ExpectedCollection = store.CollectionKindCalendar
 		lock.ExpectedCollectionID = calendarID
 		if target.Resource {
 			lock.ExpectedResourceState = resourceState
@@ -368,7 +360,7 @@ func (h *DavServer) populateLockExpectation(ctx context.Context, user *store.Use
 		if _, err := h.getAddressBook(ctx, addressBookID); err != nil {
 			return err
 		}
-		lock.ExpectedCollection = "addressbook"
+		lock.ExpectedCollection = store.CollectionKindAddressBook
 		lock.ExpectedCollectionID = addressBookID
 		if target.Resource {
 			lock.ExpectedResourceState = resourceState
@@ -389,8 +381,7 @@ func writeLockResponse(w http.ResponseWriter, lock *store.Lock, status int) {
 		LockDiscovery: &lockDiscoveryProp{ActiveLocks: []activeLock{activeLockFromStoreLock(lock, true)}},
 	}
 
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(status)
+	startXML(w, status)
 	_ = xml.NewEncoder(w).Encode(resp)
 }
 
@@ -412,15 +403,7 @@ func (h *DavServer) unlock(w http.ResponseWriter, r *http.Request) {
 	cleanPath := path.Clean(r.URL.Path)
 	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousAddressBook) || errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to resolve path")
+		writeResolutionError(w, err, "failed to resolve path")
 		return
 	}
 	lock, err := h.store.Locks.GetByToken(r.Context(), token)

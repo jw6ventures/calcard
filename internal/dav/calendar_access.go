@@ -579,8 +579,8 @@ func (h *DavServer) loadCalendarByName(ctx context.Context, user *store.User, na
 		binding := segmentBinding(user, accessible[i], name)
 		switch {
 		case binding < best:
-			copy := accessible[i]
-			match, best, ambiguous = &copy, binding, false
+			candidate := accessible[i]
+			match, best, ambiguous = &candidate, binding, false
 		case binding == best && binding != bindingNone:
 			ambiguous = true
 		}

@@ -56,18 +56,6 @@ func calendarAcceptsComponents(cal *store.CalendarAccess, components []calendarT
 	return true
 }
 
-var allowedCalendarComponents = map[string]struct{}{
-	"VCALENDAR": {},
-	"VEVENT":    {},
-	"VTODO":     {},
-	"VJOURNAL":  {},
-	"VFREEBUSY": {},
-	"VTIMEZONE": {},
-	"STANDARD":  {},
-	"DAYLIGHT":  {},
-	"VALARM":    {},
-}
-
 func (h *DavServer) put(w http.ResponseWriter, r *http.Request) {
 	h.logger().Trace("Put", "PUT %s", r.URL.Path)
 	user, ok := auth.UserFromContext(r.Context())
@@ -90,15 +78,7 @@ func (h *DavServer) put(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if calendarID, resourceUID, matched, err := h.parseCalendarResourcePath(r.Context(), user, cleanPath); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "calendar not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousCalendar) {
-			http.Error(w, "ambiguous calendar path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to load calendar")
+		writeResolutionError(w, err, "failed to load calendar")
 		return
 	} else if matched {
 		h.putCalendarObject(w, r, user, calendarID, resourceUID, cleanPath)
@@ -106,15 +86,7 @@ func (h *DavServer) put(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(r.Context(), user, cleanPath); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "address book not found", http.StatusNotFound)
-			return
-		}
-		if errors.Is(err, errAmbiguousAddressBook) {
-			http.Error(w, "ambiguous address book path", http.StatusConflict)
-			return
-		}
-		writeServerFailure(w, err, "failed to load address book")
+		writeResolutionError(w, err, "failed to load address book")
 		return
 	} else if matched {
 		h.putContact(w, r, user, addressBookID, resourceName, cleanPath)
@@ -159,9 +131,9 @@ func readPutBody(w http.ResponseWriter, r *http.Request, domain davPathDomain) (
 		switch domain {
 		case davPathCalendar:
 			// §1.3: a body over the limit fails however often it is resubmitted.
-			writeCalDAVError(w, http.StatusForbidden, "max-resource-size")
+			writeCalDAVError(w, http.StatusForbidden, conditionMaxResourceSize)
 		case davPathAddressBook:
-			writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, "max-resource-size")
+			writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, conditionMaxResourceSize)
 		default:
 			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		}
@@ -210,7 +182,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	// application accept US-ASCII, its subset.
 	if !missingContentType && (!mediaTypeAdvertised(contentType, "text/calendar", calendarDataVersions) ||
 		!declaresCharset(contentType, "utf-8", "us-ascii")) {
-		writeCalDAVError(w, http.StatusForbidden, "supported-calendar-data")
+		writeCalDAVError(w, http.StatusForbidden, conditionSupportedCalendarData)
 		return
 	}
 
@@ -221,7 +193,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	}
 
 	if missingContentType {
-		writeCalDAVError(w, http.StatusForbidden, "supported-calendar-data")
+		writeCalDAVError(w, http.StatusForbidden, conditionSupportedCalendarData)
 		return
 	}
 
@@ -244,7 +216,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	uid := validated.UID
 	resourceName := resourceUID
 	if !storableMemberName(resourceName) {
-		writeCalDAVError(w, http.StatusForbidden, "valid-calendar-object-resource")
+		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
 		return
 	}
 	if existingByResource == nil && !h.requireLock(w, r, path.Dir(cleanPath), "resource is locked") {
@@ -313,7 +285,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 			return
 		}
 		if !calendarAcceptsComponents(currentCal, validated.Analysis.Components) {
-			writeCalDAVError(w, http.StatusForbidden, "supported-calendar-component")
+			writeCalDAVError(w, http.StatusForbidden, conditionSupportedCalendarComponent)
 			return
 		}
 		if current == nil && !h.requireLock(w, r, path.Dir(cleanPath), "resource is locked") {
@@ -348,7 +320,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
 		return
 	case errors.Is(err, store.ErrLockConflict):
-		http.Error(w, "resource is locked", http.StatusLocked)
+		writeLocked(w)
 		return
 	case errors.Is(err, store.ErrConflict):
 		h.logger().Error("Put", "calendar object store conflict did not identify a resource for %q in calendar %d", uid, calendarID)
@@ -493,12 +465,12 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 	// RFC 6350 §10.1: a charset other than UTF-8 MUST NOT be used.
 	if contentType != "" && (!mediaTypeAdvertised(contentType, "text/vcard", addressDataVersions) ||
 		!declaresCharset(contentType, "utf-8")) {
-		writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, "supported-address-data")
+		writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, conditionSupportedAddressData)
 		return
 	}
 	submitted := string(body)
 	if !storableContentLines(ical.UnfoldLines(submitted)) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
 	// The card is stored without a leading byte order mark, as calendar data
@@ -517,19 +489,19 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 	}
 
 	if err := h.validateVCard(req.bodyText); err != nil || !cardMatchesDeclaredVersion(contentType, req.bodyText) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
 
 	uid, err := extractUIDFromVCard(req.bodyText)
 	if err != nil {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
 	req.uid = uid
 
 	if !storableMemberName(resourceName) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
 	h.putContactWithRetry(w, r, user, req, aclGuard, existingByName, maxResourceStateRetries)
@@ -675,7 +647,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
 		return
 	case errors.Is(err, store.ErrLockConflict):
-		http.Error(w, "resource is locked", http.StatusLocked)
+		writeLocked(w)
 		return
 	case err != nil:
 		h.logger().Error("Put", "failed to save contact %q in address book %d: %v", req.uid, req.addressBookID, err)

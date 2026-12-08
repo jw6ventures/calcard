@@ -1,9 +1,9 @@
 package dav
 
 import (
-	"fmt"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -12,9 +12,16 @@ import (
 // Collection URL prefixes for the default DAV modules. Used by the shared
 // path/ACL helpers below so calendar and address-book code stays in lockstep.
 const (
+	davRootPath       = "/dav"
+	principalPrefix   = "/dav/principals"
 	calendarPrefix    = "/dav/calendars"
 	addressBookPrefix = "/dav/addressbooks"
 )
+
+// isDAVRootPath reports whether cleanPath is the service root or one of the three collection roots.
+func isDAVRootPath(cleanPath string) bool {
+	return cleanPath == davRootPath || cleanPath == principalPrefix || cleanPath == calendarPrefix || cleanPath == addressBookPrefix
+}
 
 // collectionPathForPrefix reduces a resource path to its owning collection path
 // (e.g. "/dav/calendars/12/foo.ics" -> "/dav/calendars/12"). Paths outside the
@@ -34,7 +41,7 @@ func collectionPathForPrefix(cleanPath, prefix string) string {
 
 // collectionResourcePath builds the canonical path of a collection by ID.
 func collectionResourcePath(prefix string, id int64) string {
-	return path.Join(prefix, fmt.Sprint(id))
+	return path.Join(prefix, strconv.FormatInt(id, 10))
 }
 
 func calendarCollectionPath(cleanPath string) string {

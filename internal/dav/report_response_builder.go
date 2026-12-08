@@ -3,13 +3,12 @@ package dav
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
 func calendarResourceResponsesFilteredLimit(base string, events []store.Event, projection calendarDataProjection, limit int) []response {
-	baseHref := strings.TrimSuffix(base, "/") + "/"
+	baseHref := ensureCollectionHref(base)
 	if limit <= 0 {
 		return nil
 	}
@@ -36,7 +35,7 @@ func rawCalendarResourceReportResponse(href string, event store.Event, projectio
 // data, or the 500 a projection that failed answers for that resource alone.
 func calendarDataResponse(href, etag, data string, projected bool) response {
 	if !projected {
-		return response{Href: href, Status: "HTTP/1.1 500 Internal Server Error"}
+		return response{Href: href, Status: httpStatusInternalServerError}
 	}
 	return resourceResponse(href, etagProp(etag, data, true))
 }
@@ -305,7 +304,7 @@ func (b *reportResponseBuilder) add(ctx context.Context, batch []response) error
 }
 
 func addressBookResourceResponsesLimit(base string, contacts []store.Contact, limit int) []response {
-	baseHref := strings.TrimSuffix(base, "/") + "/"
+	baseHref := ensureCollectionHref(base)
 	if limit <= 0 {
 		return nil
 	}

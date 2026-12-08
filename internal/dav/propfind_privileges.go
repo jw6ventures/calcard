@@ -3,7 +3,6 @@ package dav
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -31,57 +30,57 @@ func inheritedACLSourcePath(resourcePath string) string {
 
 func (h *DavServer) ownerPrincipalForPath(ctx context.Context, user *store.User, resourcePath string) (string, error) {
 	cleanPath := cleanDAVPath(resourcePath)
-	if strings.HasPrefix(cleanPath, "/dav/principals/") {
-		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, "/dav/principals/"), "/"), "/")[0]
+	if strings.HasPrefix(cleanPath, principalPrefix+"/") {
+		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix+"/"), "/"), "/")[0]
 		if id, err := strconv.ParseInt(segment, 10, 64); err == nil {
-			return fmt.Sprintf("/dav/principals/%d/", id), nil
+			return aclutil.PrincipalHref(id), nil
 		}
 	}
-	if strings.HasPrefix(cleanPath, "/dav/calendars/") {
+	if strings.HasPrefix(cleanPath, calendarPrefix+"/") {
 		if h == nil || h.store == nil || h.store.Calendars == nil {
-			return h.principalURL(user), nil
+			return aclutil.PrincipalHref(user.ID), nil
 		}
-		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, "/dav/calendars/"), "/"), "/")[0]
+		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, calendarPrefix+"/"), "/"), "/")[0]
 		id, ok, err := h.resolveCalendarID(ctx, user, segment)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) && user != nil {
-				return h.principalURL(user), nil
+				return aclutil.PrincipalHref(user.ID), nil
 			}
 			return "", err
 		}
 		if ok {
 			calendar, err := h.getCalendar(ctx, id)
 			if err == nil {
-				return fmt.Sprintf("/dav/principals/%d/", calendar.UserID), nil
+				return aclutil.PrincipalHref(calendar.UserID), nil
 			}
 			if !errors.Is(err, store.ErrNotFound) {
 				return "", err
 			}
 		}
 	}
-	if strings.HasPrefix(cleanPath, "/dav/addressbooks/") {
+	if strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
 		if h == nil || h.store == nil || h.store.AddressBooks == nil {
-			return h.principalURL(user), nil
+			return aclutil.PrincipalHref(user.ID), nil
 		}
-		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, "/dav/addressbooks/"), "/"), "/")[0]
+		segment := strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, addressBookPrefix+"/"), "/"), "/")[0]
 		id, ok, err := h.resolveAddressBookID(ctx, user, segment)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) && user != nil {
-				return h.principalURL(user), nil
+				return aclutil.PrincipalHref(user.ID), nil
 			}
 			return "", err
 		}
 		if ok {
 			book, err := h.getAddressBook(ctx, id)
 			if err == nil {
-				return fmt.Sprintf("/dav/principals/%d/", book.UserID), nil
+				return aclutil.PrincipalHref(book.UserID), nil
 			}
 			if !errors.Is(err, store.ErrNotFound) {
 				return "", err
 			}
 		}
 	}
-	return h.principalURL(user), nil
+	return aclutil.PrincipalHref(user.ID), nil
 }
 
 func (h *DavServer) currentUserPrivilegeSetForPath(ctx context.Context, user *store.User, resourcePath string) (*currentUserPrivilegeSet, error) {
@@ -99,7 +98,7 @@ func (h *DavServer) currentUserPrivilegeSetForPath(ctx context.Context, user *st
 			return currentUserPrivilegeSetForNames(calendarCurrentPrivilegeNames), nil
 		}
 	}
-	if strings.HasPrefix(cleanPath, "/dav/calendars/") {
+	if strings.HasPrefix(cleanPath, calendarPrefix+"/") {
 		if isBirthdayCalendarPath(ctx, cleanPath) {
 			// The birthday calendar is virtual: there is no stored calendar to
 			// resolve privileges from, so its collection and objects report the
@@ -107,7 +106,7 @@ func (h *DavServer) currentUserPrivilegeSetForPath(ctx context.Context, user *st
 			// reporting the property absent.
 			return birthdayCalendarCurrentUserPrivilegeSet(), nil
 		}
-		segment := singleCollectionSegment(cleanPath, "/dav/calendars/")
+		segment := singleCollectionSegment(cleanPath, calendarPrefix+"/")
 		if segment == "" {
 			if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == davPathCalendar && target.Resource {
 				segment = target.CollectionSegment
@@ -159,11 +158,11 @@ func (h *DavServer) currentUserPrivilegeSetForPath(ctx context.Context, user *st
 		return &currentUserPrivilegeSet{Privileges: privileges}, nil
 	}
 
-	if !strings.HasPrefix(cleanPath, "/dav/addressbooks/") {
+	if !strings.HasPrefix(cleanPath, addressBookPrefix+"/") {
 		return h.genericCurrentUserPrivilegeSet(ctx, user, cleanPath)
 	}
 
-	segment := singleCollectionSegment(cleanPath, "/dav/addressbooks/")
+	segment := singleCollectionSegment(cleanPath, addressBookPrefix+"/")
 	if segment == "" {
 		if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == davPathAddressBook && target.Resource {
 			segment = target.CollectionSegment
@@ -234,11 +233,11 @@ func (h *DavServer) genericCurrentUserPrivilegeSet(ctx context.Context, user *st
 
 func isGenericDAVPrivilegePath(resourcePath string) bool {
 	cleanPath := path.Clean(resourcePath)
-	if cleanPath == "/dav" || cleanPath == "/dav/calendars" || cleanPath == "/dav/addressbooks" || cleanPath == "/dav/principals" {
+	if isDAVRootPath(cleanPath) {
 		return true
 	}
-	if strings.HasPrefix(cleanPath, "/dav/principals/") {
-		return len(strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, "/dav/principals/"), "/"), "/")) == 1
+	if strings.HasPrefix(cleanPath, principalPrefix+"/") {
+		return len(strings.Split(strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix+"/"), "/"), "/")) == 1
 	}
 	return false
 }

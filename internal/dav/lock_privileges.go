@@ -14,9 +14,9 @@ import (
 // names both follow from one resolution of the resource the path names.
 func (h *DavServer) canLockPath(ctx context.Context, user *store.User, cleanPath string, targetExists bool) (bool, error) {
 	switch {
-	case strings.HasPrefix(cleanPath, "/dav/addressbooks/"):
+	case strings.HasPrefix(cleanPath, addressBookPrefix+"/"):
 		return h.canLockAddressBookPath(ctx, user, cleanPath, targetExists)
-	case strings.HasPrefix(cleanPath, "/dav/calendars/"):
+	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):
 		return h.canLockCalendarPath(ctx, user, cleanPath, targetExists)
 	default:
 		return false, nil
@@ -65,7 +65,7 @@ func (h *DavServer) lockTargetExists(ctx context.Context, user *store.User, clea
 // an object resource, the state a lock taken on it expects, both from one read.
 func (h *DavServer) lockTargetState(ctx context.Context, user *store.User, cleanPath string) (bool, *store.DAVResourceState, error) {
 	switch {
-	case strings.HasPrefix(cleanPath, "/dav/addressbooks/"):
+	case strings.HasPrefix(cleanPath, addressBookPrefix+"/"):
 		if addressBookID, resourceName, matched, err := h.parseAddressBookResourcePath(ctx, user, cleanPath); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return false, nil, nil
@@ -86,7 +86,7 @@ func (h *DavServer) lockTargetState(ctx context.Context, user *store.User, clean
 			return existing != nil, &state, nil
 		}
 
-		segment := singleCollectionSegment(cleanPath, "/dav/addressbooks/")
+		segment := singleCollectionSegment(cleanPath, addressBookPrefix+"/")
 		if segment == "" {
 			return false, nil, nil
 		}
@@ -95,7 +95,7 @@ func (h *DavServer) lockTargetState(ctx context.Context, user *store.User, clean
 			return false, nil, nil
 		}
 		return ok, nil, err
-	case strings.HasPrefix(cleanPath, "/dav/calendars/"):
+	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):
 		if calendarID, resourceName, matched, err := h.parseCalendarResourcePath(ctx, user, cleanPath); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return false, nil, nil
@@ -116,7 +116,7 @@ func (h *DavServer) lockTargetState(ctx context.Context, user *store.User, clean
 			return existing != nil, &state, nil
 		}
 
-		segment := singleCollectionSegment(cleanPath, "/dav/calendars/")
+		segment := singleCollectionSegment(cleanPath, calendarPrefix+"/")
 		if segment == "" {
 			return false, nil, nil
 		}
@@ -154,7 +154,7 @@ func (h *DavServer) canLockAddressBookPath(ctx context.Context, user *store.User
 		return true, nil
 	}
 
-	segment := singleCollectionSegment(cleanPath, "/dav/addressbooks/")
+	segment := singleCollectionSegment(cleanPath, addressBookPrefix+"/")
 	if segment == "" {
 		return false, nil
 	}
@@ -214,7 +214,7 @@ func (h *DavServer) canLockCalendarPath(ctx context.Context, user *store.User, c
 		return true, nil
 	}
 
-	segment := singleCollectionSegment(cleanPath, "/dav/calendars/")
+	segment := singleCollectionSegment(cleanPath, calendarPrefix+"/")
 	if segment == "" {
 		return false, nil
 	}

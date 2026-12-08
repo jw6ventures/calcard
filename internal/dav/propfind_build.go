@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 
+	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -14,7 +15,7 @@ import (
 // builders that own multi-level hierarchies additionally recurse when the
 // depth is "infinity".
 func depthIncludesChildren(depth string) bool {
-	return depth == "1" || depth == "infinity"
+	return depth == "1" || depth == depthInfinity
 }
 
 // propfindBudget is what a build charges its finished responses to. PROPFIND
@@ -118,31 +119,31 @@ func (h *DavServer) walkPropfindCandidates(ctx context.Context, reqPath, depth s
 func (b *propfindBuild) build(ctx context.Context, reqPath, depth string) ([]response, error) {
 	h, user := b.h, b.user
 	cleanPath := path.Clean(reqPath)
-	if !strings.HasPrefix(cleanPath, "/dav") {
+	if !strings.HasPrefix(cleanPath, davRootPath) {
 		return nil, http.ErrNotSupported
 	}
 
 	var responses []response
 	var err error
 	switch {
-	case cleanPath == "/dav" || cleanPath == "/dav/":
+	case cleanPath == davRootPath:
 		b.strip = func(responses []response) {
 			stripCalendarAllprop(responses)
 			stripAddressBookAllprop(responses)
 			stripPrincipalAllprop(responses)
 		}
 		responses, err = b.rootResponses(ctx, cleanPath, depth)
-	case strings.HasPrefix(cleanPath, "/dav/principals"):
+	case strings.HasPrefix(cleanPath, principalPrefix):
 		b.strip = stripPrincipalAllprop
 		responses, err = h.principalResponses(cleanPath, depth, user)
-	case strings.HasPrefix(cleanPath, "/dav/calendars"):
+	case strings.HasPrefix(cleanPath, calendarPrefix):
 		b.strip = stripCalendarAllprop
 		responses, err = b.calendarResponses(ctx, cleanPath, depth, nil)
 		responses, err = b.lockNullFallback(ctx, cleanPath, responses, err)
 		if err == nil {
 			responses, err = h.appendLockNullMembers(ctx, user, cleanPath, depth, responses)
 		}
-	case strings.HasPrefix(cleanPath, "/dav/addressbooks"):
+	case strings.HasPrefix(cleanPath, addressBookPrefix):
 		b.strip = stripAddressBookAllprop
 		responses, err = b.addressBookResponses(ctx, cleanPath, depth, nil)
 		responses, err = b.lockNullFallback(ctx, cleanPath, responses, err)
@@ -179,33 +180,33 @@ func (b *propfindBuild) build(ctx context.Context, reqPath, depth string) ([]res
 // rootResponses builds the DAV root and, by depth, what lies below it.
 func (b *propfindBuild) rootResponses(ctx context.Context, cleanPath, depth string) ([]response, error) {
 	h, user := b.h, b.user
-	principalHref := h.principalURL(user)
+	principalHref := aclutil.PrincipalHref(user.ID)
 	res := []response{rootCollectionResponse(ensureCollectionHref(cleanPath), principalHref)}
 	switch depth {
 	case "1":
 		res = h.appendMultistatusResponses(res, []response{
-			collectionResponse(ensureCollectionHref("/dav/calendars"), "Calendars"),
-			collectionResponse(ensureCollectionHref("/dav/addressbooks"), "Address Books"),
+			collectionResponse(ensureCollectionHref(calendarPrefix), "Calendars"),
+			collectionResponse(ensureCollectionHref(addressBookPrefix), "Address Books"),
 			principalResponse(ensureCollectionHref(principalHref), user),
 		})
-	case "infinity":
+	case depthInfinity:
 		// Recurse into each home set; their builders emit the collection
 		// response followed by every member.
 		var err error
-		res, err = b.calendarResponses(ctx, "/dav/calendars", depth, res)
+		res, err = b.calendarResponses(ctx, calendarPrefix, depth, res)
 		if err != nil {
 			return nil, err
 		}
-		res, err = h.appendLockNullMembers(ctx, user, "/dav/calendars", depth, res)
+		res, err = h.appendLockNullMembers(ctx, user, calendarPrefix, depth, res)
 		if err != nil {
 			return nil, err
 		}
 		if !h.multistatusBuildComplete(res) {
-			res, err = b.addressBookResponses(ctx, "/dav/addressbooks", depth, res)
+			res, err = b.addressBookResponses(ctx, addressBookPrefix, depth, res)
 			if err != nil {
 				return nil, err
 			}
-			res, err = h.appendLockNullMembers(ctx, user, "/dav/addressbooks", depth, res)
+			res, err = h.appendLockNullMembers(ctx, user, addressBookPrefix, depth, res)
 			if err != nil {
 				return nil, err
 			}

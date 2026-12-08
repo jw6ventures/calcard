@@ -19,7 +19,7 @@ type freeBusyQueryRequest struct {
 }
 
 func parseFreeBusyQueryRequest(body []byte) (*freeBusyQueryRequest, *reportGrammarFault) {
-	decoder, start, fault := openReportBody(body, calDAVQName("free-busy-query"))
+	decoder, start, fault := openReportBody(body, calDAVQName(reportNameFreeBusyQuery))
 	if fault != nil {
 		return nil, fault
 	}
@@ -60,7 +60,7 @@ func parseFreeBusyQueryRequest(body []byte) (*freeBusyQueryRequest, *reportGramm
 // refused on an object-resource Request-URI before this is reached, so a
 // collection is the only target here.
 func freeBusyExcludedByDepth(r *http.Request, report reportRequest) bool {
-	if report.XMLName.Local != "free-busy-query" {
+	if report.XMLName.Local != reportNameFreeBusyQuery {
 		return false
 	}
 	depth, ok := reportDepth(r)

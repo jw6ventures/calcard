@@ -372,13 +372,13 @@ func registryPrefixMatch(requestPath, prefix string) bool {
 func isDefaultDAVPath(requestPath string) bool {
 	requestPath = normalizeRegistryPrefix(requestPath)
 	switch {
-	case requestPath == "/dav":
+	case requestPath == davRootPath:
 		return true
-	case registryPrefixMatch(requestPath, "/dav/principals"):
+	case registryPrefixMatch(requestPath, principalPrefix):
 		return true
-	case registryPrefixMatch(requestPath, "/dav/calendars"):
+	case registryPrefixMatch(requestPath, calendarPrefix):
 		return true
-	case registryPrefixMatch(requestPath, "/dav/addressbooks"):
+	case registryPrefixMatch(requestPath, addressBookPrefix):
 		return true
 	default:
 		return false
@@ -387,9 +387,9 @@ func isDefaultDAVPath(requestPath string) bool {
 
 func isCoreReportName(reportName string) bool {
 	switch strings.TrimSpace(reportName) {
-	case "calendar-query", "calendar-multiget", "free-busy-query",
-		"addressbook-query", "addressbook-multiget",
-		"sync-collection", "expand-property":
+	case reportNameCalendarQuery, reportNameCalendarMultiget, reportNameFreeBusyQuery,
+		reportNameAddressbookQuery, reportNameAddressbookMultiget,
+		reportNameSyncCollection, reportNameExpandProperty:
 		return true
 	default:
 		return false
@@ -399,7 +399,7 @@ func isCoreReportName(reportName string) bool {
 func isCoreDAVMethod(method string) bool {
 	switch strings.ToUpper(strings.TrimSpace(method)) {
 	case http.MethodHead, http.MethodGet, http.MethodOptions, http.MethodPut, http.MethodDelete,
-		"PROPFIND", "PROPPATCH", "MKCOL", "MKCALENDAR", "REPORT", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL":
+		methodPropfind, methodProppatch, methodMkcol, methodMkcalendar, methodReport, methodCopy, methodMove, methodLock, methodUnlock, methodACL:
 		return true
 	default:
 		return false

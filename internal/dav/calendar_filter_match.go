@@ -237,7 +237,7 @@ func calendarTextMatchValue(property *icalProperty) string {
 	if calendarTextProperties.contains(property.name) {
 		return ical.UnescapeText(property.value)
 	}
-	if _, standard := knownICalendarProperties[property.name]; !standard {
+	if !knownICalendarProperties.contains(property.name) {
 		return ical.UnescapeText(property.value)
 	}
 	return property.value

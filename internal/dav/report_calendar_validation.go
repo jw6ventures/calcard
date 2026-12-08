@@ -77,9 +77,9 @@ func reportTimeRangeDateLimitFault(filter *calFilter, tr *timeRange, calData *ca
 	exceeds := func(instant time.Time) string {
 		switch {
 		case instant.Before(minTime):
-			return "min-date-time"
+			return conditionMinDateTime
 		case instant.After(maxTime):
-			return "max-date-time"
+			return conditionMaxDateTime
 		default:
 			return ""
 		}

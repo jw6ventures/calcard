@@ -15,7 +15,7 @@ func (h *DavServer) canReadObjectAt(ctx context.Context, user *store.User, clean
 	case err == nil:
 		return true, nil
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, errForbidden),
-		errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
+		isAmbiguousCollection(err):
 		return false, nil
 	default:
 		return false, err

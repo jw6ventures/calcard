@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/jw6ventures/calcard/internal/config"
 )
 
 const (
@@ -132,16 +134,8 @@ func (h *DavServer) checkReportBodyLimits(body []byte) *reportGrammarFault {
 }
 
 func (h *DavServer) cardDAVQueryLimits() (int, int) {
-	queryBytes, properties := defaultMaxCardDAVQueryBytes, defaultMaxAddressDataProperties
-	if h != nil && h.cfg != nil {
-		if h.cfg.DAV.MaxCardDAVQueryBytes > 0 {
-			queryBytes = h.cfg.DAV.MaxCardDAVQueryBytes
-		}
-		if h.cfg.DAV.MaxAddressDataProperties > 0 {
-			properties = h.cfg.DAV.MaxAddressDataProperties
-		}
-	}
-	return queryBytes, properties
+	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxCardDAVQueryBytes }, defaultMaxCardDAVQueryBytes),
+		h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxAddressDataProperties }, defaultMaxAddressDataProperties)
 }
 
 // isReportFilterName reports whether name is one of the two REPORT filter
@@ -168,15 +162,9 @@ func filterBudgetFault(namespace, reason string) *reportGrammarFault {
 }
 
 func (h *DavServer) reportElementDepthLimit() int {
-	if h != nil && h.cfg != nil && h.cfg.DAV.MaxReportElementDepth > 0 {
-		return h.cfg.DAV.MaxReportElementDepth
-	}
-	return defaultMaxReportElementDepth
+	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxReportElementDepth }, defaultMaxReportElementDepth)
 }
 
 func (h *DavServer) filterElementLimit() int {
-	if h != nil && h.cfg != nil && h.cfg.DAV.MaxFilterElements > 0 {
-		return h.cfg.DAV.MaxFilterElements
-	}
-	return defaultMaxFilterElements
+	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxFilterElements }, defaultMaxFilterElements)
 }

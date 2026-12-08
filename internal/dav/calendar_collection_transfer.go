@@ -20,7 +20,7 @@ func (h *DavServer) copyCalendarCollection(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *DavServer) moveCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, sourcePath, destinationPath string, overwrite bool) {
-	h.transferCalendarCollection(w, r, user, sourceSegment, sourcePath, destinationPath, "infinity", overwrite, store.CalendarCollectionMove)
+	h.transferCalendarCollection(w, r, user, sourceSegment, sourcePath, destinationPath, depthInfinity, overwrite, store.CalendarCollectionMove)
 }
 
 func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, sourcePath, destinationPath, depth string, overwrite bool, operation store.CalendarCollectionTransferOperation) {
@@ -70,7 +70,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	} else {
 		calendar, loadErr := h.getCalendar(r.Context(), sourceID)
 		if loadErr != nil {
-			writeSourceResolutionError(w, loadErr)
+			writeResolutionError(w, loadErr, "failed to resolve source")
 			return
 		}
 		source = &store.CalendarAccess{Calendar: *calendar}
@@ -145,7 +145,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	for _, root := range replacedRoots {
 		lockedBelow, err := h.lockedPathsBelow(r.Context(), root)
 		if err != nil {
-			writeLockStateError(w, err)
+			writeResolutionError(w, err, "failed to verify lock state")
 			return
 		}
 		lockPaths = append(lockPaths, lockedBelow...)
@@ -153,7 +153,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 	if !h.requireLocks(w, r, "resource is locked", lockPaths...) {
 		return
 	}
-	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken("cal", source.ID, source.UpdatedAt))) {
+	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt))) {
 		return
 	}
 
@@ -218,7 +218,7 @@ func (h *DavServer) transferCalendarCollectionWithRetry(w http.ResponseWriter, r
 		case errors.Is(err, store.ErrResourceStateChanged):
 			http.Error(w, "collection changed while transferring; retry the request", http.StatusConflict)
 		case errors.Is(err, store.ErrLockConflict):
-			http.Error(w, "resource is locked", http.StatusLocked)
+			writeLocked(w)
 		case errors.Is(err, store.ErrConflict):
 			http.Error(w, "destination conflict", http.StatusConflict)
 		case errors.Is(err, store.ErrDeadPropertyQuota):
@@ -291,12 +291,12 @@ func (h *DavServer) ownedCalendarAtDestination(r *http.Request, user *store.User
 	var match *store.Calendar
 	for i := range calendars {
 		calendar := &calendars[i]
-		if calendar.Slug != nil && strings.EqualFold(*calendar.Slug, slug) || calendar.Slug == nil && strings.EqualFold(calendar.Name, slug) {
+		if (calendar.Slug != nil && strings.EqualFold(*calendar.Slug, slug)) || (calendar.Slug == nil && strings.EqualFold(calendar.Name, slug)) {
 			if match != nil {
 				return nil, errAmbiguousCalendar
 			}
-			copy := *calendar
-			match = &copy
+			matched := *calendar
+			match = &matched
 		}
 	}
 	return match, nil
@@ -408,7 +408,7 @@ func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.
 			// A member refused once the transfer's work ran out was not
 			// shown invalid; it is one this transfer cannot afford to
 			// validate, which max-instances names.
-			fault = &calendarObjectFault{status: http.StatusForbidden, conditions: []string{"max-instances"}}
+			fault = forbiddenFault(conditionMaxInstances)
 		}
 		if fault != nil {
 			failures = append(failures, calendarCollectionMemberFailure{href: calendarObjectConflictHref(source.ID, event), fault: fault})
@@ -436,8 +436,7 @@ func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.
 // Nothing has been written when this is reached, so the listed failures are the
 // whole outcome rather than a partial result to undo.
 func writeCalendarCollectionMemberFailures(w http.ResponseWriter, failures []calendarCollectionMemberFailure) {
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusMultiStatus)
+	startXML(w, http.StatusMultiStatus)
 	_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">`)
 	for _, failure := range failures {
 		var href strings.Builder

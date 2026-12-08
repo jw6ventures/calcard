@@ -21,15 +21,15 @@ var errCrossAuthorityDestination = errors.New("destination is on another server"
 func (h *DavServer) parseDestinationHeader(r *http.Request) (string, bool, error) {
 	dest := r.Header.Get("Destination")
 	if dest == "" {
-		return "", false, fmt.Errorf("missing Destination header")
+		return "", false, errors.New("missing Destination header")
 	}
 
 	u, err := url.ParseRequestURI(dest)
 	if err != nil {
-		return "", false, fmt.Errorf("invalid Destination URL")
+		return "", false, errors.New("invalid Destination URL")
 	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", false, fmt.Errorf("invalid Destination URL")
+		return "", false, errors.New("invalid Destination URL")
 	}
 	// The authority is checked whether or not a scheme is present. A
 	// protocol-relative "//authority/path" names another server just as an
@@ -52,7 +52,7 @@ func (h *DavServer) parseDestinationHeader(r *http.Request) (string, bool, error
 			return "", false, errCrossAuthorityDestination
 		}
 		if rawAuthority == "" {
-			return "", false, fmt.Errorf("invalid Destination URL")
+			return "", false, errors.New("invalid Destination URL")
 		}
 		if !h.isLocalOrigin(r, scheme, rawAuthority) {
 			return "", false, errCrossAuthorityDestination
@@ -60,17 +60,17 @@ func (h *DavServer) parseDestinationHeader(r *http.Request) (string, bool, error
 	}
 	for _, segment := range strings.Split(rawPath, "/") {
 		if segment == "." || segment == ".." || strings.Contains(strings.ToLower(segment), "%2f") || strings.Contains(strings.ToLower(segment), "%5c") {
-			return "", false, fmt.Errorf("invalid Destination URL")
+			return "", false, errors.New("invalid Destination URL")
 		}
 	}
 
 	unescapedPath, err := url.PathUnescape(rawPath)
 	if err != nil {
-		return "", false, fmt.Errorf("invalid Destination URL")
+		return "", false, errors.New("invalid Destination URL")
 	}
 	destPath := path.Clean(unescapedPath)
-	if !strings.HasPrefix(destPath, "/dav/") {
-		return "", false, fmt.Errorf("destination outside DAV namespace")
+	if !strings.HasPrefix(destPath, davRootPath+"/") {
+		return "", false, errors.New("destination outside DAV namespace")
 	}
 
 	overwrite := true
@@ -79,7 +79,7 @@ func (h *DavServer) parseDestinationHeader(r *http.Request) (string, bool, error
 	case "F":
 		overwrite = false
 	default:
-		return "", false, fmt.Errorf("invalid Overwrite header")
+		return "", false, errors.New("invalid Overwrite header")
 	}
 
 	return destPath, overwrite, nil
@@ -122,20 +122,6 @@ func (h *DavServer) prefetchCopyMoveLocks(r *http.Request, srcPath, destPath str
 	return r.WithContext(withLockBatchIndex(r.Context(), newLockBatchIndex(union, locks)))
 }
 
-// writeSourceResolutionError maps COPY/MOVE source-path resolution failures to
-// the same statuses PUT/DELETE/GET use, instead of flattening them all to 404.
-func writeSourceResolutionError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errAmbiguousCalendar) || errors.Is(err, errAmbiguousAddressBook) {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		http.Error(w, "source not found", http.StatusNotFound)
-		return
-	}
-	writeServerFailure(w, err, "failed to resolve source")
-}
-
 func (h *DavServer) copy(w http.ResponseWriter, r *http.Request) {
 	h.logger().Trace("Copy", "COPY %s -> %s", r.URL.Path, r.Header.Get("Destination"))
 	user, ok := auth.UserFromContext(r.Context())
@@ -173,7 +159,7 @@ func (h *DavServer) copy(w http.ResponseWriter, r *http.Request) {
 	r = h.prefetchCopyMoveLocks(r, srcPath, destPath)
 
 	if srcCalID, srcUID, srcMatched, err := h.parseCalendarResourcePath(r.Context(), user, srcPath); err != nil {
-		writeSourceResolutionError(w, err)
+		writeResolutionError(w, err, "failed to resolve source")
 		return
 	} else if srcMatched && srcUID != "" {
 		h.copyCalendarEvent(w, r, user, srcCalID, srcUID, destPath, overwrite)
@@ -181,7 +167,7 @@ func (h *DavServer) copy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if srcBookID, srcUID, srcMatched, err := h.parseAddressBookResourcePath(r.Context(), user, srcPath); err != nil {
-		writeSourceResolutionError(w, err)
+		writeResolutionError(w, err, "failed to resolve source")
 		return
 	} else if srcMatched && srcUID != "" {
 		h.copyContact(w, r, user, srcBookID, srcUID, destPath, overwrite)
@@ -227,7 +213,7 @@ func (h *DavServer) copyCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if destinationNameRefused(destResourceName, eventResourceName(*src)) {
-		writeCalDAVError(w, http.StatusForbidden, "valid-calendar-object-resource")
+		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
 		return
 	}
 
@@ -404,7 +390,7 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if destinationNameRefused(destResourceName, contactResourceName(*src)) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
 	destBook, err := h.getAddressBook(r.Context(), destBookID)
@@ -429,7 +415,7 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if int64(len(src.RawVCard)) > maxDAVBodyBytes {
-		writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, "max-resource-size")
+		writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, conditionMaxResourceSize)
 		return
 	}
 	sameResource := srcBookID == destBookID && contactResourceName(*src) == destResourceName
@@ -490,7 +476,7 @@ func (h *DavServer) copyContactWithRetry(w http.ResponseWriter, r *http.Request,
 		expected, lockPreconditions)
 	if err != nil {
 		if errors.Is(err, store.ErrLockConflict) {
-			http.Error(w, "resource is locked", http.StatusLocked)
+			writeLocked(w)
 			return
 		}
 		if errors.Is(err, store.ErrConflict) {
@@ -567,7 +553,7 @@ func (h *DavServer) move(w http.ResponseWriter, r *http.Request) {
 	r = h.prefetchCopyMoveLocks(r, srcPath, destPath)
 
 	if srcCalID, srcUID, srcMatched, err := h.parseCalendarResourcePath(r.Context(), user, srcPath); err != nil {
-		writeSourceResolutionError(w, err)
+		writeResolutionError(w, err, "failed to resolve source")
 		return
 	} else if srcMatched && srcUID != "" {
 		h.moveCalendarEvent(w, r, user, srcCalID, srcUID, destPath, overwrite)
@@ -575,7 +561,7 @@ func (h *DavServer) move(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if srcBookID, srcUID, srcMatched, err := h.parseAddressBookResourcePath(r.Context(), user, srcPath); err != nil {
-		writeSourceResolutionError(w, err)
+		writeResolutionError(w, err, "failed to resolve source")
 		return
 	} else if srcMatched && srcUID != "" {
 		h.moveContact(w, r, user, srcBookID, srcUID, destPath, overwrite)
@@ -588,18 +574,18 @@ func (h *DavServer) move(w http.ResponseWriter, r *http.Request) {
 func calendarCollectionCopyDepth(r *http.Request) (string, error) {
 	depth := strings.TrimSpace(r.Header.Get("Depth"))
 	if depth == "" {
-		return "infinity", nil
+		return depthInfinity, nil
 	}
-	if depth != "0" && !strings.EqualFold(depth, "infinity") {
-		return "", fmt.Errorf("calendar collection COPY Depth must be 0 or infinity")
+	if depth != "0" && !strings.EqualFold(depth, depthInfinity) {
+		return "", errors.New("calendar collection COPY Depth must be 0 or infinity")
 	}
 	return strings.ToLower(depth), nil
 }
 
 func calendarCollectionMoveDepth(r *http.Request) error {
 	depth := strings.TrimSpace(r.Header.Get("Depth"))
-	if depth != "" && !strings.EqualFold(depth, "infinity") {
-		return fmt.Errorf("calendar collection MOVE Depth must be infinity")
+	if depth != "" && !strings.EqualFold(depth, depthInfinity) {
+		return errors.New("calendar collection MOVE Depth must be infinity")
 	}
 	return nil
 }
@@ -621,7 +607,7 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 			http.Error(w, "source not found", http.StatusNotFound)
 			return
 		}
-		writeSourceResolutionError(w, err)
+		writeResolutionError(w, err, "failed to resolve source")
 		return
 	}
 	srcCal := &srcAccess.Calendar
@@ -654,7 +640,7 @@ func (h *DavServer) moveCalendarEventWithRetry(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if destinationNameRefused(destResourceName, eventResourceName(*src)) {
-		writeCalDAVError(w, http.StatusForbidden, "valid-calendar-object-resource")
+		writeCalDAVError(w, http.StatusForbidden, conditionValidCalendarObjectResource)
 		return
 	}
 
@@ -786,7 +772,7 @@ func (h *DavServer) writeCalendarTransferError(w http.ResponseWriter, r *http.Re
 		http.Error(w, "resource changed while transferring; retry the request", http.StatusConflict)
 		return true
 	case errors.Is(err, store.ErrLockConflict):
-		http.Error(w, "resource is locked", http.StatusLocked)
+		writeLocked(w)
 		return true
 	case errors.Is(err, store.ErrConflict):
 		h.writeCalendarCopyMoveConflict(w, r, calendarID, resourceName, uid)
@@ -874,7 +860,7 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if destinationNameRefused(destResourceName, contactResourceName(*src)) {
-		writeCardDAVPrecondition(w, http.StatusBadRequest, "valid-address-data")
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
 	destBook, err := h.getAddressBook(r.Context(), destBookID)
@@ -898,7 +884,7 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if int64(len(src.RawVCard)) > maxDAVBodyBytes {
-		writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, "max-resource-size")
+		writeCardDAVPrecondition(w, http.StatusRequestEntityTooLarge, conditionMaxResourceSize)
 		return
 	}
 	sameResource := srcBookID == destBookID && contactResourceName(*src) == destResourceName
@@ -951,7 +937,7 @@ func (h *DavServer) moveContactWithRetry(w http.ResponseWriter, r *http.Request,
 	if err := h.store.MoveContactAndState(r.Context(), srcBookID, destBookID, src.UID, destResourceName, fromStatePath, toStatePath, replacedUID,
 		expected, lockPreconditions); err != nil {
 		if errors.Is(err, store.ErrLockConflict) {
-			http.Error(w, "resource is locked", http.StatusLocked)
+			writeLocked(w)
 			return
 		}
 		if errors.Is(err, store.ErrConflict) {

@@ -41,7 +41,7 @@ func validCalendarTimezoneComponentProperties(component *icalComponent) bool {
 
 	for name, properties := range component.propertyLines {
 		if _, ok := allowed[name]; !ok {
-			if _, standard := knownICalendarProperties[name]; standard {
+			if knownICalendarProperties.contains(name) {
 				return false
 			}
 		}
@@ -111,7 +111,7 @@ func validTimezonePropertyParameters(property icalProperty) bool {
 		if _, allowed := allowedParameters[name]; allowed {
 			continue
 		}
-		if _, standard := knownICalendarParameters[name]; standard {
+		if knownICalendarParameters.contains(name) {
 			return false
 		}
 	}

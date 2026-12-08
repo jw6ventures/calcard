@@ -77,8 +77,8 @@ func (s *davRequestState) putCalendar(calendar *store.Calendar) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	copy := *calendar
-	s.calendars[calendar.ID] = &copy
+	stored := *calendar
+	s.calendars[calendar.ID] = &stored
 }
 
 // memoizedCalendarAccess returns the memoized resolution for key; a nil access
@@ -93,8 +93,8 @@ func (s *davRequestState) memoizedCalendarAccess(key calendarAccessKey) (*store.
 	if access == nil {
 		return nil, ok
 	}
-	copy := *access
-	return &copy, ok
+	stored := *access
+	return &stored, ok
 }
 
 func (s *davRequestState) memoizeCalendarAccess(key calendarAccessKey, access *store.CalendarAccess) {
@@ -107,8 +107,8 @@ func (s *davRequestState) memoizeCalendarAccess(key calendarAccessKey, access *s
 		s.calendarAccess[key] = nil
 		return
 	}
-	copy := *access
-	s.calendarAccess[key] = &copy
+	stored := *access
+	s.calendarAccess[key] = &stored
 }
 
 func (s *davRequestState) addressBook(id int64) (*store.AddressBook, bool) {
@@ -127,8 +127,8 @@ func (s *davRequestState) putAddressBook(book *store.AddressBook) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	copy := *book
-	s.addressBooks[book.ID] = &copy
+	stored := *book
+	s.addressBooks[book.ID] = &stored
 }
 
 func davRequestStateFromContext(ctx context.Context) *davRequestState {
@@ -209,8 +209,8 @@ func (s *davRequestState) setPrimaryDAVTarget(target davTarget) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	copy := target
-	s.primaryTarget = &copy
+	stored := target
+	s.primaryTarget = &stored
 }
 
 func (s *davRequestState) primaryDAVTarget(cleanPath string) (davTarget, bool) {

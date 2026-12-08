@@ -2,6 +2,7 @@ package dav
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -70,7 +71,7 @@ func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove
 		switch token := token.(type) {
 		case xml.StartElement:
 			if seenProp || token.Name.Space != "DAV:" || token.Name.Local != "prop" {
-				return instruction, fmt.Errorf("PROPPATCH instruction must contain one DAV:prop")
+				return instruction, errors.New("PROPPATCH instruction must contain one DAV:prop")
 			}
 			seenProp = true
 			properties, err := decodeProppatchProperties(dec, token, instructionLang, instructionNS)
@@ -81,10 +82,10 @@ func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove
 		case xml.EndElement:
 			if token.Name == start.Name {
 				if !seenProp {
-					return instruction, fmt.Errorf("PROPPATCH instruction is missing DAV:prop")
+					return instruction, errors.New("PROPPATCH instruction is missing DAV:prop")
 				}
 				if len(instruction.Properties) == 0 {
-					return instruction, fmt.Errorf("PROPPATCH DAV:prop is empty")
+					return instruction, errors.New("PROPPATCH DAV:prop is empty")
 				}
 				return instruction, nil
 			}
@@ -200,7 +201,7 @@ func (r *mkcalendarRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElemen
 				return fmt.Errorf("unexpected MKCALENDAR instruction %q", xmlNameString(token.Name))
 			}
 			if len(r.Instructions) != 0 {
-				return fmt.Errorf("MKCALENDAR carries more than one DAV:set")
+				return errors.New("MKCALENDAR carries more than one DAV:set")
 			}
 			instruction, err := decodeProppatchInstruction(dec, token, false, rootLang, rootNS)
 			if err != nil {
@@ -211,7 +212,7 @@ func (r *mkcalendarRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElemen
 			// The content model is element-only, so anything but whitespace
 			// between the instructions is outside the grammar.
 			if strings.TrimSpace(string(token)) != "" {
-				return fmt.Errorf("MKCALENDAR carries character data")
+				return errors.New("MKCALENDAR carries character data")
 			}
 		case xml.EndElement:
 			if token.Name == start.Name {

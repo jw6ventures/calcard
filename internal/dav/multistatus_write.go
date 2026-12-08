@@ -23,19 +23,12 @@ func newMultistatus(responses []response, syncToken string) multistatus {
 }
 
 func writeMultiStatus(w http.ResponseWriter, payload multistatus) {
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusMultiStatus)
+	startXML(w, http.StatusMultiStatus)
 	_ = xml.NewEncoder(w).Encode(payload)
 }
 
 func (h *DavServer) writeBoundedMultiStatus(w http.ResponseWriter, payload multistatus) {
 	maxResponses, maxBytes := h.multistatusLimits()
-	if maxResponses <= 0 {
-		maxResponses = defaultMaxMultistatusResponses
-	}
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxMultistatusBytes
-	}
 	if len(payload.Response) > maxResponses {
 		writeInsufficientStorage(w)
 		return
@@ -50,7 +43,6 @@ func (h *DavServer) writeBoundedMultiStatus(w http.ResponseWriter, payload multi
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusMultiStatus)
+	startXML(w, http.StatusMultiStatus)
 	_, _ = w.Write(buf.Bytes())
 }

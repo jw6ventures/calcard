@@ -111,12 +111,6 @@ type expandedReference struct {
 
 func (h *DavServer) newExpandPropertyBudget() *expandPropertyBudget {
 	maxResponses, maxBytes := h.multistatusLimits()
-	if maxResponses <= 0 {
-		maxResponses = defaultMaxMultistatusResponses
-	}
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxMultistatusBytes
-	}
 	return &expandPropertyBudget{remaining: maxResponses, octets: multistatusByteBudget{remaining: maxBytes}, sources: multistatusByteBudget{remaining: maxBytes}, referenced: make(map[expandReferenceKey]expandedReference)}
 }
 
@@ -220,7 +214,7 @@ func (r *propfindRequest) expandCustomXMLProperty(property XMLProperty) (XMLProp
 const expandPropertyMaxDepth = 5
 
 func parseExpandPropertyRequest(body []byte) (*expandPropertyRequest, error) {
-	decoder, start, fault := openReportBody(body, davQName("expand-property"))
+	decoder, start, fault := openReportBody(body, davQName(reportNameExpandProperty))
 	if fault != nil {
 		return nil, fault
 	}
@@ -310,7 +304,7 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 		switch {
 		case errors.Is(err, errMultistatusTooLarge):
 			status = http.StatusInsufficientStorage
-		case errors.Is(err, errAmbiguousCalendar) || errors.Is(err, errAmbiguousAddressBook):
+		case isAmbiguousCollection(err):
 			status = http.StatusConflict
 		case errors.Is(err, store.ErrNotFound) || errors.Is(err, http.ErrNotSupported):
 			status = http.StatusNotFound
@@ -319,7 +313,7 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	h.writeReportMultiStatus(w, r, "expand-property", responses, "")
+	h.writeReportMultiStatus(w, r, reportNameExpandProperty, responses, "")
 }
 
 // expandPropertyResponses builds the DAV:response for the resource at

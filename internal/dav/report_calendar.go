@@ -47,13 +47,13 @@ func (h *DavServer) calendarReportResponses(ctx context.Context, user *store.Use
 		request:        request,
 	}
 	switch report.XMLName.Local {
-	case "calendar-multiget":
+	case reportNameCalendarMultiget:
 		res, err := h.calendarMultiGet(ctx, req, report.Hrefs)
 		return reportAnswer{responses: res}, err
-	case "calendar-query":
+	case reportNameCalendarQuery:
 		res, err := h.calendarQuery(ctx, req, report.Filter)
 		return reportAnswer{responses: res}, err
-	case "sync-collection":
+	case reportNameSyncCollection:
 		return h.calendarSyncCollection(ctx, req, report)
 	default:
 		// RFC 3253 §3.6: unknown report types must be refused, not answered
@@ -207,7 +207,7 @@ func (h *DavServer) calendarQuery(ctx context.Context, req calendarReportRequest
 	if req.targetResource != "" {
 		return h.calendarObjectQuery(ctx, req, filter)
 	}
-	baseHref := strings.TrimSuffix(req.collectionPath, "/") + "/"
+	baseHref := ensureCollectionHref(req.collectionPath)
 	query := h.newCalendarQueryRun(req, filter, func(event store.Event) string {
 		return calendarObjectHref(baseHref, eventResourceName(event))
 	})
@@ -395,7 +395,7 @@ func (m *calendarMatches) result() ([]response, error) {
 // calendar REPORT answers its matches (calendarMatches): a set past the
 // response limit is refused, and each response is built and charged in turn.
 func (h *DavServer) calendarResourceReportResponses(ctx context.Context, user *store.User, base string, events []store.Event, selector propertySelector, projection calendarDataProjection) ([]response, error) {
-	baseHref := strings.TrimSuffix(base, "/") + "/"
+	baseHref := ensureCollectionHref(base)
 	matches := h.newCalendarMatches(user, selector, projection, func(event store.Event) string {
 		return calendarObjectHref(baseHref, eventResourceName(event))
 	})

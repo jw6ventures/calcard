@@ -157,7 +157,7 @@ func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, hr
 			return err
 		}
 		if _, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, requestPathForCanonical(canonicalPath), "write-properties"); err != nil {
-			if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+			if isPrivilegeRefusal(err) {
 				return errForbidden
 			}
 			return err
@@ -191,14 +191,14 @@ func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, hr
 // writeProppatchError answers a PROPPATCH that failed with err.
 func (h *DavServer) writeProppatchError(w http.ResponseWriter, cleanPath string, err error) {
 	if errors.Is(err, store.ErrLockConflict) {
-		http.Error(w, "resource is locked", http.StatusLocked)
+		writeLocked(w)
 		return
 	}
 	if errors.Is(err, store.ErrResourceStateChanged) {
 		http.Error(w, "resource changed while writing; retry the request", http.StatusConflict)
 		return
 	}
-	if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+	if isPrivilegeRefusal(err) {
 		writeNeedPrivileges(w, cleanPath, "write-properties")
 		return
 	}
@@ -208,7 +208,7 @@ func (h *DavServer) writeProppatchError(w http.ResponseWriter, cleanPath string,
 		status = http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, errAmbiguousCalendar), errors.Is(err, errAmbiguousAddressBook):
+	case isAmbiguousCollection(err):
 		status = http.StatusConflict
 	}
 	if status >= http.StatusInternalServerError {
@@ -293,7 +293,7 @@ func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, hre
 	}
 	cal, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, requestPath, "write-properties")
 	if err != nil {
-		if errors.Is(err, errForbidden) || isPrivilegeNotGranted(err) {
+		if isPrivilegeRefusal(err) {
 			return nil, errForbidden
 		}
 		return nil, err
@@ -317,7 +317,7 @@ func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, hre
 	if target.Resource {
 		expected := store.EventDAVResourceState(event)
 		expected.ACL = aclGuard
-		err = h.store.PatchObjectDeadProperties(ctx, "calendar", calendarID, expected, canonicalPath, preflight.dead, lockPreconditions)
+		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindCalendar, calendarID, expected, canonicalPath, preflight.dead, lockPreconditions)
 	} else {
 		err = h.store.PatchCalendarProperties(ctx, calendarID, state.properties(), canonicalPath, preflight.dead, lockPreconditions, aclGuard)
 	}
@@ -443,7 +443,7 @@ func (h *DavServer) proppatchAddressBook(ctx context.Context, user *store.User, 
 	if target.Resource {
 		expected := store.ContactDAVResourceState(contact)
 		expected.ACL = aclGuard
-		err = h.store.PatchObjectDeadProperties(ctx, "addressbook", bookID, expected, canonicalPath, preflight.dead, lockPreconditions)
+		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindAddressBook, bookID, expected, canonicalPath, preflight.dead, lockPreconditions)
 	} else {
 		err = h.store.PatchAddressBookProperties(ctx, bookID, state.name, state.description, canonicalPath, preflight.dead, lockPreconditions, aclGuard)
 	}
@@ -605,7 +605,7 @@ func failedProppatchResponse(href string, preflight proppatchPreflight) []respon
 		}
 	}
 	if len(dependencies) != 0 {
-		propstats = append(propstats, propstat{PropNames: uniqueXMLNames(dependencies), Status: "HTTP/1.1 424 Failed Dependency"})
+		propstats = append(propstats, propstat{PropNames: uniqueXMLNames(dependencies), Status: httpStatusFailedDependency})
 	}
 	return []response{{Href: href, Propstat: propstats}}
 }

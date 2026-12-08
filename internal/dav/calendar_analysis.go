@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -45,10 +46,10 @@ func analyzeUnfoldedICalendar(raw string, lines []string, times *ical.ObjectTime
 	trimmed := strings.TrimSpace(raw)
 	upperTrimmed := strings.ToUpper(trimmed)
 	if !strings.HasPrefix(upperTrimmed, "BEGIN:VCALENDAR") {
-		return analysis, fmt.Errorf("missing BEGIN:VCALENDAR")
+		return analysis, errors.New("missing BEGIN:VCALENDAR")
 	}
 	if !strings.HasSuffix(upperTrimmed, "END:VCALENDAR") {
-		return analysis, fmt.Errorf("missing END:VCALENDAR")
+		return analysis, errors.New("missing END:VCALENDAR")
 	}
 
 	var stack []string
@@ -64,14 +65,14 @@ func analyzeUnfoldedICalendar(raw string, lines []string, times *ical.ObjectTime
 		if strings.HasPrefix(upper, "BEGIN:") {
 			componentType := strings.TrimSpace(strings.TrimPrefix(upper, "BEGIN:"))
 			if componentType == "" {
-				return analysis, fmt.Errorf("empty component name")
+				return analysis, errors.New("empty component name")
 			}
 			if len(stack) == 0 {
 				if rootClosed || componentType != "VCALENDAR" {
-					return analysis, fmt.Errorf("expected one VCALENDAR root")
+					return analysis, errors.New("expected one VCALENDAR root")
 				}
 			} else if componentType == "VCALENDAR" {
-				return analysis, fmt.Errorf("nested VCALENDAR component")
+				return analysis, errors.New("nested VCALENDAR component")
 			}
 			analysis.ComponentTypes[componentType] = struct{}{}
 			stack = append(stack, componentType)
@@ -103,7 +104,7 @@ func analyzeUnfoldedICalendar(raw string, lines []string, times *ical.ObjectTime
 			continue
 		}
 		if len(stack) == 0 {
-			return analysis, fmt.Errorf("content outside VCALENDAR root")
+			return analysis, errors.New("content outside VCALENDAR root")
 		}
 		name, keyPart, value, ok := splitICalendarProperty(line)
 		if !ok {
@@ -145,10 +146,10 @@ func analyzeUnfoldedICalendar(raw string, lines []string, times *ical.ObjectTime
 		return analysis, fmt.Errorf("unbalanced tags: BEGIN:%s without matching END", stack[len(stack)-1])
 	}
 	if !rootClosed {
-		return analysis, fmt.Errorf("missing END:VCALENDAR")
+		return analysis, errors.New("missing END:VCALENDAR")
 	}
 	if len(analysis.Components) == 0 {
-		return analysis, fmt.Errorf("no calendar component found (VEVENT, VTODO, VJOURNAL, or VFREEBUSY required)")
+		return analysis, errors.New("no calendar component found (VEVENT, VTODO, VJOURNAL, or VFREEBUSY required)")
 	}
 	analysis.Components = withoutExtensionComponents(analysis.Components)
 	analysis.Metadata = primaryEventMetadata(analysis.Components)
@@ -193,7 +194,7 @@ func splitICalendarProperty(line string) (name, keyPart, value string, ok bool) 
 
 func (a calendarAnalysis) uid() (string, error) {
 	if len(a.Components) == 0 || a.Components[0].UIDEmpty || a.Components[0].UIDCount == 0 || a.Components[0].UID == "" {
-		return "", fmt.Errorf("no UID property found in calendar data")
+		return "", errors.New("no UID property found in calendar data")
 	}
 	return a.Components[0].UID, nil
 }
