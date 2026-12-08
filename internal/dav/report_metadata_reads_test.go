@@ -120,11 +120,11 @@ func TestCalendarSyncPageReadsObjectsInBoundedBatches(t *testing.T) {
 		user:           &store.User{ID: 1},
 		cal:            cal,
 		collectionPath: "/dav/calendars/1/",
-		projection:     newCalendarDataProjection(reportCalendarData(report), floatingZone{}),
+		projection:     newCalendarDataProjection(reportCalendarData(&report), floatingZone{}),
 		selector:       propertySelector{Prop: report.Prop},
 	}
 
-	_, _, err = h.calendarSyncPage(ctx, req, report, position, 600)
+	_, _, err = h.calendarSyncPage(ctx, req, &report, position, 600)
 	var overflow *syncPageOverflow
 	if !errors.As(err, &overflow) {
 		t.Fatalf("calendarSyncPage() error = %v, want the page stopped at the byte ceiling", err)
@@ -387,7 +387,7 @@ func TestAddressBookSyncPageReadsBodiesInBoundedBatches(t *testing.T) {
 	}
 	report := reportRequest{Prop: &reportProp{AddressData: &addressDataQuery{}}}
 
-	_, _, err = h.addressBookSyncPage(context.Background(), &store.User{ID: 1}, book, "/dav/principals/1/", "/dav/addressbooks/5", report, position, 600)
+	_, _, err = h.addressBookSyncPage(context.Background(), &store.User{ID: 1}, book, "/dav/principals/1/", "/dav/addressbooks/5", &report, position, 600)
 	var overflow *syncPageOverflow
 	if !errors.As(err, &overflow) {
 		t.Fatalf("addressBookSyncPage() error = %v, want the page stopped at the byte ceiling", err)

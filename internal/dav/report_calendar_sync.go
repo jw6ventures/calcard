@@ -9,31 +9,10 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-func (h *DavServer) calendarSyncCollection(ctx context.Context, req calendarReportRequest, report reportRequest) (reportAnswer, error) {
-	position, err := parseStoredSyncPosition(report.SyncToken, syncKindCalendar, req.cal.ID)
-	if err != nil {
-		return reportAnswer{}, err
-	}
-	if position.fresh {
-		position.anchor = req.cal.UpdatedAt
-	}
-	if !h.syncTokenAnswerable(position.anchor, req.cal.UpdatedAt) {
-		return reportAnswer{}, errInvalidSyncToken
-	}
-	limit, err := h.syncPageLimit(report.SyncLimit)
-	if err != nil {
-		return reportAnswer{}, err
-	}
-	answer, err := h.fitSyncPage(limit, func(limit int) ([]response, string, error) {
+func (h *DavServer) calendarSyncCollection(ctx context.Context, req calendarReportRequest, report *reportRequest) (reportAnswer, error) {
+	return h.syncCollectionAnswer(report, syncKindCalendar, req.cal.ID, req.cal.UpdatedAt, func(position syncPosition, limit int) ([]response, string, error) {
 		return h.calendarSyncPage(ctx, req, report, position, limit)
 	})
-	if err != nil {
-		return reportAnswer{}, err
-	}
-	if !h.syncTokenAnswerable(position.anchor, req.cal.UpdatedAt) {
-		return reportAnswer{}, errInvalidSyncToken
-	}
-	return answer, nil
 }
 
 // calendarSyncPage reports up to limit changes of the calendar's change stream
@@ -44,13 +23,13 @@ func (h *DavServer) calendarSyncCollection(ctx context.Context, req calendarRepo
 // A member, or a tombstone, whose name has no path of its own
 // (addressableMemberName) is passed over: no href can name it, so the page
 // neither lists it nor reports it removed, and the cursor still moves past it.
-func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequest, report reportRequest, position syncPosition, limit int) ([]response, string, error) {
+func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequest, report *reportRequest, position syncPosition, limit int) ([]response, string, error) {
 	page, err := h.store.Events.ListChangesAfter(ctx, req.cal.ID, position.after, !position.fresh, limit)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to list changes: %w", err)
 	}
 	members := addressableMembers(page.Members, eventResourceName)
-	kind := h.calendarMemberKind(req.user, req.cal)
+	kind := h.calendarMemberKind(req.user, req.cal, "read")
 	readable, access, err := kind.readable(ctx, members)
 	if err != nil {
 		return nil, "", err
@@ -119,30 +98,22 @@ func (h *DavServer) calendarSyncPage(ctx context.Context, req calendarReportRequ
 // member the body read cannot find fails the page rather than letting its
 // token advance past a change the client never saw (RFC 6578 §3.4, §3.6).
 // Only unaddressable rows were passed over, by calendarSyncPage.
-func (h *DavServer) addCalendarSyncMembers(ctx context.Context, req calendarReportRequest, kind memberKind[store.Event], out *reportResponseBuilder, collectionHref string, members []reportMember[store.Event], dataSent bool) error {
+func (h *DavServer) addCalendarSyncMembers(ctx context.Context, req calendarReportRequest, kind memberKind[store.Event], out *reportResponseBuilder, collectionHref string, members []store.Event, dataSent bool) error {
 	href := func(event store.Event) string { return calendarObjectHref(collectionHref, eventResourceName(event)) }
-	if !dataSent {
-		for start := 0; start < len(members) && !out.overflowed; start += multistatusPageSize {
-			batch := members[start:min(start+multistatusPageSize, len(members))]
-			built := make([]response, len(batch))
-			for i, member := range batch {
-				built[i] = resourceResponse(href(member.row), etagProp(member.row.ETag, "", true))
-			}
-			if err := out.add(ctx, built); err != nil && !errors.Is(err, errMultistatusTooLarge) {
-				return err
-			}
+	putMetadata := func(batch []store.Event) error {
+		built := make([]response, len(batch))
+		for i, member := range batch {
+			built[i] = resourceResponse(href(member), etagProp(member.ETag, "", true))
+		}
+		if err := out.add(ctx, built); err != nil && !errors.Is(err, errMultistatusTooLarge) {
+			return err
 		}
 		return nil
 	}
-	bodies := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
-	for !bodies.done() && !out.overflowed {
-		outcomes, err := bodies.read(ctx)
-		if err != nil {
-			return err
-		}
-		if err := putCalendarResources(ctx, out, foundRows(outcomes), href, req.projection, true); err != nil {
-			return err
-		}
+	putBodies := func(rows []store.Event) error {
+		return putRows(ctx, out, rows, href, func(href string, event store.Event) (response, error) {
+			return calendarReportResourceResponse(out, href, event, req.projection, true)
+		}, true)
 	}
-	return nil
+	return addSyncMembers(ctx, h, kind, out, members, dataSent, putMetadata, putBodies)
 }

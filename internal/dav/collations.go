@@ -2,8 +2,6 @@ package dav
 
 import (
 	"strings"
-
-	"golang.org/x/text/cases"
 )
 
 func supportedCollationSetProp() *supportedCollationSet {
@@ -76,16 +74,4 @@ var supportedCardDAVCollations = map[string]struct{}{
 	"default":           {},
 	"i;ascii-casemap":   {},
 	"i;unicode-casemap": {},
-}
-
-// collationFold applies the appropriate case folding for the given collation.
-// For "i;ascii-casemap" it uses ASCII-only uppercasing per RFC 4790.
-// For "i;unicode-casemap" (or empty/default) it uses Unicode case folding per RFC 5051.
-func collationFold(s, collation string) string {
-	switch strings.ToLower(strings.TrimSpace(collation)) {
-	case "i;ascii-casemap":
-		return asciiCasemapFold(s)
-	default:
-		return cases.Fold().String(s)
-	}
 }

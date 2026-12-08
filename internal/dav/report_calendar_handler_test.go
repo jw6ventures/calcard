@@ -128,7 +128,7 @@ func TestCalendarReportUnknownTypeIsRefused(t *testing.T) {
 	report := reportRequest{XMLName: xml.Name{Local: "unknown"}}
 	cal := &store.CalendarAccess{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Test"}}
 
-	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/1/", "", report, nil)
+	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/1/", "", &report, nil)
 	responses := answer.responses
 	if !errors.Is(err, errUnsupportedReport) {
 		t.Fatalf("calendarReportResponses error = %v, want errUnsupportedReport", err)

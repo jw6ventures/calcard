@@ -91,7 +91,7 @@ func freeBusyIntervals(candidate freeBusyCandidate, rangeStart, rangeEnd time.Ti
 	// recurrence property beside a RECURRENCE-ID sibling -- every VEVENT stands
 	// for itself and is typed by itself, which is also what the §9.6.5 expansion
 	// returns for the same octets.
-	master := freeBusyMasterComponent(candidate.matcher.root)
+	master := recurrenceMasterEvent(candidate.matcher.root)
 	if master != nil && ical.EventHasRecurrence(candidate.event.RawICAL) {
 		if freeBusyRecurrenceSetPublishes(candidate.matcher.root, master) {
 			published, expanded, err := freeBusyEventIntervals(candidate, master, rangeStart, rangeEnd, budget.expandedPeriods)
@@ -359,14 +359,15 @@ func (c freeBusyCandidate) extent(master *icalNode) (freeBusyExtent, bool) {
 	}, true
 }
 
-// freeBusyMasterComponent returns the VEVENT defining the recurrence set.
-// A resource containing only overridden instances has no master.
-func freeBusyMasterComponent(root *icalNode) *icalNode {
+// recurrenceMasterEvent returns the VEVENT defining the recurrence set: the
+// first carrying no RECURRENCE-ID. A resource containing only overridden
+// instances has no master.
+func recurrenceMasterEvent(root *icalNode) *icalNode {
+	if root == nil {
+		return nil
+	}
 	for _, child := range root.children {
-		if child.name != "VEVENT" {
-			continue
-		}
-		if child.count("RECURRENCE-ID") == 0 {
+		if child.name == "VEVENT" && child.count("RECURRENCE-ID") == 0 {
 			return child
 		}
 	}
@@ -414,22 +415,18 @@ func withStoredDTEndFallback(matcher calendarTimeRangeMatcher, node *icalNode, e
 // columns from, chosen as primaryEventMetadata and ical.PrimaryVEventComponent
 // choose it: the first carrying no RECURRENCE-ID, else the first.
 func primaryEventNode(root *icalNode) *icalNode {
+	if master := recurrenceMasterEvent(root); master != nil {
+		return master
+	}
 	if root == nil {
 		return nil
 	}
-	var first *icalNode
 	for _, child := range root.children {
-		if child.name != "VEVENT" {
-			continue
-		}
-		if child.count("RECURRENCE-ID") == 0 {
+		if child.name == "VEVENT" { // every VEVENT carries RECURRENCE-ID here
 			return child
 		}
-		if first == nil {
-			first = child
-		}
 	}
-	return first
+	return nil
 }
 
 // freeBusyColumnLength reads the length off the denormalized columns, for an

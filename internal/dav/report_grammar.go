@@ -120,8 +120,8 @@ func skipElement(dec *xml.Decoder, start xml.StartElement) *reportGrammarFault {
 // expectEmptyElement reads an element whose content model is EMPTY, admitting
 // only the attributes its ATTLIST declares.
 func expectEmptyElement(dec *xml.Decoder, start xml.StartElement, label string, newFault faultFunc, allowed ...string) *reportGrammarFault {
-	if fault := checkAttributes(start, label, allowed...); fault != nil {
-		return newFault("%s", fault.reason)
+	if fault := checkAttributes(start, label, newFault, allowed...); fault != nil {
+		return fault
 	}
 	return walkElementChildren(dec, start, label, newFault, func(_ *xml.Decoder, child xml.StartElement) *reportGrammarFault {
 		return newFault("%s is EMPTY but carries %s", label, xmlNameString(child.Name))
@@ -131,22 +131,22 @@ func expectEmptyElement(dec *xml.Decoder, start xml.StartElement, label string, 
 // decodeTextElement reads an element whose content model is #PCDATA. The
 // attributes are the caller's to validate, since a caller that already checked
 // them would otherwise check them twice.
-func decodeTextElement(dec *xml.Decoder, start xml.StartElement, label string) (string, *reportGrammarFault) {
+func decodeTextElement(dec *xml.Decoder, start xml.StartElement, label string, newFault faultFunc) (string, *reportGrammarFault) {
 	var text strings.Builder
 	for {
 		token, err := dec.Token()
 		if err != nil {
-			return "", malformedReport("%s: %v", label, err)
+			return "", newFault("%s: %v", label, err)
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
 			if !modelledNamespace(token.Name.Space) {
 				if fault := skipElement(dec, token); fault != nil {
-					return "", fault
+					return "", newFault("%s", fault.reason)
 				}
 				continue
 			}
-			return "", malformedReport("%s carries child element %s", label, xmlNameString(token.Name))
+			return "", newFault("%s carries child element %s", label, xmlNameString(token.Name))
 		case xml.CharData:
 			text.Write(token)
 		case xml.EndElement:
@@ -160,7 +160,7 @@ func decodeTextElement(dec *xml.Decoder, start xml.StartElement, label string) (
 // checkAttributes refuses an unprefixed attribute the element's ATTLIST does
 // not declare. Namespace declarations and prefixed attributes are extensions
 // and are left alone.
-func checkAttributes(start xml.StartElement, label string, allowed ...string) *reportGrammarFault {
+func checkAttributes(start xml.StartElement, label string, newFault faultFunc, allowed ...string) *reportGrammarFault {
 	for _, attr := range start.Attr {
 		if attr.Name.Space != "" || attr.Name.Local == "xmlns" {
 			continue
@@ -168,7 +168,7 @@ func checkAttributes(start xml.StartElement, label string, allowed ...string) *r
 		// XML attribute names are case-sensitive, so an ATTLIST name matches
 		// only its exact spelling.
 		if !slices.Contains(allowed, attr.Name.Local) {
-			return malformedReport("%s carries undefined attribute %q", label, attr.Name.Local)
+			return newFault("%s carries undefined attribute %q", label, attr.Name.Local)
 		}
 	}
 	return nil

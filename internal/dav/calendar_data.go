@@ -84,7 +84,7 @@ func (p calendarDataProjection) requested() bool {
 	return p.selection != nil
 }
 
-func reportCalendarData(report reportRequest) *calendarDataEl {
+func reportCalendarData(report *reportRequest) *calendarDataEl {
 	if report.Prop != nil && report.Prop.CalendarData != nil {
 		return report.Prop.CalendarData
 	}

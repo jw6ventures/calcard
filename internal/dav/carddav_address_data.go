@@ -81,7 +81,7 @@ func filterVCardData(raw string, query *addressDataQuery) string {
 	return strings.Join(out, "\r\n") + "\r\n"
 }
 
-func reportAddressData(report reportRequest) *addressDataQuery {
+func reportAddressData(report *reportRequest) *addressDataQuery {
 	if report.Prop != nil && report.Prop.AddressData != nil {
 		return report.Prop.AddressData
 	}

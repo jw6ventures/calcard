@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // syncPageLimit is how many changes one sync-collection page reports: what the
@@ -125,3 +126,34 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 // shrunkSyncLimit is the limit a sync page that passed the ceiling is read
 // again with: one fewer, scaled to nine tenths of what fitted.
 func shrunkSyncLimit(limit, fitted int) int { return max(1, min(limit-1, fitted*9/10)) }
+
+// syncCollectionAnswer answers a sync-collection REPORT on the collection of
+// kind and id, last changed at updatedAt: it checks the client's token, fits a
+// page built by page within the multistatus ceiling, and checks the token
+// again once the page is read.
+func (h *DavServer) syncCollectionAnswer(report *reportRequest, kind string, id int64, updatedAt time.Time, page func(position syncPosition, limit int) ([]response, string, error)) (reportAnswer, error) {
+	position, err := parseStoredSyncPosition(report.SyncToken, kind, id)
+	if err != nil {
+		return reportAnswer{}, err
+	}
+	if position.fresh {
+		position.anchor = updatedAt
+	}
+	if !h.syncTokenAnswerable(position.anchor, updatedAt) {
+		return reportAnswer{}, errInvalidSyncToken
+	}
+	limit, err := h.syncPageLimit(report.SyncLimit)
+	if err != nil {
+		return reportAnswer{}, err
+	}
+	answer, err := h.fitSyncPage(limit, func(limit int) ([]response, string, error) {
+		return page(position, limit)
+	})
+	if err != nil {
+		return reportAnswer{}, err
+	}
+	if !h.syncTokenAnswerable(position.anchor, updatedAt) {
+		return reportAnswer{}, errInvalidSyncToken
+	}
+	return answer, nil
+}

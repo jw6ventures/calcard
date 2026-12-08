@@ -11,33 +11,15 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath, targetResource string, report reportRequest) {
-	if calendarQueryExcludedByDepth(r, report, targetResource) {
+func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath, targetResource string, report *reportRequest) {
+	if reportExcludedByDepth(r, report, targetResource) {
 		h.writeReportMultiStatus(w, r, report.XMLName.Local, nil, "")
 		return
 	}
 	if report.XMLName.Local == reportNameFreeBusyQuery {
-		// Out of Depth reach the report publishes nothing, so the collection is
-		// not generated at all -- the stored path answers §7.10's empty
-		// VFREEBUSY without a read, and a budget this request cannot spend must
-		// not refuse it either.
-		var freeBusyData string
-		if freeBusyExcludedByDepth(r, report) {
-			freeBusyData = newFreeBusyAccumulator(report.TimeRange).text()
-		} else {
-			var err error
-			freeBusyData, err = h.birthdayFreeBusy(r.Context(), user.ID, report.TimeRange)
-			if err != nil {
-				h.writeReportFailure(w, r, report.XMLName.Local, err)
-				return
-			}
-		}
-		if h.reportDeadlineExpired(w, r, report.XMLName.Local) || !h.requireRequestPreconditions(w, r) {
-			return
-		}
-		w.Header().Set("Content-Type", "text/calendar")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(freeBusyData))
+		h.answerFreeBusy(w, r, report, func() (string, error) {
+			return h.birthdayFreeBusy(r.Context(), user.ID, report.TimeRange)
+		})
 		return
 	}
 
@@ -62,8 +44,9 @@ func (h *DavServer) reportBirthdayCalendar(w http.ResponseWriter, r *http.Reques
 // charged to the multistatus byte budget one at a time, as a stored
 // collection's members are answered: no report holds the whole generated
 // collection, and one whose answer passes the ceiling stops there.
-func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *store.User, principalHref, cleanPath, targetResource string, report reportRequest, request *http.Request) ([]response, string, error) {
-	switch report.XMLName.Local {
+func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *store.User, principalHref, cleanPath, targetResource string, report *reportRequest, request *http.Request) ([]response, string, error) {
+	name := report.XMLName.Local
+	switch name {
 	case reportNameCalendarMultiget, reportNameCalendarQuery, reportNameSyncCollection:
 	default:
 		// RFC 3253 §3.6: unknown report types must be refused, not answered
@@ -76,7 +59,7 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read birthday collection state: %w", err)
 	}
-	if report.XMLName.Local == reportNameSyncCollection && report.SyncToken != "" {
+	if name == reportNameSyncCollection && report.SyncToken != "" {
 		return h.birthdayCalendarSyncFromToken(ctx, user, principalHref, cleanPath, state, report)
 	}
 	contacts, err := h.listBoundedBirthdayContacts(ctx, user.ID)
@@ -87,7 +70,7 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 			// calendar-query the DAV:number-of-matches-within-limits
 			// postcondition for one; §7.9 and RFC 6578 give the other two
 			// reports none, so they keep the RFC 4918 capacity status.
-			if report.XMLName.Local == reportNameCalendarQuery {
+			if name == reportNameCalendarQuery {
 				return nil, "", errNumberOfMatchesExceeded
 			}
 			return nil, "", err
@@ -109,18 +92,15 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 		collectionPath = birthdayCalendarHref()
 	}
 
-	switch report.XMLName.Local {
+	switch name {
 	case reportNameCalendarMultiget:
 		res, err := h.birthdayCalendarMultiGet(ctx, user, source, report.Hrefs, collectionPath, targetResource, report.selector, birthdayCalendarDataProjection(ctx, report), request)
 		return res, "", err
 	case reportNameCalendarQuery:
 		res, err := h.birthdayCalendarQuery(ctx, user, source, collectionPath, report)
 		return res, "", err
-	case reportNameSyncCollection:
+	default: // sync-collection
 		return h.birthdayCalendarSync(ctx, user, source, principalHref, cleanPath, state, report)
-	default:
-		// Unreachable: the guard above refuses every other report type.
-		return nil, "", errUnsupportedReport
 	}
 }
 
@@ -189,7 +169,7 @@ func (s birthdaySource) index() map[string]int {
 // collection as calendarQuery answers one over a stored collection: each
 // event judged, a set past the response limit refused, and each match's
 // response built and charged in turn, a bounded batch at a time.
-func (h *DavServer) birthdayCalendarQuery(ctx context.Context, user *store.User, source birthdaySource, collectionPath string, report reportRequest) ([]response, error) {
+func (h *DavServer) birthdayCalendarQuery(ctx context.Context, user *store.User, source birthdaySource, collectionPath string, report *reportRequest) ([]response, error) {
 	// The entries are DTSTART;VALUE=DATE, so the zone decides which instants
 	// the implied day covers; the filter and the projection resolve through
 	// the same one.
@@ -239,19 +219,17 @@ func birthdayHrefs(baseHref string, names []string) []string {
 // collection and every event it generates, each charged to the byte budget
 // as it is built. The collection keeps no change history to page through, so
 // an answer past the response or byte limit is refused whole.
-func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, source birthdaySource, principalHref, cleanPath string, state birthdayCollectionState, report reportRequest) ([]response, string, error) {
-	collectionHref := ensureCollectionHref(cleanPath)
-	projection := birthdayCalendarDataProjection(ctx, report)
-	selector := propertySelector{Prop: report.Prop}
-	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, selector, projection.requested(), nil, true))
-	if err := out.add(ctx, []response{birthdayCalendarCollection(collectionHref, principalHref, state)}); err != nil {
+func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, source birthdaySource, principalHref, cleanPath string, state birthdayCollectionState, report *reportRequest) ([]response, string, error) {
+	s, err := h.newBirthdaySyncResponse(ctx, user, principalHref, cleanPath, state, report)
+	if err != nil {
 		return nil, "", err
 	}
-	dataSent := calendarDataSent(selector, projection)
+	collectionHref, projection, out := s.collectionHref, s.projection, s.out
+	dataSent := calendarDataSent(s.selector, projection)
 	href := func(event store.Event) string { return calendarObjectHref(collectionHref, eventResourceName(event)) }
 	maxResponses := h.maxReportResponses()
 	count := len(out.responses)
-	err := source.eachPrepared(ctx, func(names []string) error {
+	err = source.eachPrepared(ctx, func(names []string) error {
 		return out.prepare(ctx, birthdayHrefs(collectionHref, names))
 	}, func(event store.Event) error {
 		if count++; count > maxResponses {
@@ -277,7 +255,7 @@ func (h *DavServer) birthdayCalendarSync(ctx context.Context, user *store.User, 
 // right now: there is then nothing to report. Any older token is refused under
 // RFC 6578 §3.2, and the client resynchronizes against the collection whole --
 // the only way a contact removed since the token was issued is reported gone.
-func (h *DavServer) birthdayCalendarSyncFromToken(ctx context.Context, user *store.User, principalHref, cleanPath string, state birthdayCollectionState, report reportRequest) ([]response, string, error) {
+func (h *DavServer) birthdayCalendarSyncFromToken(ctx context.Context, user *store.User, principalHref, cleanPath string, state birthdayCollectionState, report *reportRequest) ([]response, string, error) {
 	info, err := parseSyncToken(report.SyncToken)
 	if err != nil || info.Kind != syncKindCalendar || info.ID != birthdayCalendarID {
 		return nil, "", errInvalidSyncToken
@@ -286,13 +264,33 @@ func (h *DavServer) birthdayCalendarSyncFromToken(ctx context.Context, user *sto
 	if report.SyncToken != syncToken {
 		return nil, "", errInvalidSyncToken
 	}
-	collectionHref := ensureCollectionHref(cleanPath)
-	projection := birthdayCalendarDataProjection(ctx, report)
-	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: report.Prop}, projection.requested(), nil, true))
-	if err := out.add(ctx, []response{birthdayCalendarCollection(collectionHref, principalHref, state)}); err != nil {
+	s, err := h.newBirthdaySyncResponse(ctx, user, principalHref, cleanPath, state, report)
+	if err != nil {
 		return nil, "", err
 	}
-	return out.responses, syncToken, nil
+	return s.out.responses, syncToken, nil
+}
+
+// birthdaySyncResponse is a sync-collection answer over the generated
+// collection, started with the collection's own response.
+type birthdaySyncResponse struct {
+	collectionHref string
+	projection     calendarDataProjection
+	selector       propertySelector
+	out            *reportResponseBuilder
+}
+
+func (h *DavServer) newBirthdaySyncResponse(ctx context.Context, user *store.User, principalHref, cleanPath string, state birthdayCollectionState, report *reportRequest) (*birthdaySyncResponse, error) {
+	s := &birthdaySyncResponse{
+		collectionHref: ensureCollectionHref(cleanPath),
+		projection:     birthdayCalendarDataProjection(ctx, report),
+		selector:       propertySelector{Prop: report.Prop},
+	}
+	s.out = h.newReportResponseBuilder(h.newReportResponseFinisher(user, s.selector, s.projection.requested(), nil, true))
+	if err := s.out.add(ctx, []response{birthdayCalendarCollection(s.collectionHref, principalHref, state)}); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // birthdayCalendarDataProjection is the §9.6 selection for the generated
@@ -300,7 +298,7 @@ func (h *DavServer) birthdayCalendarSyncFromToken(ctx context.Context, user *sto
 // the request's CALDAV:timezone as the only source ahead of UTC. Its
 // projections draw on a pool of their own (reportProjectionWork), apart from
 // the request's pool the filter judges on.
-func birthdayCalendarDataProjection(ctx context.Context, report reportRequest) calendarDataProjection {
+func birthdayCalendarDataProjection(ctx context.Context, report *reportRequest) calendarDataProjection {
 	return newCalendarDataProjection(reportCalendarData(report), reportFloatingZone(report.Timezone, nil)).withPool(reportProjectionWork(ctx))
 }
 

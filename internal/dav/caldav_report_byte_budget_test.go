@@ -203,9 +203,9 @@ func TestCalendarSyncPageStopsBuildingOncePastTheByteCeiling(t *testing.T) {
 				user:           &store.User{ID: 1},
 				cal:            cal,
 				collectionPath: "/dav/calendars/1/",
-				projection:     newCalendarDataProjection(reportCalendarData(report), floatingZone{}),
+				projection:     newCalendarDataProjection(reportCalendarData(&report), floatingZone{}),
 			}
-			responses, _, err := h.calendarSyncPage(ctx, req, report, position, 40)
+			responses, _, err := h.calendarSyncPage(ctx, req, &report, position, 40)
 			built := len(responses)
 			var overflow *syncPageOverflow
 			if errors.As(err, &overflow) {

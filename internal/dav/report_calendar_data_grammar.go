@@ -61,7 +61,7 @@ func drainElement(dec *xml.Decoder) {
 }
 
 func decodeCalendarDataElement(dec *xml.Decoder, start xml.StartElement) (*calendarDataEl, *reportGrammarFault) {
-	if fault := checkAttributes(start, "CALDAV:calendar-data", "content-type", "version"); fault != nil {
+	if fault := checkAttributes(start, "CALDAV:calendar-data", malformedReport, "content-type", "version"); fault != nil {
 		return nil, fault
 	}
 	element := &calendarDataEl{}
@@ -124,7 +124,7 @@ func decodeCalendarDataComp(dec *xml.Decoder, start xml.StartElement, depth int)
 	if depth > maxRecursiveGrammarDepth {
 		return nil, malformedReport("CALDAV:comp nests deeper than this server decodes")
 	}
-	if fault := checkAttributes(start, "CALDAV:comp", "name"); fault != nil {
+	if fault := checkAttributes(start, "CALDAV:comp", malformedReport, "name"); fault != nil {
 		return nil, fault
 	}
 	name, ok := attributeValue(start, "name")

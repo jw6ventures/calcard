@@ -3,18 +3,7 @@ package dav
 import (
 	"bytes"
 	"encoding/xml"
-	"errors"
 	"fmt"
-	"io"
-
-	"github.com/jw6ventures/calcard/internal/config"
-)
-
-const (
-	defaultMaxFilterElements        = 100
-	defaultMaxReportElementDepth    = 20
-	defaultMaxCardDAVQueryBytes     = 65536
-	defaultMaxAddressDataProperties = 100
 )
 
 // maxRecursiveGrammarDepth is the ceiling the recursive decoders hold
@@ -48,94 +37,118 @@ const maxRecursiveGrammarDepth = 1000
 // property selectors are bounded by the distinct names they request, each of
 // which is answered in every DAV:response.
 func (h *DavServer) checkReportBodyLimits(body []byte) *reportGrammarFault {
-	maxDepth := h.reportElementDepthLimit()
-	maxFilterElements := h.filterElementLimit()
 	maxQueryBytes, maxAddressProperties := h.cardDAVQueryLimits()
-	properties := requestedPropertyCounter{limit: h.requestedPropertyLimit()}
+	scanner := reportBodyScanner{
+		maxDepth:             h.reportElementDepthLimit(),
+		maxFilterElements:    h.filterElementLimit(),
+		maxQueryBytes:        maxQueryBytes,
+		maxAddressProperties: maxAddressProperties,
+		properties:           requestedPropertyCounter{limit: h.requestedPropertyLimit()},
+	}
 
 	decoder := xml.NewDecoder(bytes.NewReader(body))
 	decoder.Entity = xml.HTMLEntity
-	depth := 0
-	filterDepth := 0
-	filterSpace := ""
-	filterElements := 0
-	queryDepth, addressDataDepth, addressProperties := 0, 0, 0
-	queryBytes := int64(0)
 	for {
 		startOffset := decoder.InputOffset()
 		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
 		if err != nil {
-			// A body this pass cannot tokenize is left to the decoders, whose
-			// reporting of a malformed body is the more specific one.
+			// The end of the body, or a body this pass cannot tokenize: the
+			// latter is left to the decoders, whose reporting of a malformed
+			// body is the more specific one.
 			return nil
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
-			depth++
-			if properties.start(token, depth) {
-				return malformedReport("REPORT body requests more than the %d distinct properties this server answers", properties.limit)
-			}
-			if queryDepth == 0 && (token.Name == cardDAVQName("filter") || token.Name == cardDAVQName("address-data")) {
-				queryDepth = depth
-			}
-			if addressDataDepth == 0 && token.Name == cardDAVQName("address-data") {
-				addressDataDepth = depth
-			}
-			if addressDataDepth > 0 && token.Name == cardDAVQName("prop") {
-				addressProperties++
-				if addressProperties > maxAddressProperties {
-					return malformedReport("CARDDAV:address-data carries more than the %d properties this server selects", maxAddressProperties)
-				}
-			}
-			if filterDepth == 0 && isReportFilterName(token.Name) {
-				filterDepth = depth
-				filterSpace = token.Name.Space
-			}
-			if filterDepth > 0 {
-				filterElements++
-				if filterElements > maxFilterElements {
-					return filterBudgetFault(filterSpace,
-						fmt.Sprintf("carries more than the %d elements this server evaluates", maxFilterElements))
-				}
-			}
-			if depth > maxDepth {
-				if filterDepth > 0 {
-					return filterBudgetFault(filterSpace,
-						fmt.Sprintf("nests deeper than the %d elements this server evaluates", maxDepth))
-				}
-				return malformedReport("REPORT body nests deeper than the %d elements this server reads", maxDepth)
+			if fault := scanner.start(token); fault != nil {
+				return fault
 			}
 		case xml.EndElement:
-			if filterDepth > 0 && depth == filterDepth {
-				filterDepth = 0
-				filterSpace = ""
-			}
-			properties.end(depth)
-			depth--
+			scanner.end()
 		}
-		if queryDepth > 0 {
-			// Count wire bytes, including attributes and markup, so long names
-			// cannot replace long text as work repeated for every contact.
-			queryBytes += decoder.InputOffset() - startOffset
-			if queryBytes > int64(maxQueryBytes) {
-				return malformedReport("CardDAV query metadata exceeds %d bytes", maxQueryBytes)
-			}
-			if depth < queryDepth {
-				queryDepth = 0
-			}
-		}
-		if addressDataDepth > depth {
-			addressDataDepth = 0
+		if fault := scanner.account(decoder.InputOffset() - startOffset); fault != nil {
+			return fault
 		}
 	}
 }
 
-func (h *DavServer) cardDAVQueryLimits() (int, int) {
-	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxCardDAVQueryBytes }, defaultMaxCardDAVQueryBytes),
-		h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxAddressDataProperties }, defaultMaxAddressDataProperties)
+// reportBodyScanner holds the limits checkReportBodyLimits measures a body
+// against and what it has counted so far.
+type reportBodyScanner struct {
+	maxDepth, maxFilterElements, maxQueryBytes, maxAddressProperties int
+
+	properties                                                                          requestedPropertyCounter
+	depth, filterDepth, filterElements, queryDepth, addressDataDepth, addressProperties int
+	filterSpace                                                                         string
+	queryBytes                                                                          int64
+}
+
+// start counts one start element and returns the fault of a limit it passes.
+func (s *reportBodyScanner) start(token xml.StartElement) *reportGrammarFault {
+	s.depth++
+	if s.properties.start(token, s.depth) {
+		return malformedReport("REPORT body requests more than the %d distinct properties this server answers", s.properties.limit)
+	}
+	if s.queryDepth == 0 && (token.Name == cardDAVQName("filter") || token.Name == cardDAVQName("address-data")) {
+		s.queryDepth = s.depth
+	}
+	if s.addressDataDepth == 0 && token.Name == cardDAVQName("address-data") {
+		s.addressDataDepth = s.depth
+	}
+	if s.addressDataDepth > 0 && token.Name == cardDAVQName("prop") {
+		s.addressProperties++
+		if s.addressProperties > s.maxAddressProperties {
+			return malformedReport("CARDDAV:address-data carries more than the %d properties this server selects", s.maxAddressProperties)
+		}
+	}
+	if s.filterDepth == 0 && isReportFilterName(token.Name) {
+		s.filterDepth = s.depth
+		s.filterSpace = token.Name.Space
+	}
+	if s.filterDepth > 0 {
+		s.filterElements++
+		if s.filterElements > s.maxFilterElements {
+			return filterBudgetFault(s.filterSpace,
+				fmt.Sprintf("carries more than the %d elements this server evaluates", s.maxFilterElements))
+		}
+	}
+	if s.depth > s.maxDepth {
+		if s.filterDepth > 0 {
+			return filterBudgetFault(s.filterSpace,
+				fmt.Sprintf("nests deeper than the %d elements this server evaluates", s.maxDepth))
+		}
+		return malformedReport("REPORT body nests deeper than the %d elements this server reads", s.maxDepth)
+	}
+	return nil
+}
+
+// end counts one end element.
+func (s *reportBodyScanner) end() {
+	if s.filterDepth > 0 && s.depth == s.filterDepth {
+		s.filterDepth = 0
+		s.filterSpace = ""
+	}
+	s.properties.end(s.depth)
+	s.depth--
+}
+
+// account charges the consumed wire bytes of one token to the CardDAV query
+// budget while inside a CardDAV filter or address-data subtree.
+func (s *reportBodyScanner) account(consumed int64) *reportGrammarFault {
+	if s.queryDepth > 0 {
+		// Count wire bytes, including attributes and markup, so long names
+		// cannot replace long text as work repeated for every contact.
+		s.queryBytes += consumed
+		if s.queryBytes > int64(s.maxQueryBytes) {
+			return malformedReport("CardDAV query metadata exceeds %d bytes", s.maxQueryBytes)
+		}
+		if s.depth < s.queryDepth {
+			s.queryDepth = 0
+		}
+	}
+	if s.addressDataDepth > s.depth {
+		s.addressDataDepth = 0
+	}
+	return nil
 }
 
 // isReportFilterName reports whether name is one of the two REPORT filter
@@ -159,12 +172,4 @@ func filterBudgetFault(namespace, reason string) *reportGrammarFault {
 		return malformedReport("CARDDAV:filter %s", reason)
 	}
 	return invalidFilter("CALDAV:filter %s", reason)
-}
-
-func (h *DavServer) reportElementDepthLimit() int {
-	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxReportElementDepth }, defaultMaxReportElementDepth)
-}
-
-func (h *DavServer) filterElementLimit() int {
-	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxFilterElements }, defaultMaxFilterElements)
 }

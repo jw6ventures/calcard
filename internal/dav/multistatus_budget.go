@@ -51,21 +51,40 @@ func (h *DavServer) newMultistatusByteBudget() *multistatusByteBudget {
 // response far past it costs no more than the budget left. An error encoding
 // resp is returned as it is: the multistatus carrying resp would fail with it.
 func (b *multistatusByteBudget) spend(resp response) error {
-	counter := &budgetCounter{limit: b.remaining}
+	_, err := b.spendBatch([]response{resp}, 0)
+	return err
+}
+
+// spendBatch charges what responses encode to, less already -- octets the
+// caller charged for them before -- and returns the octets charged. It reports
+// errMultistatusTooLarge once the charges pass the ceiling, and returns any
+// other encoding error as it is.
+func (b *multistatusByteBudget) spendBatch(responses []response, already int) (int, error) {
+	counter := &budgetCounter{limit: max(b.remaining, 0) + already}
 	encoder := xml.NewEncoder(counter)
-	err := encoder.EncodeElement(resp, xml.StartElement{Name: xml.Name{Local: "d:response"}})
+	var err error
+	for i := range responses {
+		if err = encoder.EncodeElement(responses[i], xml.StartElement{Name: xml.Name{Local: "d:response"}}); err != nil {
+			break
+		}
+	}
 	if err == nil {
 		err = encoder.Flush()
 	}
 	if errors.Is(err, errMultistatusTooLarge) {
 		b.remaining = -1
-		return errMultistatusTooLarge
+		return 0, errMultistatusTooLarge
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	b.remaining -= counter.n
-	return nil
+	n := max(counter.n-already, 0)
+	if n > b.remaining {
+		b.remaining = -1
+		return 0, errMultistatusTooLarge
+	}
+	b.remaining -= n
+	return n, nil
 }
 
 // budgetCounter counts what is written to it and refuses the write that

@@ -16,7 +16,7 @@ import (
 // targetResource is the resource name when the Request-URI is a calendar object
 // resource rather than the collection, which RFC 4791 §7 supports for
 // calendar-query and calendar-multiget; it is empty for a collection target.
-func (h *DavServer) calendarReportResponses(ctx context.Context, user *store.User, cal *store.CalendarAccess, principalHref, responsePath, targetResource string, report reportRequest, request *http.Request) (reportAnswer, error) {
+func (h *DavServer) calendarReportResponses(ctx context.Context, user *store.User, cal *store.CalendarAccess, principalHref, responsePath, targetResource string, report *reportRequest, request *http.Request) (reportAnswer, error) {
 	// RFC 4791 §7: a report whose Request-URI names a calendar object resource
 	// runs against that resource, so a URI naming none has nothing to report on.
 	// That is a request-level 404, not a 207 saying the resource matched nothing.
@@ -173,11 +173,11 @@ func eventFilterFromTimeRange(tr *timeRange) (store.EventFilter, bool) {
 		return store.EventFilter{}, false
 	}
 	ef := store.EventFilter{}
-	if strings.TrimSpace(tr.Start) != "" {
+	if tr.hasStart() {
 		s := start.Add(-maxStoredInstantSkew)
 		ef.Start = &s
 	}
-	if strings.TrimSpace(tr.End) != "" {
+	if tr.hasEnd() {
 		e := end.Add(maxStoredInstantSkew)
 		ef.End = &e
 	}
@@ -212,29 +212,17 @@ func (h *DavServer) calendarQuery(ctx context.Context, req calendarReportRequest
 		return calendarObjectHref(baseHref, eventResourceName(event))
 	})
 	databaseFilter, _ := eventFilterFromCalFilter(filter)
-	rowLimit := h.reportCandidateRowLimit()
-	afterID := int64(0)
-	scanned := 0
-	for {
-		events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, req.cal.ID, afterID, multistatusPageSize, databaseFilter)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list events: %w", err)
-		}
-		if len(events) == 0 {
-			break
-		}
-		scanned += len(events)
-		if scanned > rowLimit {
-			return nil, errNumberOfMatchesExceeded
-		}
-		if err := query.page(ctx, events); err != nil {
-			return nil, err
-		}
-		lastID := events[len(events)-1].ID
-		if lastID <= afterID || len(events) < multistatusPageSize {
-			break
-		}
-		afterID = lastID
+	_, err := pageThroughMetadata(ctx, h.reportCandidateRowLimit(), overflowFails, nil,
+		func(ctx context.Context, afterID int64) ([]store.Event, error) {
+			events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, req.cal.ID, afterID, multistatusPageSize, databaseFilter)
+			if err != nil {
+				return nil, fmt.Errorf("failed to list events: %w", err)
+			}
+			return events, nil
+		},
+		func(event store.Event) int64 { return event.ID }, query.page)
+	if err != nil {
+		return nil, err
 	}
 	return query.result()
 }
@@ -256,7 +244,7 @@ func (h *DavServer) newCalendarQueryRun(req calendarReportRequest, filter *calFi
 	return &calendarQueryRun{
 		h:               h,
 		req:             req,
-		kind:            h.calendarMemberKind(req.user, req.cal),
+		kind:            h.calendarMemberKind(req.user, req.cal, "read"),
 		filter:          filter,
 		filterReadsBody: calendarFilterNeedsBody(filter),
 		matches:         h.newCalendarMatches(req.user, req.selector, req.projection, href),
@@ -279,11 +267,7 @@ func (q *calendarQueryRun) page(ctx context.Context, page []store.Event) error {
 			return nil
 		}
 		if !q.matches.dataSent {
-			rows := make([]store.Event, len(readable))
-			for i := range readable {
-				rows[i] = readable[i].row
-			}
-			return q.matches.answer(ctx, rows)
+			return q.matches.answer(ctx, readable)
 		}
 	}
 	bodies := newMemberBodyStream(q.kind, readable, q.h.reportBodyBatchBytes())
@@ -381,7 +365,9 @@ func (m *calendarMatches) count(n int) error {
 // answer builds the responses of events, already counted, while the budget
 // lasts.
 func (m *calendarMatches) answer(ctx context.Context, events []store.Event) error {
-	return putCalendarResources(ctx, m.out, events, m.href, m.projection, m.dataSent)
+	return putRows(ctx, m.out, events, m.href, func(href string, event store.Event) (response, error) {
+		return calendarReportResourceResponse(m.out, href, event, m.projection, m.dataSent)
+	}, true)
 }
 
 func (m *calendarMatches) result() ([]response, error) {
@@ -410,110 +396,42 @@ func (h *DavServer) calendarResourceReportResponses(ctx context.Context, user *s
 	return matches.result()
 }
 
+// calendarMultiGet answers a calendar-multiget (RFC 4791 §7.9). §9.10 requires
+// at least one DAV:href, so the grammar pass has already refused a body
+// carrying none: there is no hrefless multiget to answer with a dump of the
+// collection. Apple clients multiget hundreds of hrefs after a sync, which is
+// why each href is resolved once and each resource read once (answerMultiget).
 func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequest, hrefs []string) ([]response, error) {
-	// RFC 4791 §9.10 requires at least one DAV:href, so the grammar pass has
-	// already refused a body carrying none: there is no hrefless multiget to
-	// answer with a dump of the collection.
-
-	// §7.9 owes one DAV:response per href, so an href list past what the server
-	// will answer is refused rather than trimmed: a trimmed list would present
-	// the leading hrefs as the whole answer.
-	if len(hrefs) > h.multigetHrefLimit() {
-		return nil, errTooManyHrefs
-	}
-	// Apple clients multiget hundreds of hrefs after a sync, so each href is
-	// resolved once, and each resource it names is read once for the whole
-	// request: its metadata and ACL entries in batches, and its stored object
-	// only when calendar data is sent, in bounded batches from the request's
-	// snapshot, as the hrefs naming it are answered.
-	resolved := make([]resolvedObjectHref, len(hrefs))
-	names := make([]string, len(hrefs))
-	for i, href := range hrefs {
-		target, ok := h.resolveCalendarHrefForRequest(href, req.request)
-		resolved[i] = target
-		if !ok {
-			continue
-		}
-		inCollection, err := h.calendarSegmentNames(ctx, req.user, target.Segment, req.cal.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !inCollection {
-			continue
-		}
-		name, err := h.resolveMemberName(ctx, davPathCalendar, req.cal.ID, target.MemberSegment)
-		if err != nil {
-			return nil, err
-		}
-		target.ResourceName = name
-		resolved[i] = target
-		if multigetHrefInScope(req.targetResource, name) {
-			names[i] = name
-		}
-	}
-	kind := h.calendarMemberKind(req.user, req.cal)
-	members := newMultigetMembers[store.Event](names)
-	if err := h.readCalendarMultigetMembers(ctx, req, kind, members); err != nil {
-		return nil, err
-	}
-	// RFC 4791 §7.9: each response names its resource by the href the client
-	// sent, so the client can match it to its request.
-	members.settle(func(i int) string { return resolved[i].Path })
-	// Every response is finished and charged to the byte budget as it is
-	// built, so a multiget naming thousands of large events stops with the
-	// encoder's 507 once what it has built passes the multistatus ceiling,
-	// before it reads or projects the objects that follow.
 	dataSent := calendarDataSent(req.selector, req.projection)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(req.user, req.selector, req.projection.requested(), nil, true))
-	run := &multigetRun[store.Event]{
-		members: members,
-		out:     out,
+	return answerMultiget(ctx, h, multigetSpec[store.Event]{
+		hrefs:          hrefs,
+		collectionHref: req.collectionPath,
+		resolveHref: func(href string) (resolvedObjectHref, bool) {
+			return h.resolveCalendarHrefForRequest(href, req.request)
+		},
+		segmentNames: func(ctx context.Context, segment string) (bool, error) {
+			return h.calendarSegmentNames(ctx, req.user, segment, req.cal.ID)
+		},
+		memberName: func(ctx context.Context, memberSegment string) (string, error) {
+			return h.resolveMemberName(ctx, davPathCalendar, req.cal.ID, memberSegment)
+		},
+		inScope: func(name string) bool { return multigetHrefInScope(req.targetResource, name) },
+		kind:    h.calendarMemberKind(req.user, req.cal, "read"),
+		list: func(ctx context.Context, names []string) ([]store.Event, error) {
+			events, err := h.store.Events.ListMetadataByResourceNames(ctx, req.cal.ID, names)
+			if err != nil {
+				return nil, fmt.Errorf("failed to fetch events: %w", err)
+			}
+			return events, nil
+		},
+		nameOf: eventResourceName,
+		out:    out,
 		build: func(href string, event store.Event) (response, error) {
 			return calendarReportResourceResponse(out, href, event, req.projection, dataSent)
 		},
-	}
-	if dataSent {
-		run.bodies = newMemberBodyStream(kind, members.readableMembers(), h.reportBodyBatchBytes())
-	}
-	for i := range hrefs {
-		var err error
-		if names[i] == "" {
-			// RFC 4791 §7.9: every requested href needs a DAV:response, so an
-			// unresolvable or out-of-scope one reports 404 under the best href
-			// the request gives us instead of being dropped.
-			err = out.putFinished(response{Href: multiGetFallbackHref(hrefs[i], resolved[i].Path, req.collectionPath), Status: httpStatusNotFound})
-		} else {
-			err = run.respond(ctx, i, resolved[i].Path)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return out.responses, nil
-}
-
-// readCalendarMultigetMembers reads the metadata of every resource a
-// calendar-multiget names, and decides once whether the requester may read
-// each, a batch of names at a time.
-func (h *DavServer) readCalendarMultigetMembers(ctx context.Context, req calendarReportRequest, kind memberKind[store.Event], members *multigetMembers[store.Event]) error {
-	names := members.distinctNames()
-	for start := 0; start < len(names); start += multistatusPageSize {
-		events, err := h.store.Events.ListMetadataByResourceNames(ctx, req.cal.ID, names[start:min(start+multistatusPageSize, len(names))])
-		if err != nil {
-			return fmt.Errorf("failed to fetch events: %w", err)
-		}
-		if len(events) == 0 {
-			continue
-		}
-		access, err := kind.authorize(ctx, events)
-		if err != nil {
-			return err
-		}
-		for i, event := range events {
-			members.add(eventResourceName(event), reportMember[store.Event]{row: event}, access[i] == memberAccessGranted)
-		}
-	}
-	return nil
+		withBodies: dataSent,
+	})
 }
 
 // eventsWithResourceName narrows a generated event set to the one resource an
@@ -589,31 +507,6 @@ func calendarDataSent(selector propertySelector, projection calendarDataProjecti
 		return false
 	}
 	return selector.Prop.CalendarData != nil || projection.requested()
-}
-
-// putCalendarResources builds, finishes and keeps the responses of events,
-// in order, reading their decoration in one pass first. It stops without
-// error at the first that would pass out's budget, leaving out overflowed.
-func putCalendarResources(ctx context.Context, out *reportResponseBuilder, events []store.Event, href func(store.Event) string, projection calendarDataProjection, dataSent bool) error {
-	if out.overflowed || len(events) == 0 {
-		return nil
-	}
-	hrefs := make([]string, len(events))
-	for i := range events {
-		hrefs[i] = href(events[i])
-	}
-	if err := out.prepare(ctx, hrefs); err != nil {
-		if errors.Is(err, errMultistatusTooLarge) {
-			return nil
-		}
-		return err
-	}
-	for i := range events {
-		if err := putPreparedCalendarResource(ctx, out, events[i], func(store.Event) string { return hrefs[i] }, projection, dataSent); err != nil || out.overflowed {
-			return err
-		}
-	}
-	return nil
 }
 
 // putPreparedCalendarResource builds, finishes and keeps the response of one

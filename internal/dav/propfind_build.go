@@ -384,11 +384,7 @@ func appendPropfindMembers[T any](ctx context.Context, b *propfindBuild, kind me
 		// bodies are not read.
 		members = members[:min(len(members), h.multistatusBuildLimit()-len(responses))]
 		if !withData {
-			readable := make([]T, len(members))
-			for i := range members {
-				readable[i] = members[i].row
-			}
-			responses = build(responses, readable)
+			responses = build(responses, members)
 			if err := b.flush(ctx, responses); err != nil {
 				return nil, err
 			}

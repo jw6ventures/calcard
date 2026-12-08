@@ -242,11 +242,11 @@ func TestBatchedCalendarFilteringFallsBackToResolvedCollectionPrivileges(t *test
 	events := []store.Event{{CalendarID: 2, UID: "visible", ResourceName: "visible"}}
 	h := &DavServer{store: &store.Store{}}
 
-	visible, _, err := h.calendarMemberKind(&store.User{ID: 1}, cal).readable(context.Background(), events)
+	visible, _, err := h.calendarMemberKind(&store.User{ID: 1}, cal, "read").readable(context.Background(), events)
 	if err != nil {
 		t.Fatalf("calendarMemberKind().readable() error = %v", err)
 	}
-	if len(visible) != 1 || visible[0].row.UID != "visible" {
+	if len(visible) != 1 || visible[0].UID != "visible" {
 		t.Fatalf("calendarMemberKind().readable() = %#v, want collection-granted event", visible)
 	}
 }
@@ -263,11 +263,11 @@ func TestBatchedCalendarFilteringUsesFirstMatchingACE(t *testing.T) {
 	h := &DavServer{store: &store.Store{ACLEntries: &fakeACLRepo{entries: entries}}}
 	events := []store.Event{{CalendarID: 2, UID: "visible", ResourceName: "visible"}}
 
-	visible, _, err := h.calendarMemberKind(&store.User{ID: 1}, cal).readable(context.Background(), events)
+	visible, _, err := h.calendarMemberKind(&store.User{ID: 1}, cal, "read").readable(context.Background(), events)
 	if err != nil {
 		t.Fatalf("calendarMemberKind().readable() error = %v", err)
 	}
-	if len(visible) != 1 || visible[0].row.UID != "visible" {
+	if len(visible) != 1 || visible[0].UID != "visible" {
 		t.Fatalf("calendarMemberKind().readable() = %#v, want the first granting ACE to decide", visible)
 	}
 }

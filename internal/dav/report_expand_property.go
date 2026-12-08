@@ -136,23 +136,9 @@ func (b *expandPropertyBudget) charge(octets int) error {
 // chargeResponses charges what responses encode to, less already, the octets
 // of their nested expansions charged while they were built.
 func (b *expandPropertyBudget) chargeResponses(responses []response, already int) error {
-	counter := &budgetCounter{limit: max(b.octets.remaining, 0) + already}
-	encoder := xml.NewEncoder(counter)
-	for i := range responses {
-		if err := encoder.EncodeElement(responses[i], xml.StartElement{Name: xml.Name{Local: "d:response"}}); err != nil {
-			if errors.Is(err, errMultistatusTooLarge) {
-				b.octets.remaining = -1
-			}
-			return err
-		}
-	}
-	if err := encoder.Flush(); err != nil {
-		if errors.Is(err, errMultistatusTooLarge) {
-			b.octets.remaining = -1
-		}
-		return err
-	}
-	return b.charge(max(counter.n-already, 0))
+	n, err := b.octets.spendBatch(responses, already)
+	b.spent += n
+	return err
 }
 
 func (b *expandPropertyBudget) mark() int { return b.spent }
@@ -218,7 +204,7 @@ func parseExpandPropertyRequest(body []byte) (*expandPropertyRequest, error) {
 	if fault != nil {
 		return nil, fault
 	}
-	if fault := checkAttributes(start, "DAV:expand-property"); fault != nil {
+	if fault := checkAttributes(start, "DAV:expand-property", malformedReport); fault != nil {
 		return nil, fault
 	}
 
@@ -246,7 +232,7 @@ func decodeExpandPropertyElement(decoder *xml.Decoder, start xml.StartElement, l
 	if level > expandPropertyMaxDepth+1 {
 		return expandPropertyElement{}, malformedReport("DAV:expand-property nesting exceeds the supported depth")
 	}
-	if fault := checkAttributes(start, "DAV:property", "name", "namespace"); fault != nil {
+	if fault := checkAttributes(start, "DAV:property", malformedReport, "name", "namespace"); fault != nil {
 		return expandPropertyElement{}, fault
 	}
 	name, present := attributeValue(start, "name")

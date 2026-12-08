@@ -224,7 +224,7 @@ func (h *DavServer) loadDiscoverableCalendar(ctx context.Context, user *store.Us
 // page or batch is finished before the next is read.
 func (b *propfindBuild) appendCalendarMembers(ctx context.Context, cal *store.CalendarAccess, baseHref string, responses []response) ([]response, error) {
 	h := b.h
-	kind := h.calendarMemberKind(b.user, cal)
+	kind := h.calendarMemberKind(b.user, cal, "read")
 	withData := b.dataSent(func(q *propfindPropQuery) bool { return q.CalendarData != nil })
 	build := func(responses []response, events []store.Event) []response {
 		return h.appendMultistatusResponses(responses, calendarResourceResponsesFilteredLimit(baseHref, events, calendarDataProjection{}, h.multistatusBuildLimit()-len(responses)))

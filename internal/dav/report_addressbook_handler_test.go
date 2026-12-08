@@ -55,7 +55,7 @@ func TestAddressBookReportUnknownTypeIsRefused(t *testing.T) {
 	book := &store.AddressBook{ID: 4, UserID: 1, Name: "Contacts"}
 	user := &store.User{ID: 1}
 
-	answer, err := h.addressBookReportResponses(context.Background(), user, book, "/dav/principals/1/", "/dav/addressbooks/4/", report, httptest.NewRequest("REPORT", "/dav/addressbooks/4/", nil))
+	answer, err := h.addressBookReportResponses(context.Background(), user, book, "/dav/principals/1/", "/dav/addressbooks/4/", &report, httptest.NewRequest("REPORT", "/dav/addressbooks/4/", nil))
 	responses := answer.responses
 	if !errors.Is(err, errUnsupportedReport) {
 		t.Fatalf("addressBookReportResponses error = %v, want errUnsupportedReport", err)

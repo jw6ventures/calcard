@@ -143,7 +143,7 @@ func TestRecurrenceOverrideIndexDescribesEachSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	matcher := newCalendarTimeRangeMatcher(raw, root, floatingZone{})
-	master := freeBusyMasterComponent(root)
+	master := recurrenceMasterEvent(root)
 	index := matcher.overrideIndex(root, master)
 
 	slot := func(day int) time.Time { return time.Date(2024, 1, day, 9, 0, 0, 0, time.UTC) }

@@ -38,8 +38,7 @@ func calendarTimeRangeBounds(tr *timeRange) (time.Time, time.Time, bool) {
 		return time.Time{}, time.Time{}, false
 	}
 
-	hasStart := strings.TrimSpace(tr.Start) != ""
-	hasEnd := strings.TrimSpace(tr.End) != ""
+	hasStart, hasEnd := tr.hasStart(), tr.hasEnd()
 	if !hasStart && !hasEnd {
 		return time.Time{}, time.Time{}, false
 	}
@@ -81,19 +80,9 @@ func parseUTCDateTime(value string) (time.Time, bool) {
 // the open range a CALDAV:time-range permits does not reach them; the value
 // form and the ordering rule are the same.
 func closedCalendarRangeBounds(from, until string) (time.Time, time.Time, bool) {
-	if strings.TrimSpace(from) == "" || strings.TrimSpace(until) == "" {
+	tr := timeRange{Start: from, End: until}
+	if !tr.hasStart() || !tr.hasEnd() {
 		return time.Time{}, time.Time{}, false
 	}
-	start, ok := parseUTCDateTime(from)
-	if !ok {
-		return time.Time{}, time.Time{}, false
-	}
-	end, ok := parseUTCDateTime(until)
-	if !ok {
-		return time.Time{}, time.Time{}, false
-	}
-	if !end.After(start) {
-		return time.Time{}, time.Time{}, false
-	}
-	return start, end, true
+	return calendarTimeRangeBounds(&tr)
 }

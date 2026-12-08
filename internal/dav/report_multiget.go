@@ -26,7 +26,7 @@ type multigetMembers[T any] struct {
 // multigetMember is one distinct resource a multiget names.
 type multigetMember[T any] struct {
 	// member is the resource as the metadata read found and decided it.
-	member   reportMember[T]
+	member   T
 	readable bool
 	// firstHref is the response href of the first href naming the member,
 	// which its response is built and finished under.
@@ -65,7 +65,7 @@ func (m *multigetMembers[T]) distinctNames() []string {
 }
 
 // add records a resource the metadata read found under name.
-func (m *multigetMembers[T]) add(name string, member reportMember[T], readable bool) {
+func (m *multigetMembers[T]) add(name string, member T, readable bool) {
 	m.byName[name] = &multigetMember[T]{member: member, readable: readable}
 }
 
@@ -83,8 +83,8 @@ func (m *multigetMembers[T]) settle(responseHref func(i int) string) {
 }
 
 // readableMembers lists the readable members in order.
-func (m *multigetMembers[T]) readableMembers() []reportMember[T] {
-	members := make([]reportMember[T], len(m.order))
+func (m *multigetMembers[T]) readableMembers() []T {
+	members := make([]T, len(m.order))
 	for i, member := range m.order {
 		members[i] = member.member
 	}
@@ -165,7 +165,7 @@ func (r *multigetRun[T]) load(ctx context.Context, member *multigetMember[T]) er
 			}
 			for _, readied := range r.members.order[r.readied:end] {
 				readied.loaded = true
-				readied.row = readied.member.row
+				readied.row = readied.member
 				batch = append(batch, readied)
 			}
 			r.readied = end
@@ -176,6 +176,128 @@ func (r *multigetRun[T]) load(ctx context.Context, member *multigetMember[T]) er
 		}
 		if err := r.out.prepare(ctx, hrefs); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// multigetSpec is what answerMultiget needs of one multiget kind.
+type multigetSpec[T any] struct {
+	hrefs []string
+	// collectionHref is the last-resort href of a 404 response.
+	collectionHref string
+	resolveHref    func(href string) (resolvedObjectHref, bool)
+	// segmentNames reports whether a collection segment names the collection
+	// the report runs against.
+	segmentNames func(ctx context.Context, segment string) (bool, error)
+	memberName   func(ctx context.Context, memberSegment string) (string, error)
+	// inScope reports whether a resolved member name is one the Request-URI
+	// admits (multigetHrefInScope).
+	inScope func(name string) bool
+	kind    memberKind[T]
+	// list reads the metadata of the named members, wrapping its own error.
+	list   func(ctx context.Context, names []string) ([]T, error)
+	nameOf func(T) string
+	out    *reportResponseBuilder
+	build  func(href string, row T) (response, error)
+	// withBodies says whether a response carries the member's stored data,
+	// so its body is read.
+	withBodies bool
+}
+
+// answerMultiget answers a calendar-multiget or addressbook-multiget. RFC 4791
+// §7.9 and RFC 6352 §8.7 owe one DAV:response per DAV:href, named by the href
+// the client sent, so an href list past what the server will answer is
+// refused rather than trimmed (a trimmed list would present the leading hrefs
+// as the whole answer), and an unresolvable or out-of-scope href reports 404
+// under the best href the request gives instead of being dropped.
+//
+// An href is in scope when it names this collection -- an absent or ambiguous
+// collection segment names none -- and, for an object Request-URI, that
+// object. Scope is settled before any member name is resolved or member read,
+// so an href into another collection costs no member lookup in this one, and
+// a failed collection lookup is answered as the server failure it is rather
+// than as a member 404. Each resource the hrefs name is read once for the
+// whole request: its metadata and ACL entries in batches, and its stored body
+// only when it is sent, in bounded batches from the request's snapshot as the
+// hrefs naming it are answered. Every response is finished and charged to the
+// byte budget as it is built, so a multiget naming thousands of large members
+// stops with the encoder's 507 once what it has built passes the multistatus
+// ceiling, before it reads or projects what follows.
+func answerMultiget[T any](ctx context.Context, h *DavServer, spec multigetSpec[T]) ([]response, error) {
+	if len(spec.hrefs) > h.multigetHrefLimit() {
+		return nil, errTooManyHrefs
+	}
+	resolved := make([]resolvedObjectHref, len(spec.hrefs))
+	names := make([]string, len(spec.hrefs))
+	for i, href := range spec.hrefs {
+		target, ok := spec.resolveHref(href)
+		resolved[i] = target
+		if !ok {
+			continue
+		}
+		inCollection, err := spec.segmentNames(ctx, target.Segment)
+		if err != nil {
+			return nil, err
+		}
+		if !inCollection {
+			continue
+		}
+		name, err := spec.memberName(ctx, target.MemberSegment)
+		if err != nil {
+			return nil, err
+		}
+		target.ResourceName = name
+		resolved[i] = target
+		if spec.inScope(name) {
+			names[i] = name
+		}
+	}
+	members := newMultigetMembers[T](names)
+	if err := readMultigetMembers(ctx, spec.kind, spec.list, spec.nameOf, members); err != nil {
+		return nil, err
+	}
+	responseHref := func(i int) string {
+		return multiGetFallbackHref(spec.hrefs[i], resolved[i].Path, spec.collectionHref)
+	}
+	members.settle(responseHref)
+	run := &multigetRun[T]{members: members, out: spec.out, build: spec.build}
+	if spec.withBodies {
+		run.bodies = newMemberBodyStream(spec.kind, members.readableMembers(), h.reportBodyBatchBytes())
+	}
+	for i := range spec.hrefs {
+		var err error
+		if names[i] == "" {
+			err = spec.out.putFinished(response{Href: responseHref(i), Status: httpStatusNotFound})
+		} else {
+			err = run.respond(ctx, i, responseHref(i))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return spec.out.responses, nil
+}
+
+// readMultigetMembers reads the metadata of every resource a multiget names,
+// a batch of names at a time, and decides once whether the requester may read
+// each.
+func readMultigetMembers[T any](ctx context.Context, kind memberKind[T], list func(context.Context, []string) ([]T, error), nameOf func(T) string, members *multigetMembers[T]) error {
+	names := members.distinctNames()
+	for start := 0; start < len(names); start += multistatusPageSize {
+		rows, err := list(ctx, names[start:min(start+multistatusPageSize, len(names))])
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		access, err := kind.authorize(ctx, rows)
+		if err != nil {
+			return err
+		}
+		for i, row := range rows {
+			members.add(nameOf(row), row, access[i] == memberAccessGranted)
 		}
 	}
 	return nil

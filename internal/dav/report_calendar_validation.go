@@ -121,10 +121,10 @@ func reportTimeRangeValues(filter *calFilter, tr *timeRange) []string {
 		if r == nil {
 			return
 		}
-		if strings.TrimSpace(r.Start) != "" {
+		if r.hasStart() {
 			values = append(values, r.Start)
 		}
-		if strings.TrimSpace(r.End) != "" {
+		if r.hasEnd() {
 			values = append(values, r.End)
 		}
 	}

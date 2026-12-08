@@ -2,7 +2,7 @@ package dav
 
 import (
 	"encoding/xml"
-	"net/http"
+	"strings"
 )
 
 // The three CalDAV REPORT bodies are read against their RFC 4791 content models
@@ -77,23 +77,10 @@ func applyCalendarReportGrammar(report *reportRequest, body []byte) *reportGramm
 	// one CalCard answers. The calendar-query and calendar-multiget walks above
 	// raise the fault through decodePropertySelector, and free-busy-query admits
 	// no selector, so this reaches the rest.
-	if calData := reportCalendarData(*report); calData != nil && calData.fault != nil {
+	if calData := reportCalendarData(report); calData != nil && calData.fault != nil {
 		return calData.fault
 	}
 	return nil
-}
-
-// calendarQueryExcludedByDepth reports whether the Depth header puts every
-// candidate resource out of the query's reach. A calendar collection is not
-// itself a calendar object resource, so Depth: 0 on one -- the default when the
-// header is absent -- considers the collection alone and matches nothing. An
-// object-resource Request-URI has no members, so Depth never narrows it.
-func calendarQueryExcludedByDepth(r *http.Request, report reportRequest, targetResource string) bool {
-	if report.XMLName.Local != reportNameCalendarQuery || targetResource != "" {
-		return false
-	}
-	depth, ok := reportDepth(r)
-	return ok && depth == "0"
 }
 
 // calendarQueryStage is how far through the RFC 4791 §9.5 sequence a
@@ -113,7 +100,7 @@ func parseCalendarQueryRequest(body []byte) (*calendarQueryRequest, *reportGramm
 	if fault != nil {
 		return nil, fault
 	}
-	if fault := checkAttributes(start, "CALDAV:calendar-query"); fault != nil {
+	if fault := checkAttributes(start, "CALDAV:calendar-query", malformedReport); fault != nil {
 		return nil, fault
 	}
 	request := &calendarQueryRequest{}
@@ -137,10 +124,10 @@ func parseCalendarQueryRequest(body []byte) (*calendarQueryRequest, *reportGramm
 			stage = queryStageTimezone
 			return nil
 		case stage == queryStageTimezone && child.Name == calDAVQName("timezone"):
-			if fault := checkAttributes(child, "CALDAV:timezone"); fault != nil {
+			if fault := checkAttributes(child, "CALDAV:timezone", malformedReport); fault != nil {
 				return fault
 			}
-			text, fault := decodeTextElement(dec, child, "CALDAV:timezone")
+			text, fault := decodeTextElement(dec, child, "CALDAV:timezone", malformedReport)
 			if fault != nil {
 				return fault
 			}
@@ -170,7 +157,7 @@ func parseCalendarMultigetRequest(body []byte) (*calendarMultigetRequest, *repor
 	if fault != nil {
 		return nil, fault
 	}
-	if fault := checkAttributes(start, "CALDAV:calendar-multiget"); fault != nil {
+	if fault := checkAttributes(start, "CALDAV:calendar-multiget", malformedReport); fault != nil {
 		return nil, fault
 	}
 	request := &calendarMultigetRequest{}
@@ -191,10 +178,10 @@ func parseCalendarMultigetRequest(body []byte) (*calendarMultigetRequest, *repor
 			selectorClosed = true
 			return nil
 		case child.Name == davQName("href"):
-			if fault := checkAttributes(child, "DAV:href"); fault != nil {
+			if fault := checkAttributes(child, "DAV:href", malformedReport); fault != nil {
 				return fault
 			}
-			href, fault := decodeTextElement(dec, child, "DAV:href")
+			href, fault := decodeTextElement(dec, child, "DAV:href", malformedReport)
 			if fault != nil {
 				return fault
 			}
@@ -233,7 +220,7 @@ func decodePropertySelector(dec *xml.Decoder, start xml.StartElement) (propertyS
 		}
 		return propertySelector{PropName: true}, nil
 	default:
-		if fault := checkAttributes(start, "DAV:prop"); fault != nil {
+		if fault := checkAttributes(start, "DAV:prop", malformedReport); fault != nil {
 			return propertySelector{}, fault
 		}
 		var requested reportProp
@@ -254,8 +241,8 @@ func decodePropertySelector(dec *xml.Decoder, start xml.StartElement) (propertyS
 // decodeCalendarFilter reads CALDAV:filter, whose §9.7 content model is exactly
 // one CALDAV:comp-filter.
 func decodeCalendarFilter(dec *xml.Decoder, start xml.StartElement) (*calFilter, *reportGrammarFault) {
-	if fault := checkAttributes(start, "CALDAV:filter"); fault != nil {
-		return nil, invalidFilter("%s", fault.reason)
+	if fault := checkAttributes(start, "CALDAV:filter", invalidFilter); fault != nil {
+		return nil, fault
 	}
 	var filter calFilter
 	count := 0
@@ -311,10 +298,7 @@ func decodeCompFilter(dec *xml.Decoder, start xml.StartElement, depth int) (*com
 		// Every other child advances the stage, so the opening stage is also
 		// what "no sibling yet" means for the is-not-defined rule.
 		alone := stage == compStageTimeRange
-		if handled, present, fault := decodeIsNotDefined(dec, child, "CALDAV:comp-filter", alone, filter.IsNotDefined != nil); handled {
-			if present {
-				filter.IsNotDefined = &struct{}{}
-			}
+		if handled, fault := decodeIsNotDefined(dec, child, "CALDAV:comp-filter", alone, &filter.IsNotDefined); handled {
 			return fault
 		}
 		switch child.Name {
@@ -377,10 +361,7 @@ func decodePropFilter(dec *xml.Decoder, start xml.StartElement) (*propFilter, *r
 	stage := propStageMatch
 	err := walkElementChildren(dec, start, "CALDAV:prop-filter", invalidFilter, func(dec *xml.Decoder, child xml.StartElement) *reportGrammarFault {
 		alone := stage == propStageMatch
-		if handled, present, fault := decodeIsNotDefined(dec, child, "CALDAV:prop-filter", alone, filter.IsNotDefined != nil); handled {
-			if present {
-				filter.IsNotDefined = &struct{}{}
-			}
+		if handled, fault := decodeIsNotDefined(dec, child, "CALDAV:prop-filter", alone, &filter.IsNotDefined); handled {
 			return fault
 		}
 		switch child.Name {
@@ -431,10 +412,7 @@ func decodeParamFilter(dec *xml.Decoder, start xml.StartElement) (*paramFilter, 
 	filter := &paramFilter{Name: name}
 	err := walkElementChildren(dec, start, "CALDAV:param-filter", invalidFilter, func(dec *xml.Decoder, child xml.StartElement) *reportGrammarFault {
 		alone := filter.TextMatch == nil
-		if handled, present, fault := decodeIsNotDefined(dec, child, "CALDAV:param-filter", alone, filter.IsNotDefined != nil); handled {
-			if present {
-				filter.IsNotDefined = &struct{}{}
-			}
+		if handled, fault := decodeIsNotDefined(dec, child, "CALDAV:param-filter", alone, &filter.IsNotDefined); handled {
 			return fault
 		}
 		if child.Name != calDAVQName("text-match") {
@@ -461,8 +439,8 @@ func decodeParamFilter(dec *xml.Decoder, start xml.StartElement) (*paramFilter, 
 // matched against any well-formed calendar object, which is what §7.8.8 makes
 // CALDAV:supported-filter report.
 func filterElementName(start xml.StartElement, element, label string) (string, *reportGrammarFault) {
-	if fault := checkAttributes(start, label, "name"); fault != nil {
-		return "", invalidFilter("%s", fault.reason)
+	if fault := checkAttributes(start, label, invalidFilter, "name"); fault != nil {
+		return "", fault
 	}
 	name, present := attributeValue(start, "name")
 	if !present {
@@ -475,33 +453,33 @@ func filterElementName(start xml.StartElement, element, label string) (string, *
 }
 
 // decodeIsNotDefined reads CALDAV:is-not-defined, whose §9.7.4 definition makes
-// it the only child its parent may carry. alone says no sibling has been read
-// yet and seen says this parent already carries one; either rule broken is a
-// content-model violation. handled is false for any other element, so the
-// caller can match it against the rest of its own model, and present says the
-// caller should record the element it just consumed.
-func decodeIsNotDefined(dec *xml.Decoder, child xml.StartElement, parent string, alone, seen bool) (handled, present bool, fault *reportGrammarFault) {
-	if seen {
-		return true, false, invalidFilter("%s carries CALDAV:is-not-defined beside %s", parent, xmlNameString(child.Name))
+// it the only child its parent may carry, into *target. alone says no sibling
+// has been read yet, and a *target already set says this parent carries one;
+// either rule broken is a content-model violation. handled is false for any
+// other element, so the caller can match it against the rest of its own model.
+func decodeIsNotDefined(dec *xml.Decoder, child xml.StartElement, parent string, alone bool, target **struct{}) (handled bool, fault *reportGrammarFault) {
+	if *target != nil {
+		return true, invalidFilter("%s carries CALDAV:is-not-defined beside %s", parent, xmlNameString(child.Name))
 	}
 	if child.Name != calDAVQName("is-not-defined") {
-		return false, false, nil
+		return false, nil
 	}
 	if !alone {
-		return true, false, invalidFilter("%s carries CALDAV:is-not-defined beside another child", parent)
+		return true, invalidFilter("%s carries CALDAV:is-not-defined beside another child", parent)
 	}
 	if fault := expectEmptyElement(dec, child, "CALDAV:is-not-defined", invalidFilter); fault != nil {
-		return true, false, fault
+		return true, fault
 	}
-	return true, true, nil
+	*target = &struct{}{}
+	return true, nil
 }
 
 // decodeTextMatch reads CALDAV:text-match. §9.7.5 gives it two attributes,
 // collation and negate-condition; match-type belongs to CardDAV's text-match
 // and has no RFC 4791 counterpart.
 func decodeTextMatch(dec *xml.Decoder, start xml.StartElement) (*textMatch, *reportGrammarFault) {
-	if fault := checkAttributes(start, "CALDAV:text-match", "collation", "negate-condition"); fault != nil {
-		return nil, invalidFilter("%s", fault.reason)
+	if fault := checkAttributes(start, "CALDAV:text-match", invalidFilter, "collation", "negate-condition"); fault != nil {
+		return nil, fault
 	}
 	collation, _ := attributeValue(start, "collation")
 	negate, _ := attributeValue(start, "negate-condition")
@@ -512,9 +490,9 @@ func decodeTextMatch(dec *xml.Decoder, start xml.StartElement) (*textMatch, *rep
 	if !calendarCollationSupported(collation) {
 		return nil, unsupportedCollation(collation)
 	}
-	text, fault := decodeTextElement(dec, start, "CALDAV:text-match")
+	text, fault := decodeTextElement(dec, start, "CALDAV:text-match", invalidFilter)
 	if fault != nil {
-		return nil, invalidFilter("%s", fault.reason)
+		return nil, fault
 	}
 	match.Text = text
 	return match, nil
@@ -535,3 +513,9 @@ func decodeTimeRange(dec *xml.Decoder, start xml.StartElement) (*timeRange, *rep
 var calendarTimeRangeProperties = nameSet(
 	"COMPLETED", "CREATED", "DTEND", "DTSTAMP", "DTSTART", "DUE", "LAST-MODIFIED",
 )
+
+// hasStart reports whether the time-range names a start.
+func (t *timeRange) hasStart() bool { return strings.TrimSpace(t.Start) != "" }
+
+// hasEnd reports whether the time-range names an end.
+func (t *timeRange) hasEnd() bool { return strings.TrimSpace(t.End) != "" }

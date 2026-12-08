@@ -6,6 +6,7 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/store"
 	"github.com/jw6ventures/calcard/internal/vcard"
+	"golang.org/x/text/cases"
 )
 
 var supportedCardDAVFilterProps = map[string]struct{}{
@@ -66,6 +67,18 @@ func vcardLineName(line vcard.Line) string {
 	return strings.ToUpper(line.Group + "." + line.Name)
 }
 
+var (
+	errUnsupportedCardCollation = errors.New("unsupported collation")
+	errUnsupportedCardFilter    = errors.New("unsupported filter")
+)
+
+// collationSupported reports whether m names a collation CardDAV text-match
+// supports (RFC 6352 §8.3).
+func collationSupported(m *textMatch) bool {
+	_, ok := supportedCardDAVCollations[strings.ToLower(strings.TrimSpace(m.Collation))]
+	return ok
+}
+
 func validateCardFilter(filter *cardFilter) error {
 	if filter == nil {
 		return nil
@@ -76,23 +89,18 @@ func validateCardFilter(filter *cardFilter) error {
 		// Allow standard vCard properties from the allowlist and any X- extension
 		// properties (RFC 6352 Section 8.5: servers MAY support non-standard properties).
 		if _, ok := supportedCardDAVFilterProps[baseName]; !ok && !strings.HasPrefix(baseName, "X-") {
-			return errors.New("unsupported filter")
+			return errUnsupportedCardFilter
 		}
-		if propFilter.TextMatch != nil {
-			if _, ok := supportedCardDAVCollations[strings.ToLower(strings.TrimSpace(propFilter.TextMatch.Collation))]; !ok {
-				return errors.New("unsupported collation")
-			}
+		if propFilter.TextMatch != nil && !collationSupported(propFilter.TextMatch) {
+			return errUnsupportedCardCollation
 		}
 		for _, paramFilter := range propFilter.ParamFilter {
 			paramName := strings.ToUpper(strings.TrimSpace(paramFilter.Name))
 			if _, ok := supportedCardDAVFilterParams[paramName]; !ok {
-				return errors.New("unsupported filter")
+				return errUnsupportedCardFilter
 			}
-			if paramFilter.TextMatch == nil {
-				continue
-			}
-			if _, ok := supportedCardDAVCollations[strings.ToLower(strings.TrimSpace(paramFilter.TextMatch.Collation))]; !ok {
-				return errors.New("unsupported collation")
+			if paramFilter.TextMatch != nil && !collationSupported(paramFilter.TextMatch) {
+				return errUnsupportedCardCollation
 			}
 		}
 	}
@@ -166,59 +174,75 @@ func vcardNameMatches(fullName, requested string) bool {
 	return vcardPropertyBaseName(fullName) == requested
 }
 
-// prepareCardFilter folds search text once for the request, including parameter
-// matches. The decoded filter belongs exclusively to this request.
+// prepareCardFilter resolves, once for the request, everything matching reads
+// off the filter: folded search text, collation, match type, negation, upper-
+// cased names and test modes. The decoded filter belongs exclusively to this
+// request.
 func prepareCardFilter(filter *cardFilter) {
 	if filter == nil {
 		return
 	}
 	prepare := func(match *textMatch) {
-		if match != nil {
-			folded := collationFold(strings.TrimSpace(match.Text), match.Collation)
-			match.foldedText = &folded
+		if match == nil {
+			return
 		}
+		match.asciiFold = strings.ToLower(strings.TrimSpace(match.Collation)) == "i;ascii-casemap"
+		match.foldedText = foldText(strings.TrimSpace(match.Text), match.asciiFold)
+		match.matchType = strings.ToLower(strings.TrimSpace(match.MatchType))
+		match.negate = strings.EqualFold(strings.TrimSpace(match.NegateCondition), "yes")
 	}
-	for _, prop := range filter.PropFilter {
-		prepare(prop.TextMatch)
-		for _, param := range prop.ParamFilter {
+	filter.allOf = strings.EqualFold(strings.TrimSpace(filter.Test), "allof")
+	for i := range filter.PropFilter {
+		pf := &filter.PropFilter[i]
+		pf.target = strings.ToUpper(strings.TrimSpace(pf.Name))
+		pf.allOf = strings.EqualFold(strings.TrimSpace(pf.Test), "allof")
+		prepare(pf.TextMatch)
+		for j := range pf.ParamFilter {
+			param := &pf.ParamFilter[j]
+			param.target = strings.ToUpper(strings.TrimSpace(param.Name))
 			prepare(param.TextMatch)
 		}
 	}
 }
 
-func matchTextValue(value string, textMatch *textMatch) bool {
-	if textMatch == nil {
+// foldText applies the case folding of a text-match's collation: ASCII-only
+// for "i;ascii-casemap" (RFC 4790), Unicode case folding otherwise (RFC 5051).
+func foldText(s string, ascii bool) string {
+	if ascii {
+		return asciiCasemapFold(s)
+	}
+	return cases.Fold().String(s)
+}
+
+// matchTextValue applies a text-match prepareCardFilter has prepared.
+func matchTextValue(value string, tm *textMatch) bool {
+	if tm == nil {
 		return true
 	}
-	collation := ""
-	if textMatch.Collation != "" {
-		collation = textMatch.Collation
-	}
-	candidate := collationFold(value, collation)
-	var needle string
-	if textMatch.foldedText != nil {
-		needle = *textMatch.foldedText
-	} else {
-		needle = collationFold(strings.TrimSpace(textMatch.Text), collation)
-	}
-	matchType := strings.ToLower(strings.TrimSpace(textMatch.MatchType))
-	matches := false
-	switch matchType {
-	case "", "contains":
-		matches = strings.Contains(candidate, needle)
+	candidate := foldText(value, tm.asciiFold)
+	var matches bool
+	switch tm.matchType {
 	case "equals":
-		matches = candidate == needle
+		matches = candidate == tm.foldedText
 	case "starts-with":
-		matches = strings.HasPrefix(candidate, needle)
+		matches = strings.HasPrefix(candidate, tm.foldedText)
 	case "ends-with":
-		matches = strings.HasSuffix(candidate, needle)
-	default:
-		matches = strings.Contains(candidate, needle)
+		matches = strings.HasSuffix(candidate, tm.foldedText)
+	default: // "", "contains" and unknown
+		matches = strings.Contains(candidate, tm.foldedText)
 	}
-	if strings.EqualFold(strings.TrimSpace(textMatch.NegateCondition), "yes") {
-		return !matches
+	return matches != tm.negate
+}
+
+// combineChecks is allOf: every check holds; otherwise any holds. The caller
+// owns the empty case.
+func combineChecks(allOf bool, n int, check func(i int) bool) bool {
+	for i := 0; i < n; i++ {
+		if check(i) != allOf {
+			return !allOf
+		}
 	}
-	return matches
+	return allOf
 }
 
 func contactMatchesCardFilter(contact store.Contact, filter *cardFilter) bool {
@@ -226,78 +250,48 @@ func contactMatchesCardFilter(contact store.Contact, filter *cardFilter) bool {
 		return true
 	}
 	props := parseVCardProperties(contact.RawVCard)
-	matches := make([]bool, 0, len(filter.PropFilter))
-	for _, propFilter := range filter.PropFilter {
-		matches = append(matches, matchesCardPropFilter(props, propFilter))
-	}
-	if strings.EqualFold(strings.TrimSpace(filter.Test), "allof") {
-		for _, matched := range matches {
-			if !matched {
-				return false
-			}
-		}
-		return true
-	}
-	for _, matched := range matches {
-		if matched {
-			return true
-		}
-	}
-	return false
+	return combineChecks(filter.allOf, len(filter.PropFilter), func(i int) bool {
+		return matchesCardPropFilter(props, &filter.PropFilter[i])
+	})
 }
 
-func matchesCardPropFilter(props []vcardProperty, filter cardPropFilter) bool {
-	target := strings.ToUpper(strings.TrimSpace(filter.Name))
-	candidates := make([]vcardProperty, 0, len(props))
-	for _, prop := range props {
-		if vcardNameMatches(prop.Name, target) {
-			candidates = append(candidates, prop)
+func matchesCardPropFilter(props []vcardProperty, filter *cardPropFilter) bool {
+	defined, matched := false, false
+	for i := range props {
+		if !vcardNameMatches(props[i].Name, filter.target) {
+			continue
+		}
+		defined = true
+		if filter.IsNotDefined != nil || matchesCardProp(&props[i], filter) {
+			matched = filter.IsNotDefined == nil
+			break
 		}
 	}
 	if filter.IsNotDefined != nil {
-		return len(candidates) == 0
+		return !defined
 	}
-	if len(candidates) == 0 {
-		return false
-	}
-	for _, prop := range candidates {
-		if matchesCardProp(prop, filter) {
-			return true
-		}
-	}
-	return false
+	return matched
 }
 
-func matchesCardProp(prop vcardProperty, filter cardPropFilter) bool {
-	var checks []bool
+func matchesCardProp(prop *vcardProperty, filter *cardPropFilter) bool {
+	offset := 0
 	if filter.TextMatch != nil {
-		checks = append(checks, matchTextValue(prop.Value, filter.TextMatch))
+		offset = 1
 	}
-	for _, paramFilter := range filter.ParamFilter {
-		checks = append(checks, matchesCardParamFilter(prop, paramFilter))
-	}
-	if len(checks) == 0 {
+	n := offset + len(filter.ParamFilter)
+	if n == 0 {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(filter.Test), "allof") {
-		for _, matched := range checks {
-			if !matched {
-				return false
-			}
+	return combineChecks(filter.allOf, n, func(i int) bool {
+		if i < offset {
+			return matchTextValue(prop.Value, filter.TextMatch)
 		}
-		return true
-	}
-	for _, matched := range checks {
-		if matched {
-			return true
-		}
-	}
-	return false
+		return matchesCardParamFilter(prop, &filter.ParamFilter[i-offset])
+	})
 }
 
-func matchesCardParamFilter(prop vcardProperty, filter cardParamFilter) bool {
-	name := strings.ToUpper(strings.TrimSpace(filter.Name))
-	values := prop.Params[name]
+func matchesCardParamFilter(prop *vcardProperty, filter *cardParamFilter) bool {
+	values := prop.Params[filter.target]
 	if filter.IsNotDefined != nil {
 		return len(values) == 0
 	}

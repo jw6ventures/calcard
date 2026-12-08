@@ -107,7 +107,8 @@
 //	report_acl.go                  RFC 3744 ACL REPORTs
 //	sync_collection.go             sync-collection paging
 //	sync_token.go                  sync token encoding
-//	multistatus_limits.go          response/row/href limits, truncation
+//	limits.go                      configured DAV limits and their defaults
+//	multistatus_limits.go          multistatus truncation and build limits
 //	multistatus_budget.go          multistatus byte budget and bounded buffer
 //	multistatus_write.go           multistatus construction and writing
 //

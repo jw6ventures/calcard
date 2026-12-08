@@ -41,7 +41,7 @@ func TestFilterReadableAddressBookContactsFiltersDeniedContacts(t *testing.T) {
 	if len(filtered) != 1 {
 		t.Fatalf("expected 1 visible contact, got %d", len(filtered))
 	}
-	if got := contactResourceName(filtered[0].row); got != "public" {
+	if got := contactResourceName(filtered[0]); got != "public" {
 		t.Fatalf("expected public contact to remain, got %q", got)
 	}
 }

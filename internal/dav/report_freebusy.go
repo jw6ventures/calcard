@@ -34,46 +34,40 @@ func (h *DavServer) freeBusyQuery(ctx context.Context, user *store.User, cal *st
 	zone := reportFloatingZone("", cal.Timezone)
 	work := davRequestStateFromContext(ctx).requestWork(ctx, reportWorkBudget)
 	periods := newFreeBusyAccumulator(tr)
-	kind := h.freeBusyMemberKind(user, cal)
+	kind := h.calendarMemberKind(user, cal, "read-free-busy")
 	databaseFilter, _ := eventFilterFromTimeRange(tr)
-	rowLimit := h.reportCandidateRowLimit()
-	afterID := int64(0)
-	scanned := 0
-	for {
-		events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, multistatusPageSize, databaseFilter)
-		if err != nil {
-			return "", fmt.Errorf("failed to list events: %w", err)
-		}
-		if len(events) == 0 {
-			break
-		}
-		// §7.10 gives this report the §7.8 postcondition, so a row budget the
-		// generic reports answer with a capacity status is named here.
-		scanned += len(events)
-		if scanned > rowLimit {
-			return "", errNumberOfMatchesExceeded
-		}
-		members, _, err := kind.readable(ctx, events)
-		if err != nil {
-			return "", err
-		}
-		stream := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
-		for !stream.done() {
-			batch, err := stream.read(ctx)
+	// §7.10 gives this report the §7.8 postcondition, so a row budget the
+	// generic reports answer with a capacity status is named here.
+	_, err := pageThroughMetadata(ctx, h.reportCandidateRowLimit(), overflowFails, nil,
+		func(ctx context.Context, afterID int64) ([]store.Event, error) {
+			events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, multistatusPageSize, databaseFilter)
 			if err != nil {
-				return "", err
+				return nil, fmt.Errorf("failed to list events: %w", err)
 			}
-			for _, outcome := range batch {
-				if err := periods.consider(ctx, outcome.row, zone, work); err != nil {
-					return "", freeBusyReportError(err)
+			return events, nil
+		},
+		func(event store.Event) int64 { return event.ID },
+		func(ctx context.Context, events []store.Event) error {
+			members, _, err := kind.readable(ctx, events)
+			if err != nil {
+				return err
+			}
+			stream := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
+			for !stream.done() {
+				batch, err := stream.read(ctx)
+				if err != nil {
+					return err
+				}
+				for _, outcome := range batch {
+					if err := periods.consider(ctx, outcome.row, zone, work); err != nil {
+						return freeBusyReportError(err)
+					}
 				}
 			}
-		}
-		lastID := events[len(events)-1].ID
-		if lastID <= afterID || len(events) < multistatusPageSize {
-			break
-		}
-		afterID = lastID
+			return nil
+		})
+	if err != nil {
+		return "", err
 	}
 	if work.Exhausted() {
 		// A period read through a zone the request's work could not follow is
@@ -81,19 +75,6 @@ func (h *DavServer) freeBusyQuery(ctx context.Context, user *store.User, cal *st
 		return "", errNumberOfMatchesExceeded
 	}
 	return periods.text(), nil
-}
-
-// freeBusyMemberKind reads the events of cal as a free-busy report sees them:
-// as calendarMemberKind does, but decided on CALDAV:read-free-busy, which
-// RFC 4791 §6.1.1 makes the privilege this report needs and which DAV:read
-// aggregates.
-func (h *DavServer) freeBusyMemberKind(user *store.User, cal *store.CalendarAccess) memberKind[store.Event] {
-	kind := h.calendarMemberKind(user, cal)
-	collectionPath, policy := calendarCollectionResourcePath(cal.ID), calendarMemberPolicy(cal)
-	kind.authorize = func(ctx context.Context, events []store.Event) ([]memberAccess, error) {
-		return authorizeMembers(ctx, h, user, cal.UserID, collectionPath, events, eventResourceName, policy, "read-free-busy")
-	}
-	return kind
 }
 
 // freeBusyReportError answers a range this report will not compute in full

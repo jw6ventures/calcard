@@ -2,7 +2,6 @@ package dav
 
 import (
 	"encoding/xml"
-	"net/http"
 )
 
 // The CALDAV:free-busy-query body of RFC 4791 §9.11 and the Depth value that
@@ -23,7 +22,7 @@ func parseFreeBusyQueryRequest(body []byte) (*freeBusyQueryRequest, *reportGramm
 	if fault != nil {
 		return nil, fault
 	}
-	if fault := checkAttributes(start, "CALDAV:free-busy-query"); fault != nil {
+	if fault := checkAttributes(start, "CALDAV:free-busy-query", malformedReport); fault != nil {
 		return nil, fault
 	}
 	request := &freeBusyQueryRequest{}
@@ -48,21 +47,4 @@ func parseFreeBusyQueryRequest(body []byte) (*freeBusyQueryRequest, *reportGramm
 		return nil, malformedReport("CALDAV:free-busy-query carries no CALDAV:time-range")
 	}
 	return request, nil
-}
-
-// freeBusyExcludedByDepth reports whether the Depth header puts every calendar
-// object resource out of the free-busy report's reach. RFC 4791 §7.10 considers
-// only the resources the Depth value allows, on the same reading
-// calendarQueryExcludedByDepth already applies: a collection is not itself a
-// calendar object resource, so Depth: 0 -- the default when the header is
-// absent -- reaches none of its members and the report answers with the
-// FREEBUSY-less VFREEBUSY §7.10 requires when nothing matches. The report is
-// refused on an object-resource Request-URI before this is reached, so a
-// collection is the only target here.
-func freeBusyExcludedByDepth(r *http.Request, report reportRequest) bool {
-	if report.XMLName.Local != reportNameFreeBusyQuery {
-		return false
-	}
-	depth, ok := reportDepth(r)
-	return ok && depth == "0"
 }

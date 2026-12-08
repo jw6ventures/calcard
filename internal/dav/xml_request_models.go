@@ -193,7 +193,12 @@ type textMatch struct {
 	Collation       string `xml:"collation,attr,omitempty"`
 	MatchType       string `xml:"match-type,attr,omitempty"`
 	NegateCondition string `xml:"negate-condition,attr,omitempty"`
-	foldedText      *string
+
+	// Prepared by prepareCardFilter.
+	foldedText string
+	asciiFold  bool
+	matchType  string
+	negate     bool
 }
 
 type timeRange struct {
@@ -204,6 +209,8 @@ type timeRange struct {
 type cardFilter struct {
 	Test       string           `xml:"test,attr,omitempty"`
 	PropFilter []cardPropFilter `xml:"urn:ietf:params:xml:ns:carddav prop-filter"`
+
+	allOf bool // prepared by prepareCardFilter
 }
 
 type cardPropFilter struct {
@@ -212,12 +219,18 @@ type cardPropFilter struct {
 	IsNotDefined *struct{}         `xml:"urn:ietf:params:xml:ns:carddav is-not-defined"`
 	TextMatch    *textMatch        `xml:"urn:ietf:params:xml:ns:carddav text-match"`
 	ParamFilter  []cardParamFilter `xml:"urn:ietf:params:xml:ns:carddav param-filter"`
+
+	// Prepared by prepareCardFilter.
+	target string
+	allOf  bool
 }
 
 type cardParamFilter struct {
 	Name         string     `xml:"name,attr"`
 	IsNotDefined *struct{}  `xml:"urn:ietf:params:xml:ns:carddav is-not-defined"`
 	TextMatch    *textMatch `xml:"urn:ietf:params:xml:ns:carddav text-match"`
+
+	target string // prepared by prepareCardFilter
 }
 
 type addressDataQuery struct {

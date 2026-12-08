@@ -32,13 +32,7 @@ func EventInstances(raw string, start, end time.Time, work *ical.RequestWork) ca
 		return calobject.Expansion{}
 	}
 	m := newCalendarTimeRangeMatcher(raw, root, floatingZone{}).withPool(work)
-	var master *icalNode
-	for _, child := range root.children {
-		if child.name == "VEVENT" && child.count("RECURRENCE-ID") == 0 {
-			master = child
-			break
-		}
-	}
+	master := recurrenceMasterEvent(root)
 	if master == nil || !m.hasRecurrenceSet(master) {
 		return calobject.Expansion{}
 	}
@@ -50,33 +44,11 @@ func EventInstances(raw string, start, end time.Time, work *ical.RequestWork) ca
 	if !series.expandable {
 		return calobject.Expansion{}
 	}
-	instances, settled := series.instances, series.settled
 
 	overrides := m.overrideIndex(root, master)
-	expansion := calobject.Expansion{Recurs: true, Complete: settled}
-	for _, instance := range instances {
-		recurrenceID := instance.slotShift.apply(dtstart.instant)
-		occurrenceStart := instance.shift.apply(dtstart.instant)
-		occurrenceEnd := occurrenceStart.Add(instance.duration)
-		if !periodInTimeRange(occurrenceStart, occurrenceEnd, start, end) {
-			continue
-		}
-		listed := calobject.Instance{
-			RecurrenceID: recurrenceID,
-			Start:        occurrenceStart,
-			End:          occurrenceEnd,
-		}
-		if override, ok := overrides.governingOverride(recurrenceID, instance.slotDate); ok {
-			listed.Override = override.recurrenceID
-		}
-		expansion.Instances = append(expansion.Instances, listed)
-	}
-	slices.SortStableFunc(expansion.Instances, func(a, b calobject.Instance) int {
-		if c := a.Start.Compare(b.Start); c != 0 {
-			return c
-		}
-		return a.RecurrenceID.Compare(b.RecurrenceID)
-	})
+	expansion := calobject.Expansion{Recurs: true, Complete: series.settled}
+	expansion.Instances = seriesInstances(series, dtstart, overrides, start, end)
+	slices.SortStableFunc(expansion.Instances, compareInstances)
 	// The overrides share the instances' budget, as the §9.6.5 expansion counts
 	// the components it writes out, so one expansion lists at most
 	// ical.MaxRecurrenceInstances of the two together: the earliest of them.
@@ -129,12 +101,7 @@ func placedOverrides(m calendarTimeRangeMatcher, root *icalNode, index recurrenc
 		}
 		placed = append(placed, calobject.Instance{RecurrenceID: override.recurrenceID, Start: dtstart.instant, End: occurrenceEnd})
 	}
-	slices.SortFunc(placed, func(a, b calobject.Instance) int {
-		if c := a.Start.Compare(b.Start); c != 0 {
-			return c
-		}
-		return a.RecurrenceID.Compare(b.RecurrenceID)
-	})
+	slices.SortFunc(placed, compareInstances)
 	return placed
 }
 
@@ -155,4 +122,37 @@ func overrideStart(m calendarTimeRangeMatcher, override recurrenceOverride) (ica
 		return resolved, true
 	}
 	return m.dateValue(override.node, "DTSTART", noShift)
+}
+
+// compareInstances orders instances by start, then by recurrence identifier.
+func compareInstances(a, b calobject.Instance) int {
+	if c := a.Start.Compare(b.Start); c != 0 {
+		return c
+	}
+	return a.RecurrenceID.Compare(b.RecurrenceID)
+}
+
+// seriesInstances lists the instances series generates that overlap
+// [start, end), each placed from the period the expansion gives it and naming
+// the override that governs it, if any.
+func seriesInstances(series *seriesExpansion, dtstart icalTimeValue, overrides recurrenceOverrideIndex, start, end time.Time) []calobject.Instance {
+	var listedInstances []calobject.Instance
+	for _, instance := range series.instances {
+		recurrenceID := instance.slotShift.apply(dtstart.instant)
+		occurrenceStart := instance.shift.apply(dtstart.instant)
+		occurrenceEnd := occurrenceStart.Add(instance.duration)
+		if !periodInTimeRange(occurrenceStart, occurrenceEnd, start, end) {
+			continue
+		}
+		listed := calobject.Instance{
+			RecurrenceID: recurrenceID,
+			Start:        occurrenceStart,
+			End:          occurrenceEnd,
+		}
+		if override, ok := overrides.governingOverride(recurrenceID, instance.slotDate); ok {
+			listed.Override = override.recurrenceID
+		}
+		listedInstances = append(listedInstances, listed)
+	}
+	return listedInstances
 }

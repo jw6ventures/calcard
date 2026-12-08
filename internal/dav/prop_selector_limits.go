@@ -4,22 +4,13 @@ import (
 	"bytes"
 	"encoding/xml"
 	"math"
-
-	"github.com/jw6ventures/calcard/internal/config"
 )
 
 const (
-	// defaultMaxRequestedProperties sits an order of magnitude above the few
-	// dozen properties the most thorough client discovery asks for at once.
-	defaultMaxRequestedProperties = 1000
 	// minPropertyElementBytes is the length of the shortest element that can
 	// name a property, "<a/>".
 	minPropertyElementBytes = 4
 )
-
-func (h *DavServer) requestedPropertyLimit() int {
-	return h.configuredLimit(func(c *config.Config) int { return c.DAV.MaxRequestedProperties }, defaultMaxRequestedProperties)
-}
 
 // requestedPropertyCounter counts the distinct property names a request body
 // selects: the children of each DAV:prop (RFC 4918 §14.18) and each

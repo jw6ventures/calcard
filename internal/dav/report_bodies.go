@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -26,12 +27,6 @@ import (
 // section 3.6). The store caps each read by the bodies' sizes, so one batch
 // holds at most the cap's worth of bodies, or a single larger one.
 
-// reportMember is a stored member a REPORT decided the requester may read:
-// its row as the metadata read found it.
-type reportMember[T any] struct {
-	row T
-}
-
 // memberKind adapts one kind of stored member -- events of a calendar,
 // contacts of an address book -- to the reads a REPORT makes of it.
 type memberKind[T any] struct {
@@ -46,13 +41,16 @@ type memberKind[T any] struct {
 	readBodies func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[T], error)
 }
 
-// calendarMemberKind reads the events of cal as user sees them.
-func (h *DavServer) calendarMemberKind(user *store.User, cal *store.CalendarAccess) memberKind[store.Event] {
+// calendarMemberKind reads the events of cal as user sees them, deciding
+// privilege on each: DAV:read for the reports that return members, and
+// CALDAV:read-free-busy (RFC 4791 §6.1.1), which DAV:read aggregates, for
+// free-busy-query.
+func (h *DavServer) calendarMemberKind(user *store.User, cal *store.CalendarAccess, privilege string) memberKind[store.Event] {
 	collectionPath, policy := calendarCollectionResourcePath(cal.ID), calendarMemberPolicy(cal)
 	return memberKind[store.Event]{
 		id: func(ev store.Event) int64 { return ev.ID },
 		authorize: func(ctx context.Context, events []store.Event) ([]memberAccess, error) {
-			return authorizeMembers(ctx, h, user, cal.UserID, collectionPath, events, eventResourceName, policy, "read")
+			return authorizeMembers(ctx, h, user, cal.UserID, collectionPath, events, eventResourceName, policy, privilege)
 		},
 		readBodies: func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
 			return h.store.Events.ReadBodies(ctx, cal.ID, ids, maxBytes)
@@ -76,7 +74,7 @@ func (h *DavServer) addressBookMemberKind(user *store.User, book *store.AddressB
 
 // readable decides read on rows and returns, in order, the members the
 // requester may read, besides what was made of every row.
-func (k memberKind[T]) readable(ctx context.Context, rows []T) ([]reportMember[T], []memberAccess, error) {
+func (k memberKind[T]) readable(ctx context.Context, rows []T) ([]T, []memberAccess, error) {
 	if len(rows) == 0 {
 		return nil, nil, nil
 	}
@@ -84,10 +82,10 @@ func (k memberKind[T]) readable(ctx context.Context, rows []T) ([]reportMember[T
 	if err != nil {
 		return nil, nil, err
 	}
-	members := make([]reportMember[T], 0, len(rows))
+	members := make([]T, 0, len(rows))
 	for i := range rows {
 		if access[i] == memberAccessGranted {
-			members = append(members, reportMember[T]{row: rows[i]})
+			members = append(members, rows[i])
 		}
 	}
 	return members, access, nil
@@ -105,11 +103,11 @@ type bodyOutcome[T any] struct {
 type memberBodyStream[T any] struct {
 	kind     memberKind[T]
 	maxBytes int
-	members  []reportMember[T]
+	members  []T
 	next     int
 }
 
-func newMemberBodyStream[T any](kind memberKind[T], members []reportMember[T], maxBytes int) *memberBodyStream[T] {
+func newMemberBodyStream[T any](kind memberKind[T], members []T, maxBytes int) *memberBodyStream[T] {
 	return &memberBodyStream[T]{kind: kind, maxBytes: maxBytes, members: members}
 }
 
@@ -131,7 +129,7 @@ func (s *memberBodyStream[T]) read(ctx context.Context) ([]bodyOutcome[T], error
 	end := min(len(s.members), s.next+multistatusPageSize)
 	ids := make([]int64, end-s.next)
 	for i := range ids {
-		ids[i] = s.kind.id(s.members[s.next+i].row)
+		ids[i] = s.kind.id(s.members[s.next+i])
 	}
 	bodies, err := s.kind.readBodies(ctx, ids, s.maxBytes)
 	if err != nil {
@@ -173,4 +171,124 @@ func foundRows[T any](outcomes []bodyOutcome[T]) []T {
 		rows[i] = outcome.row
 	}
 	return rows
+}
+
+// rowOverflow is what pageThroughMetadata does when a scan passes its
+// candidate-row budget.
+type rowOverflow uint8
+
+const (
+	// overflowFails ends the scan with errNumberOfMatchesExceeded.
+	overflowFails rowOverflow = iota
+	// overflowTrims trims the page to the budget, delivers it, then stops
+	// with truncated set.
+	overflowTrims
+)
+
+// pageThroughMetadata reads a collection's member metadata in keyset pages of
+// multistatusPageSize after the last row id seen, handing each page to page,
+// until a short or empty page ends the listing. rowLimit bounds the rows the
+// scan reads, and policy says how a scan past it ends. more, when non-nil, is
+// checked before each read, and ends the scan early when it reports false.
+func pageThroughMetadata[T any](ctx context.Context, rowLimit int, policy rowOverflow, more func() bool,
+	list func(ctx context.Context, afterID int64) ([]T, error), id func(T) int64,
+	page func(ctx context.Context, rows []T) error) (truncated bool, err error) {
+	afterID, scanned := int64(0), 0
+	for more == nil || more() {
+		rows, err := list(ctx, afterID)
+		if err != nil {
+			return false, err
+		}
+		if len(rows) == 0 {
+			return false, nil
+		}
+		scanned += len(rows)
+		if scanned > rowLimit {
+			if policy == overflowFails {
+				return false, errNumberOfMatchesExceeded
+			}
+			rows = rows[:len(rows)-(scanned-rowLimit)]
+			truncated = true
+			if len(rows) == 0 {
+				return true, nil
+			}
+		}
+		if err := page(ctx, rows); err != nil {
+			return false, err
+		}
+		if truncated {
+			return true, nil
+		}
+		last := id(rows[len(rows)-1])
+		if last <= afterID || len(rows) < multistatusPageSize {
+			return false, nil
+		}
+		afterID = last
+	}
+	return false, nil
+}
+
+// putRows builds, finishes and keeps the responses of rows, in order, reading
+// their decoration in one pass first. With stopWhenFull -- sync pages and
+// calendar matches -- a response past out's byte budget ends the run without
+// error, leaving out overflowed; otherwise errMultistatusTooLarge is returned
+// (addressbook-query).
+func putRows[T any](ctx context.Context, out *reportResponseBuilder, rows []T, href func(T) string, build func(href string, row T) (response, error), stopWhenFull bool) error {
+	if len(rows) == 0 || (stopWhenFull && out.overflowed) {
+		return nil
+	}
+	tolerated := func(err error) error {
+		if stopWhenFull && errors.Is(err, errMultistatusTooLarge) {
+			return nil
+		}
+		return err
+	}
+	hrefs := make([]string, len(rows))
+	for i := range rows {
+		hrefs[i] = href(rows[i])
+	}
+	if err := out.prepare(ctx, hrefs); err != nil {
+		return tolerated(err)
+	}
+	for i, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		resp, err := build(hrefs[i], row)
+		if err == nil {
+			err = out.put(ctx, resp)
+		}
+		if err != nil {
+			return tolerated(err)
+		}
+		if stopWhenFull && out.overflowed {
+			return nil
+		}
+	}
+	return nil
+}
+
+// addSyncMembers adds the responses of a sync page's readable members to out
+// until the multistatus ceiling is passed: in metadata batches when no body is
+// sent, otherwise reading the bodies in bounded batches.
+func addSyncMembers[T any](ctx context.Context, h *DavServer, kind memberKind[T], out *reportResponseBuilder, members []T, withBodies bool, putMetadata, putBodies func(rows []T) error) error {
+	if !withBodies {
+		for start := 0; start < len(members) && !out.overflowed; start += multistatusPageSize {
+			if err := putMetadata(members[start:min(start+multistatusPageSize, len(members))]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	bodies := newMemberBodyStream(kind, members, h.reportBodyBatchBytes())
+	for !bodies.done() && !out.overflowed {
+		outcomes, err := bodies.read(ctx)
+		if err != nil {
+			return err
+		}
+		if err := putBodies(foundRows(outcomes)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

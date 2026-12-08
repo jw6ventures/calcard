@@ -32,7 +32,7 @@ func TestCalendarReportSyncCollectionReturnsToken(t *testing.T) {
 
 	report := reportRequest{XMLName: xml.Name{Local: "sync-collection"}}
 	cal := &store.CalendarAccess{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Test", CTag: 1, UpdatedAt: now}, Editor: true}
-	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", report, nil)
+	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", &report, nil)
 	responses, token := answer.responses, answer.syncToken
 	if err != nil {
 		t.Fatalf("calendarReportResponses returned error: %v", err)
@@ -66,7 +66,7 @@ func TestCalendarSyncCollectionIncludesDeletedResources(t *testing.T) {
 		SyncToken: buildSyncToken("cal", 2, now.Add(-time.Hour)),
 	}
 	cal := &store.CalendarAccess{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Test", CTag: 2, UpdatedAt: now}, Editor: true}
-	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", report, nil)
+	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", &report, nil)
 	responses := answer.responses
 	if err != nil {
 		t.Fatalf("calendarReportResponses returned error: %v", err)
@@ -98,7 +98,7 @@ func TestCalendarSyncCollectionRejectsInvalidToken(t *testing.T) {
 		SyncToken: buildSyncToken("card", 2, now), // wrong kind for calendar
 	}
 	cal := &store.CalendarAccess{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Test", CTag: 2, UpdatedAt: now}, Editor: true}
-	_, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", report, nil)
+	_, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", &report, nil)
 	if !errors.Is(err, errInvalidSyncToken) {
 		t.Fatalf("expected errInvalidSyncToken, got %v", err)
 	}
@@ -231,7 +231,7 @@ func TestAddressBookSyncCollectionIncludesDeleted(t *testing.T) {
 	}
 	book := &store.AddressBook{ID: 5, UserID: 1, Name: "Book", CTag: 1, UpdatedAt: now}
 	user := &store.User{ID: 1}
-	answer, err := h.addressBookReportResponses(context.Background(), user, book, "/dav/principals/1/", "/dav/addressbooks/5/", report, httptest.NewRequest("REPORT", "/dav/addressbooks/5/", nil))
+	answer, err := h.addressBookReportResponses(context.Background(), user, book, "/dav/principals/1/", "/dav/addressbooks/5/", &report, httptest.NewRequest("REPORT", "/dav/addressbooks/5/", nil))
 	responses, token := answer.responses, answer.syncToken
 	if err != nil {
 		t.Fatalf("addressBookReportResponses returned error: %v", err)
@@ -271,7 +271,7 @@ func TestCalendarSyncCollectionFiltersByModifiedSince(t *testing.T) {
 		SyncToken: buildSyncToken("cal", 2, then),
 	}
 	cal := &store.CalendarAccess{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Test", CTag: 2, UpdatedAt: now}, Editor: true}
-	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", report, nil)
+	answer, err := h.calendarReportResponses(context.Background(), &store.User{ID: 1}, cal, "/dav/principals/1/", "/dav/calendars/2/", "", &report, nil)
 	responses := answer.responses
 	if err != nil {
 		t.Fatalf("calendarReportResponses returned error: %v", err)

@@ -126,7 +126,7 @@ func birthdaySyncReport(t *testing.T, h *DavServer, user *store.User, token stri
 		SyncToken: token,
 		Prop:      &reportProp{},
 	}
-	return h.birthdayCalendarReportResponses(context.Background(), user, "/dav/principals/1/", birthdayCalendarHref(), "", report, nil)
+	return h.birthdayCalendarReportResponses(context.Background(), user, "/dav/principals/1/", birthdayCalendarHref(), "", &report, nil)
 }
 
 // RFC 6578 §3.2: a collection that keeps no change history cannot answer a
