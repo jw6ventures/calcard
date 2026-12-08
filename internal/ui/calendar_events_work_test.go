@@ -17,7 +17,6 @@ import (
 	"github.com/jw6ventures/calcard/internal/dav"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
-	"github.com/jw6ventures/calcard/internal/ui/utils"
 )
 
 // denseZoneSeriesCalendar is a calendar of n weekly series, each in a zone of
@@ -51,7 +50,7 @@ func denseZoneSeriesCalendar(n int) *store.Store {
 func TestCalendarEventsJSONOverDenseZonesIsBoundedAsAWhole(t *testing.T) {
 	const n = 30
 	handler := NewHandler(&config.Config{}, denseZoneSeriesCalendar(n), nil, dav.ValidateCalendarObject, dav.EventInstances)
-	handler.ShareTimezoneOnsets(dav.SharedTimezoneOnsets())
+	handler.ShareTimezoneOnsets(ical.SharedTimezoneOnsets())
 	w := httptest.NewRecorder()
 	started := time.Now()
 	handler.GetCalendarEventsJSON(w, march2024EventsRequest(&store.User{ID: 100}))
@@ -270,22 +269,22 @@ func plainZoneEvent(second int) store.Event {
 // left it carries no such flag and the right time.
 func TestUnfoldedEventJSONSaysWhenItWasReadOnASpentPool(t *testing.T) {
 	event := plainZoneEvent(11)
-	unfolded := unfoldedEvent{event: event, lines: utils.UnfoldLines(event.RawICAL)}
+	unfolded := unfoldedEvent{event: event, lines: ical.UnfoldLines(event.RawICAL)}
 	window := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
 
-	spent := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), dav.SharedTimezoneOnsets(), ical.NewRequestWork(nil, 0))
+	spent := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), ical.SharedTimezoneOnsets(), ical.NewRequestWork(nil, 0))
 	if spent["zoneComplete"] != false {
 		t.Errorf("zoneComplete = %v on a spent pool, want false: dtstart %v", spent["zoneComplete"], spent["dtstart"])
 	}
 
-	ample := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), dav.SharedTimezoneOnsets(), ical.NewRequestWork(nil, 20_000_000))
+	ample := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), ical.SharedTimezoneOnsets(), ical.NewRequestWork(nil, 20_000_000))
 	if _, flagged := ample["zoneComplete"]; flagged || ample["dtstart"] != "2024-03-15T13:30:00Z" {
 		t.Errorf("on a pool with work left: zoneComplete %v, dtstart %v; want unflagged and 2024-03-15T13:30:00Z", ample["zoneComplete"], ample["dtstart"])
 	}
 
 	// An event needing no zone is not flagged for the pool's being spent.
 	utc := store.Event{UID: "utc", RawICAL: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:utc\r\nDTSTART:20240315T093000Z\r\nDTEND:20240315T103000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"}
-	if payload := unfoldedEventJSON(unfoldedEvent{event: utc, lines: utils.UnfoldLines(utc.RawICAL)}, window, window.AddDate(0, 1, 0), nil, ical.NewRequestWork(nil, 0)); payload["zoneComplete"] != nil {
+	if payload := unfoldedEventJSON(unfoldedEvent{event: utc, lines: ical.UnfoldLines(utc.RawICAL)}, window, window.AddDate(0, 1, 0), nil, ical.NewRequestWork(nil, 0)); payload["zoneComplete"] != nil {
 		t.Errorf("a UTC event is flagged on a spent pool: %v", payload["zoneComplete"])
 	}
 }
@@ -297,7 +296,7 @@ func TestCalendarEventsJSONFlagsThePlainEventsASpentPoolMisplaced(t *testing.T) 
 	plain := plainZoneEvent(13)
 	s.Events.(*fakeEventRepo).events["1:plain"] = &plain
 	handler := NewHandler(&config.Config{}, s, nil, dav.ValidateCalendarObject, dav.EventInstances)
-	handler.ShareTimezoneOnsets(dav.SharedTimezoneOnsets())
+	handler.ShareTimezoneOnsets(ical.SharedTimezoneOnsets())
 	w := httptest.NewRecorder()
 	handler.GetCalendarEventsJSON(w, march2024EventsRequest(&store.User{ID: 100}))
 	var events []map[string]any

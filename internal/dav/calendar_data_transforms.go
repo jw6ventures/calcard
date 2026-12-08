@@ -858,10 +858,7 @@ func addDurationToRenderedProperty(rendered icalProperty, length time.Duration) 
 // returns the parsed parameter map to match. The map is copied rather than
 // edited in place, because it belongs to the node the projection is reading.
 func propertyWithoutParameter(property icalProperty, drop string) (string, map[string]string) {
-	parts, ok := splitOutsideQuotes(property.keyPart, ';')
-	if !ok || len(parts) == 0 {
-		return property.keyPart, property.parameters
-	}
+	parts := ical.SplitOutsideQuotes(property.keyPart, ';')
 	kept := make([]string, 0, len(parts))
 	kept = append(kept, parts[0])
 	parameters := make(map[string]string, len(property.parameters))
@@ -884,8 +881,8 @@ func propertyWithoutParameter(property icalProperty, drop string) (string, map[s
 // line's key part, including the leading semicolon, so a synthesized property
 // can carry the same parameters as the one it was derived from.
 func propertyParameterPart(keyPart string) string {
-	parts, ok := splitOutsideQuotes(keyPart, ';')
-	if !ok || len(parts) < 2 {
+	parts := ical.SplitOutsideQuotes(keyPart, ';')
+	if len(parts) < 2 {
 		return ""
 	}
 	return ";" + strings.Join(parts[1:], ";")

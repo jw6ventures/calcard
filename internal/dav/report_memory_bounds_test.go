@@ -12,6 +12,7 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -83,7 +84,7 @@ func TestCalendarQueryProjectionNeverChangesWhichEventsMatch(t *testing.T) {
 	events := h.store.Events.(*fakeEventRepo)
 	events.events["1:expensive"] = &store.Event{ID: 1, CalendarID: 1, UID: "expensive", ResourceName: "expensive", ETag: "e1", LastModified: limitsFixtureModified, RawICAL: expensive}
 	events.events["1:other"] = &store.Event{ID: 2, CalendarID: 1, UID: "other", ResourceName: "other", ETag: "e2", LastModified: limitsFixtureModified, RawICAL: cheap}
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(`<?xml version="1.0" encoding="utf-8"?>
 <C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">

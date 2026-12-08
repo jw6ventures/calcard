@@ -25,6 +25,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/contacts"
 	"github.com/jw6ventures/calcard/internal/dav"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 	"github.com/jw6ventures/calcard/internal/ui/utils"
 )
@@ -2724,7 +2725,7 @@ func TestCalendarEventJSONPrefersRawTimezoneDateOverStoredDate(t *testing.T) {
 		DTStart: &storedStart,
 		DTEnd:   &storedEnd,
 	}
-	payload := unfoldedEventJSON(unfoldedEvent{event: event, lines: utils.UnfoldLines(event.RawICAL)}, time.Time{}, time.Time{}, nil, nil)
+	payload := unfoldedEventJSON(unfoldedEvent{event: event, lines: ical.UnfoldLines(event.RawICAL)}, time.Time{}, time.Time{}, nil, nil)
 
 	if got := payload["dtstart"]; got != "2026-04-15T00:15:00Z" {
 		t.Fatalf("dtstart = %v, want raw timezone-adjusted time", got)
@@ -6625,7 +6626,7 @@ func TestCreatedRepeatUntilEventPassesTheCalDAVValidator(t *testing.T) {
 func rruleUntilBound(t *testing.T, raw string) time.Time {
 	t.Helper()
 	inTimezone := false
-	for _, line := range utils.UnfoldLines(raw) {
+	for _, line := range ical.UnfoldLines(raw) {
 		switch line {
 		case "BEGIN:VTIMEZONE":
 			inTimezone = true

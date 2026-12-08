@@ -127,8 +127,8 @@ func TestDAVReadersOfRRuleParts(t *testing.T) {
 		{"FREQ=DAILY;UNTIL=20260301;UNTIL=20270301", false, 0, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
 		{"FREQ=DAILY", false, 0, maxDate},
 	} {
-		if got := countedRule(tt.rrule); got != tt.counted {
-			t.Errorf("countedRule(%q) = %v, want %v", tt.rrule, got, tt.counted)
+		if _, got := ical.RRuleParam(tt.rrule, "COUNT"); got != tt.counted {
+			t.Errorf("RRuleParam(%q, COUNT) found = %v, want %v", tt.rrule, got, tt.counted)
 		}
 		if got, ok := rruleCount(tt.rrule); ok != tt.counted || got != tt.count {
 			t.Errorf("rruleCount(%q) = %d, %v; want %d", tt.rrule, got, ok, tt.count)

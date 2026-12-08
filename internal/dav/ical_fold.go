@@ -3,43 +3,24 @@ package dav
 import (
 	"strings"
 	"unicode/utf8"
-)
 
-// maxContentLineOctets is the RFC 5545 §3.1 line length, counted in octets and
-// excluding the line break.
-const maxContentLineOctets = 75
+	"github.com/jw6ventures/calcard/internal/ical"
+)
 
 // writeFoldedContentLine writes one content line, folded per RFC 5545 §3.1: a
 // CRLF followed by a single space, never inside a multi-octet UTF-8 sequence.
 // The continuation's leading space counts toward the octet limit, so a
 // continuation carries one octet less of its own content than the first line.
 func writeFoldedContentLine(b *strings.Builder, line string) {
-	writeFoldedLine(b, line, "\r\n")
-}
-
-// writeFoldedLine is writeFoldedContentLine for a line ending in newline, which
-// also separates the line from each continuation: a rewritten line keeps the
-// line ending of the object it is spliced into.
-func writeFoldedLine(b *strings.Builder, line, newline string) {
-	limit := maxContentLineOctets
-	for len(line) > limit {
-		cut := foldPoint(line, limit)
-		b.WriteString(line[:cut])
-		b.WriteString(newline)
-		b.WriteByte(' ')
-		line = line[cut:]
-		limit = maxContentLineOctets - 1
-	}
-	b.WriteString(line)
-	b.WriteString(newline)
+	ical.WriteFoldedLine(b, line, "\r\n")
 }
 
 // foldedLine is the content line line, ending in newline, folded as
-// writeFoldedLine folds it.
+// writeFoldedContentLine folds it.
 func foldedLine(line, newline string) string {
 	var b strings.Builder
-	b.Grow(len(line) + len(newline) + (len(line)/(maxContentLineOctets-1))*(len(newline)+1))
-	writeFoldedLine(&b, line, newline)
+	b.Grow(len(line) + len(newline) + (len(line)/(ical.MaxContentLineOctets-1))*(len(newline)+1))
+	ical.WriteFoldedLine(&b, line, newline)
 	return b.String()
 }
 
@@ -92,7 +73,7 @@ func foldsMovedOffCharacters(raw string, withinLineLength bool) string {
 // without the line break that ends the last, with the octets of a character
 // a fold splits carried past that fold, behind the space or tab that marks the
 // continuation. When withinLineLength, a continuation the carried octets
-// lengthen past maxContentLineOctets is folded again at character boundaries,
+// lengthen past ical.MaxContentLineOctets is folded again at character boundaries,
 // as refoldedAtCharacters describes.
 func writeFoldsAtCharacters(b *strings.Builder, folded string, withinLineLength bool) {
 	carried, foldBreak := "", "\r\n"
@@ -108,7 +89,7 @@ func writeFoldsAtCharacters(b *strings.Builder, folded string, withinLineLength 
 			foldBreak = folded[end:next]
 		}
 		if withinLineLength && lengthened {
-			segment = writeFullContinuations(b, segment, foldBreak)
+			segment = ical.FoldPrefix(b, segment, foldBreak)
 		}
 		cut := len(segment) - incompleteUTF8Suffix(segment)
 		b.WriteString(segment[:cut])
@@ -124,23 +105,6 @@ func writeFoldsAtCharacters(b *strings.Builder, folded string, withinLineLength 
 		b.WriteString(foldBreak)
 		start = next
 	}
-}
-
-// writeFullContinuations writes the physical lines of maxContentLineOctets
-// octets or fewer that line, a physical line, folds into at character
-// boundaries, each followed by foldBreak and the space that marks the next
-// continuation, and returns the rest of line after them, which fits in one.
-func writeFullContinuations(b *strings.Builder, line, foldBreak string) string {
-	limit := maxContentLineOctets
-	for len(line) > limit {
-		cut := foldPoint(line, limit)
-		b.WriteString(line[:cut])
-		b.WriteString(foldBreak)
-		b.WriteByte(' ')
-		line = line[cut:]
-		limit = maxContentLineOctets - 1
-	}
-	return line
 }
 
 // incompleteUTF8Suffix is how many octets at the end of s begin a UTF-8
@@ -178,21 +142,4 @@ func unfoldedLine(folded string) (unfolded, foldBreak string) {
 		}
 		start = next + 1
 	}
-}
-
-// foldPoint is the largest offset at or below limit that does not fall inside a
-// UTF-8 sequence. A continuation byte is 10xxxxxx, so backing up over those
-// reaches the start of the character the limit landed in. Octets that are not
-// valid UTF-8 at all can carry continuation bytes the whole way back; those
-// fold at the limit, because splitting a sequence that is already malformed is
-// better than making no progress.
-func foldPoint(line string, limit int) int {
-	cut := limit
-	for cut > 0 && line[cut]&0xC0 == 0x80 {
-		cut--
-	}
-	if cut == 0 {
-		return limit
-	}
-	return cut
 }

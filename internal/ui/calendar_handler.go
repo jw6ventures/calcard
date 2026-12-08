@@ -1280,7 +1280,7 @@ func rawICalComponents(raw, componentName string) []string {
 	var current []string
 	depth := 0
 
-	for _, line := range utils.UnfoldLines(raw) {
+	for _, line := range ical.UnfoldLines(raw) {
 		upperLine := strings.ToUpper(strings.TrimSpace(line))
 		if depth == 0 {
 			if upperLine == "BEGIN:"+componentName {
@@ -1968,7 +1968,7 @@ func (h *Handler) updateEventOnce(w http.ResponseWriter, r *http.Request, calend
 
 	allDay := r.FormValue("all_day") == "on"
 	opts := parseEventOptions(r)
-	opts.Object = withoutServerZoneDefinitions(utils.UnfoldLines(existing.RawICAL))
+	opts.Object = withoutServerZoneDefinitions(ical.UnfoldLines(existing.RawICAL))
 	opts.EditorAddresses = editorAddresses(user)
 
 	// Validate date format and range
@@ -2148,7 +2148,7 @@ func (h *Handler) deleteEventOnce(w http.ResponseWriter, r *http.Request, calend
 		// The occurrence is removed as an edit of it is stored: from the object
 		// less the definitions the server wrote, read in the host's zones,
 		// whose definitions the validator stores afresh.
-		object := withoutServerZoneDefinitions(utils.UnfoldLines(existing.RawICAL))
+		object := withoutServerZoneDefinitions(ical.UnfoldLines(existing.RawICAL))
 		exdateLine, err := utils.FormatICalDateTimeIn(recurrenceID, recurrenceAllDay, false, "EXDATE", occurrenceZone(r, object))
 		if err != nil || exdateLine == "" {
 			h.redirectToEventPage(w, r, calendarID, map[string]string{"error": "invalid recurrence id"})
@@ -2449,7 +2449,7 @@ func unfoldedStoreEvents(events []unfoldedEvent) []store.Event {
 func filterEventsForMonth(allEvents []store.Event, monthStart, monthEnd time.Time) []unfoldedEvent {
 	var relevant []unfoldedEvent
 	for _, ev := range allEvents {
-		unfolded := unfoldedEvent{event: ev, lines: utils.UnfoldLines(ev.RawICAL)}
+		unfolded := unfoldedEvent{event: ev, lines: ical.UnfoldLines(ev.RawICAL)}
 		unfolded.series = readEventSeries(unfolded.lines)
 		series := unfolded.series
 		rangeStart, rangeEnd := monthFilterRange(unfolded.lines)
@@ -3303,9 +3303,9 @@ func parseCalendarEventComponent(lines []string, zones *calendarEventZones) cale
 		case "UID":
 			event.UID = value
 		case "SUMMARY":
-			event.Summary = unescapeICalText(value)
+			event.Summary = ical.UnescapeText(value)
 		case "DESCRIPTION":
-			event.Description = unescapeICalText(value)
+			event.Description = ical.UnescapeText(value)
 		case "RECURRENCE-ID":
 			if t, allDay := parseCalendarEventDate(value, params, zones); t != nil {
 				event.RecurrenceID = t
@@ -3324,7 +3324,7 @@ func parseCalendarEventComponent(lines []string, zones *calendarEventZones) cale
 				event.HTMLDescription = value
 			}
 		case "LOCATION":
-			event.Location = unescapeICalText(value)
+			event.Location = ical.UnescapeText(value)
 		case "DTSTART":
 			if t, allDay := parseCalendarEventDate(value, params, zones); t != nil {
 				event.DTStart = t
@@ -3547,10 +3547,6 @@ func parseTriggerMinutes(value string) (int, bool) {
 	return (seconds + 30) / 60, true
 }
 
-func unescapeICalText(value string) string {
-	return ical.UnescapeText(value)
-}
-
 // splitICalTextList splits a TEXT list value (RFC 5545 §3.1.1) at the commas
 // that separate its values, not at an escaped one inside a value, and
 // unescapes each.
@@ -3562,7 +3558,7 @@ func splitICalTextList(value string) []string {
 		case i < len(value)-1 && value[i] == '\\':
 			i++
 		case i == len(value) || value[i] == ',':
-			if part := strings.TrimSpace(unescapeICalText(value[start:i])); part != "" {
+			if part := strings.TrimSpace(ical.UnescapeText(value[start:i])); part != "" {
 				out = append(out, part)
 			}
 			start = i + 1

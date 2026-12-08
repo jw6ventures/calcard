@@ -145,11 +145,11 @@ func TestEvaluationReleasesWhatItDidNotSpend(t *testing.T) {
 	}
 }
 
-// listedRule is a rule whose listing from a distant DTSTART is long enough to
+// listedRuleText is a rule whose listing from a distant DTSTART is long enough to
 // take several chunks of work, and listedStart the DTSTART it is listed from.
 const (
-	listedRule  = "FREQ=YEARLY;BYMONTH=3;BYDAY=2SU"
-	listedStart = "16010101T020000"
+	listedRuleText = "FREQ=YEARLY;BYMONTH=3;BYDAY=2SU"
+	listedStart    = "16010101T020000"
 )
 
 func listedRuleStart(t *testing.T) time.Time {
@@ -170,7 +170,7 @@ var starveRules = []struct {
 	dtstart     time.Time
 	through     time.Time
 }{
-	{"yearly", listedRule, time.Date(1601, 1, 1, 2, 0, 0, 0, time.UTC), time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)},
+	{"yearly", listedRuleText, time.Date(1601, 1, 1, 2, 0, 0, 0, time.UTC), time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)},
 	{"counted, 52 starts a period", "FREQ=YEARLY;BYDAY=MO;COUNT=200", time.Date(2000, 1, 3, 9, 0, 0, 0, time.UTC), time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)},
 	{"counted, four starts a period", "FREQ=YEARLY;BYMONTH=3,10;BYDAY=1SU,-1SU;COUNT=12", time.Date(2000, 3, 5, 2, 0, 0, 0, time.UTC), time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)},
 	{"until, weekly", "FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20010601T000000Z", time.Date(2000, 1, 3, 9, 0, 0, 0, time.UTC), time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)},

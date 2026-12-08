@@ -450,7 +450,7 @@ func TestFormatICalDateTimeInWritesTheEnteredWallClock(t *testing.T) {
 		t.Skipf("tzdata unavailable: %v", err)
 	}
 	const exchange = "(UTC-05:00) Eastern Time (US & Canada)"
-	object := UnfoldLines("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:" + exchange + "\r\n" +
+	object := ical.UnfoldLines("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:" + exchange + "\r\n" +
 		"BEGIN:STANDARD\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11\r\nEND:STANDARD\r\n" +
 		"BEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3\r\nEND:DAYLIGHT\r\n" +
 		"END:VTIMEZONE\r\nEND:VCALENDAR\r\n")
@@ -507,7 +507,7 @@ func TestResolveEventZoneSaysWhetherTheNameIsKnown(t *testing.T) {
 	}
 	const exchange = "(UTC-05:00) Eastern Time (US & Canada)"
 	// The object's definition keeps standard time all year.
-	object := UnfoldLines("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:" + exchange + "\r\n" +
+	object := ical.UnfoldLines("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:" + exchange + "\r\n" +
 		"BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n" +
 		"END:VTIMEZONE\r\nEND:VCALENDAR\r\n")
 	wall := time.Date(2024, time.July, 1, 10, 0, 0, 0, time.UTC)
@@ -559,7 +559,7 @@ func TestEventZoneWallClockIsTheWallClockInstantReads(t *testing.T) {
 	const exchange = "(UTC-05:00) Eastern Time (US & Canada)"
 	// The object's definition keeps standard time all year, unlike the
 	// host's zone of the same name.
-	object := UnfoldLines("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" +
+	object := ical.UnfoldLines("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" +
 		"BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n" +
 		"END:VTIMEZONE\r\nEND:VCALENDAR\r\n")
 	tests := []struct {
@@ -791,50 +791,6 @@ func TestBuildEventQuotesDisplayNames(t *testing.T) {
 		if got := AttendeeLine("ATTENDEE", tt.attendee); got != tt.want {
 			t.Errorf("AttendeeLine(%q) = %q, want %q", tt.attendee, got, tt.want)
 		}
-	}
-}
-
-func TestUnfoldLines(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  []string
-	}{
-		{
-			name:  "no folding",
-			input: "LINE1\nLINE2\nLINE3",
-			want:  []string{"LINE1", "LINE2", "LINE3"},
-		},
-		{
-			name:  "folded line with space",
-			input: "DESCRIPTION:This is a long\n description that spans multiple lines",
-			want:  []string{"DESCRIPTION:This is a longdescription that spans multiple lines"},
-		},
-		{
-			name:  "folded line with tab",
-			input: "SUMMARY:Test\n\tEvent",
-			want:  []string{"SUMMARY:TestEvent"},
-		},
-		{
-			name:  "crlf line endings",
-			input: "LINE1\r\nLINE2\r\nLINE3",
-			want:  []string{"LINE1", "LINE2", "LINE3"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := UnfoldLines(tt.input)
-			if len(got) != len(tt.want) {
-				t.Errorf("UnfoldLines() got %d lines, want %d", len(got), len(tt.want))
-				return
-			}
-			for i := range got {
-				if got[i] != tt.want[i] {
-					t.Errorf("UnfoldLines() line %d = %q, want %q", i, got[i], tt.want[i])
-				}
-			}
-		})
 	}
 }
 

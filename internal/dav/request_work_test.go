@@ -63,7 +63,7 @@ func manyObservanceObject(uid string, count, firstSecond int, rrule string) stri
 // reading has for them. That rule is too sparse for a listing to reach the
 // present, so none is made.
 func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := manyObservanceObject("two-hundred", 200, 0, "")
 	if size := len(raw); size < 28_000 || size > 31_000 {
 		t.Fatalf("the object is %d octets, want the 29 KB definition the budget is sized for", size)
@@ -84,7 +84,7 @@ func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
 // spend on listings and walks, and is refused, in about as long as it takes to
 // spend it. A PUT of it cannot cost the server more than that.
 func TestPutBoundsADefinitionOfAThousandObservances(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := manyObservanceObject("thousand", 1000, 0, "")
 	started := time.Now()
 	_, fault := validateCalendarObjectForStorage(raw, nil)
@@ -114,7 +114,7 @@ func TestPutAcceptsAnObjectWhoseAnswerDoesNotDependOnThePool(t *testing.T) {
 		{"not recurring", 350, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			useTimezoneOnsets(t, maxHeldOnsets)
+			useTimezoneOnsets(t, ical.MaxHeldOnsets)
 			validated, fault := validateCalendarObjectForStorage(manyObservanceObject("independent", tt.observances, 0, tt.recurrence), nil)
 			if fault != nil {
 				t.Fatalf("refused: %+v", *fault)
@@ -156,7 +156,7 @@ func yearlyZoneReading(t *testing.T, raw string, pool *ical.RequestWork) time.Ti
 // not are not held against their rules, and a later reading with work of its
 // own finishes them and follows the zone.
 func TestListingsAreChargedToTheReadingThatCausesThem(t *testing.T) {
-	onsets := useTimezoneOnsets(t, maxHeldOnsets)
+	onsets := useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := yearlyZoneObject(60)
 	followed := time.Date(2024, 6, 5, 6, 30, 0, 0, time.UTC)
 
@@ -169,20 +169,15 @@ func TestListingsAreChargedToTheReadingThatCausesThem(t *testing.T) {
 	if !short.Exhausted() {
 		t.Error("the pool that could not afford the listings does not report it")
 	}
-	listed := 0
-	onsets.rules.Range(func(_ observanceRuleKey, rule *listedRule) bool {
-		if rule.walked || rule.windowless {
-			t.Errorf("a listing the reading could not afford was held against its rule: %+v", rule)
-		}
-		if rule.lister != nil && rule.listed() > 0 {
-			listed++
-		}
-		return true
-	})
+	stats := onsets.Stats()
+	if stats.Withheld != 0 {
+		t.Errorf("%d listings the reading could not afford were held against their rules", stats.Withheld)
+	}
+	listed := stats.Listed
 	if listed == 0 || listed >= 60 {
 		t.Errorf("%d of 60 rules are listed after the reading that could afford some of them, want some but not all", listed)
 	}
-	requireCacheWithinBudget(t, onsets)
+	requireWithinBudget(t, onsets)
 
 	rich := ical.NewRequestWork(nil, ical.ObjectWorkBudget)
 	if got := yearlyZoneReading(t, raw, rich); !got.Equal(followed) {
@@ -206,7 +201,7 @@ func TestListingsAreChargedToTheReadingThatCausesThem(t *testing.T) {
 // one reading: a reading that follows a definition of two hundred leaves the
 // request's pool with what they cost, and no more than the reading may spend.
 func TestManyObservancesAreChargedToOneReading(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := yearlyZoneObject(200)
 	followed := time.Date(2024, 6, 5, 6, 30, 0, 0, time.UTC)
 	// 200 listings cost about 285,000 units.
@@ -214,7 +209,7 @@ func TestManyObservancesAreChargedToOneReading(t *testing.T) {
 	if got := yearlyZoneReading(t, raw, enough); !got.Equal(followed) || enough.Exhausted() {
 		t.Fatalf("a reading on a pool of 400,000 units resolved DTSTART to %v, exhausted %v; want %v from 200 listings", got, enough.Exhausted(), followed)
 	}
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	short := ical.NewRequestWork(nil, 200_000)
 	if got := yearlyZoneReading(t, raw, short); got.Equal(followed) || !short.Exhausted() {
 		t.Errorf("a reading on a pool of 200,000 units resolved DTSTART to %v, exhausted %v; want the 200 listings refused for the pool", got, short.Exhausted())
@@ -259,7 +254,7 @@ const (
 // out of work is, instead of costing its own seconds. Without the pool the
 // thirty would take half a minute.
 func TestCalendarQueryOverHostileZonesIsBoundedAsAWhole(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{ignoreFilter: true, events: hostileResources(30, "")}
 
@@ -288,7 +283,7 @@ func TestCalendarQueryOverHostileZonesIsBoundedAsAWhole(t *testing.T) {
 // one. A thousand resources each read their zone and expand a series, which
 // would run a pool dry if each were charged a chunk of it rather than its work.
 func TestCalendarQueryOverAnOrdinaryCalendarIsUnaffectedByThePool(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	const n = 1000
 	events := make(map[string]*store.Event, n)
@@ -322,7 +317,7 @@ func TestCalendarQueryOverAnOrdinaryCalendarIsUnaffectedByThePool(t *testing.T) 
 // expand is answered with a 500 of its own inside the multistatus, as one whose
 // expansion exceeded its limit is, and the others are expanded.
 func TestExpandOverHostileZonesFailsOnlyTheResourcesItCannotAfford(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{ignoreFilter: true, events: hostileResources(30, "FREQ=WEEKLY;COUNT=4")}
 	body := queryHead + `<C:calendar-data><C:expand start="20240101T000000Z" end="20240201T000000Z"/></C:calendar-data>` +
@@ -349,7 +344,7 @@ func TestExpandOverHostileZonesFailsOnlyTheResourcesItCannotAfford(t *testing.T)
 // RFC 4791 §7.10 owes every busy period, so a free-busy report whose work ran
 // out answers the postcondition rather than publish a guess.
 func TestFreeBusyOverHostileZonesIsRefused(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{ignoreFilter: true, events: hostileResources(30, "FREQ=WEEKLY;COUNT=4")}
 	body := `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20240101T000000Z" end="20240201T000000Z"/></C:free-busy-query>`
@@ -377,7 +372,7 @@ func TestPoolIsSharedByFilterElementsAndTheProjection(t *testing.T) {
 	filter := &calFilter{CompFilter: compFilter{Name: "VCALENDAR", CompFilter: elements}}
 	expand := newCalendarDataProjection(&calendarDataEl{Expand: &calendarRange{Start: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)}}, floatingZone{})
 
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	pool := ical.NewRequestWork(nil, reportWorkBudget)
 	if _, err := applyCalendarFilter(t.Context(), []store.Event{event}, filter, floatingZone{}, pool); err != nil {
 		t.Fatal(err)
@@ -395,7 +390,7 @@ func TestPoolIsSharedByFilterElementsAndTheProjection(t *testing.T) {
 	// A pool too small for the zone is spent by the filter, which keeps the
 	// resource unsettled, and the projection of the same request is refused
 	// for it.
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	small := ical.NewRequestWork(nil, 1_000_000)
 	if kept, err := applyCalendarFilter(t.Context(), []store.Event{event}, filter, floatingZone{}, small); err != nil || len(kept) != 1 {
 		t.Fatalf("a verdict reached on spent work was not kept unsettled: %d resources, %v", len(kept), err)
@@ -411,7 +406,7 @@ func TestPoolIsSharedByFilterElementsAndTheProjection(t *testing.T) {
 // member the pool cannot pay for is refused with the 403 max-instances a member over its limit
 // is, in a 207 naming it.
 func TestCollectionMoveOfManyDenseMembersIsBounded(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	slug := "source"
 	source := store.Calendar{ID: 1, UserID: 1, Name: "Source", Slug: &slug, CTag: 3}
 	calendars := &fakeCalendarRepo{
@@ -497,7 +492,7 @@ func TestEveryReportStoppedByItsDeadlineIsAnswered(t *testing.T) {
 		{"sync-collection", `<D:sync-collection xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><C:calendar-data><C:expand start="20240101T000000Z" end="20240201T000000Z"/></C:calendar-data></D:prop></D:sync-collection>`, http.StatusForbidden, "number-of-matches-within-limits"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			useTimezoneOnsets(t, maxHeldOnsets)
+			useTimezoneOnsets(t, ical.MaxHeldOnsets)
 			h := reportTimeoutServer(50*time.Millisecond, hostileResources(30, "FREQ=WEEKLY;COUNT=4"))
 			rr, elapsed := reportOver(t, h, test.body)
 			if rr.Code != test.status || !strings.Contains(rr.Body.String(), test.want) {
@@ -521,7 +516,7 @@ func hrefs(n int) string {
 // A client that leaves is still answered 499, deadline or no deadline, and the
 // deadline of a client that stayed is not mistaken for it.
 func TestReportDeadlineIsToldApartFromADisconnect(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	body := queryHead + `<D:getetag/>` + queryTail
 	h := reportTimeoutServer(10*time.Second, hostileResources(3, ""))
 
@@ -544,7 +539,7 @@ func TestReportDeadlineIsToldApartFromADisconnect(t *testing.T) {
 
 func moveDenseMembers(t *testing.T, members int) (*httptest.ResponseRecorder, *retryingCollectionBackend, time.Duration) {
 	t.Helper()
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	slug := "source"
 	source := store.Calendar{ID: 1, UserID: 1, Name: "Source", Slug: &slug, CTag: 3}
 	calendars := &fakeCalendarRepo{
@@ -592,7 +587,7 @@ func TestCollectionMoveRetryValidatesOnAPoolOfItsOwn(t *testing.T) {
 // apart, so the sweep steps through them finely.
 func TestValidationOnAnyPoolRefusesOrReadsTheFundedMetadata(t *testing.T) {
 	raw := manyObservanceObject("one", 1, 0, "")
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	funded, fault := validateCalendarObjectForStorage(raw, nil)
 	if fault != nil {
 		t.Fatalf("a funded validation refused the object: %+v", fault)
@@ -604,7 +599,7 @@ func TestValidationOnAnyPoolRefusesOrReadsTheFundedMetadata(t *testing.T) {
 	}{{"submitted", readSubmitted}, {"transferred", readTransferred}} {
 		t.Run(reading.name, func(t *testing.T) {
 			for units := 0; units <= 120_000; units += 500 {
-				useTimezoneOnsets(t, maxHeldOnsets)
+				useTimezoneOnsets(t, ical.MaxHeldOnsets)
 				got, fault := validateCalendarObjectReadAs(raw, nil, reading.reading, ical.NewRequestWork(nil, units))
 				if fault != nil {
 					continue
@@ -639,7 +634,7 @@ func TestCollectionTransferRefusesAMemberWhoseZoneThePoolCouldNotFollow(t *testi
 	if raceDetectorEnabled {
 		t.Skip("spends a whole transfer's pool, which the race detector makes too slow")
 	}
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := map[string]*store.Event{}
 	add := func(position int, uid, raw string) {
@@ -660,7 +655,7 @@ func TestCollectionTransferRefusesAMemberWhoseZoneThePoolCouldNotFollow(t *testi
 		funded[event.UID] = validated.Analysis.Metadata
 	}
 
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := NewDavServer(Options{Store: &store.Store{Events: lastModifiedFirstEvents{&fakeEventRepo{ignoreFilter: true, events: events}}}})
 	req := httptest.NewRequest("MOVE", "/dav/calendars/1/", nil)
 	req = ensureRequestCaches(req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
@@ -718,7 +713,7 @@ func TestCollectionTransferValidatesTwentyFiveThousandOrdinaryMembersAndARetry(t
 	if raceDetectorEnabled {
 		members = 1_000
 	}
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	shapes := ordinaryMemberShapes()
 	events := make(map[string]*store.Event, members)
 	for i := range members {
@@ -748,7 +743,7 @@ func TestWriteValidationDrawsItsReadingsOnOnePool(t *testing.T) {
 	raw := denseObservanceObject("FREQ=DAILY", "FREQ=DAILY;COUNT=10")
 
 	t.Run("the parsed tree", func(t *testing.T) {
-		useTimezoneOnsets(t, maxHeldOnsets)
+		useTimezoneOnsets(t, ical.MaxHeldOnsets)
 		root, err := parseICalendarTree(ical.UnfoldLines(raw), readSubmitted)
 		if err != nil {
 			t.Fatal(err)
@@ -761,13 +756,13 @@ func TestWriteValidationDrawsItsReadingsOnOnePool(t *testing.T) {
 		}
 	})
 	t.Run("the whole validation", func(t *testing.T) {
-		useTimezoneOnsets(t, maxHeldOnsets)
+		useTimezoneOnsets(t, ical.MaxHeldOnsets)
 		short := ical.NewRequestWork(nil, 1_000_000)
 		validateCalendarObjectReadAs(raw, nil, readSubmitted, short)
 		if !short.Exhausted() {
 			t.Error("a validation followed a zone that costs two million units on a pool of one million")
 		}
-		useTimezoneOnsets(t, maxHeldOnsets)
+		useTimezoneOnsets(t, ical.MaxHeldOnsets)
 		ample := ical.NewRequestWork(nil, 12_000_000)
 		if _, fault := validateCalendarObjectReadAs(raw, nil, readSubmitted, ample); fault != nil || ample.Exhausted() {
 			t.Errorf("a validation on a pool of twelve million units was refused (%+v) or exhausted it (%v)", fault, ample.Exhausted())
@@ -862,7 +857,7 @@ func TestReportStoppedByItsDeadlineIsLoggedOnceAsTheDeadline(t *testing.T) {
 	// deadline passes inside its expansion, which meets it as a scan limit.
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
-			useTimezoneOnsets(t, maxHeldOnsets)
+			useTimezoneOnsets(t, ical.MaxHeldOnsets)
 			h := reportTimeoutServer(20*time.Millisecond, hostileResources(1, "FREQ=WEEKLY;COUNT=4"))
 			recorder := &levelRecorder{}
 			h.log = logging.New(recorder, logClass)

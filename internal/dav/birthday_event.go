@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -83,7 +84,8 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 	}
 	writeFoldedContentLine(&sb, "DTSTAMP:"+dtstamp.Format("20060102T150405Z"))
 	writeFoldedContentLine(&sb, "DTSTART;VALUE=DATE:"+dtstartStr)
-	writeFoldedContentLine(&sb, "SUMMARY:"+escapeICalText(summary))
+	escapedSummary, _ := ical.EscapeText(summary)
+	writeFoldedContentLine(&sb, "SUMMARY:"+escapedSummary)
 	writeFoldedContentLine(&sb, "RRULE:"+rrule)
 	writeFoldedContentLine(&sb, "TRANSP:TRANSPARENT")
 	writeFoldedContentLine(&sb, "CLASS:PUBLIC")
@@ -110,36 +112,6 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 		AllDay:       true,
 		LastModified: c.LastModified,
 	}, true
-}
-
-// escapeICalText escapes a string for use as an RFC 5545 §3.3.11 TEXT value. A
-// line break becomes the literal \n escape sequence, and every other control
-// character but tab is dropped: a raw CR or LF would end the content line the value is
-// written into, leaving the remainder to be read as properties -- or whole
-// components -- of its own.
-func escapeICalText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '\\', ';', ',':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case '\r':
-			b.WriteString("\\n")
-			if i+1 < len(s) && s[i+1] == '\n' {
-				i++
-			}
-		case '\n':
-			b.WriteString("\\n")
-		default:
-			if isICalControlOctet(c) {
-				continue
-			}
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
 }
 
 // birthdayEventUID names a contact's birthday resource. A contact is identified
@@ -227,13 +199,5 @@ func needsICalUIDEscape(c byte) bool {
 	case '%', ',', ';', '\\':
 		return true
 	}
-	return isICalControlOctet(c)
-}
-
-// isICalControlOctet reports whether an octet may not appear in a content line.
-// RFC 5545 §3.1 admits tab and the printable characters; every other C0 octet,
-// and DEL, is excluded. The test is safe to apply octet by octet because no
-// octet of a multi-octet UTF-8 sequence falls below 0x80.
-func isICalControlOctet(c byte) bool {
-	return (c < 0x20 && c != '\t') || c == 0x7F
+	return ical.IsControlOctet(c)
 }

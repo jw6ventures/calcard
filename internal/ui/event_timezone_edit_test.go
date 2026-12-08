@@ -19,7 +19,6 @@ import (
 	"github.com/jw6ventures/calcard/internal/dav"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
-	"github.com/jw6ventures/calcard/internal/ui/utils"
 )
 
 // An edit that moves an event out of the years its stored VTIMEZONE was
@@ -173,7 +172,7 @@ func davFreeBusyPeriods(t *testing.T, s *store.Store, user *store.User, from, to
 		t.Fatalf("free-busy REPORT status = %d: %s", w.Code, w.Body.String())
 	}
 	var periods []string
-	for _, line := range utils.UnfoldLines(w.Body.String()) {
+	for _, line := range ical.UnfoldLines(w.Body.String()) {
 		keyPart, value, found := strings.Cut(line, ":")
 		if !found || !strings.HasPrefix(strings.ToUpper(keyPart), "FREEBUSY") {
 			continue
@@ -533,7 +532,7 @@ func TestEventInASkippedLocalTimeKeepsTheEnteredWallClock(t *testing.T) {
 	if metadata == nil || metadata.DTStart == nil || metadata.DTEnd == nil || !metadata.DTStart.Equal(want) || !metadata.DTEnd.Equal(want) {
 		t.Errorf("the DAV layer reads the stored times as %+v, want both at %s", metadata, want)
 	}
-	payload := unfoldedEventJSON(unfoldedEvent{event: *stored, lines: utils.UnfoldLines(stored.RawICAL)}, time.Time{}, time.Time{}, nil, nil)
+	payload := unfoldedEventJSON(unfoldedEvent{event: *stored, lines: ical.UnfoldLines(stored.RawICAL)}, time.Time{}, time.Time{}, nil, nil)
 	if payload["dtstart"] != "2024-03-10T07:30:00Z" || payload["dtend"] != "2024-03-10T07:30:00Z" {
 		t.Errorf("view model dtstart = %v dtend = %v, want both at %s", payload["dtstart"], payload["dtend"], want.Format(time.RFC3339))
 	}
@@ -595,7 +594,7 @@ func TestCreatedEventDefinesItsZoneForEveryInstance(t *testing.T) {
 				t.Fatalf("stored %d definitions, want the host's of %s alone:\n%s", got, zone, raw)
 			}
 			// A client knows nothing of the host: it reads the definition.
-			client := ical.ResolveObjectTimezone(utils.UnfoldLines(strings.Replace(raw, ical.HostDefinitionProperty+":TRUE\r\n", "", 1)), zone)
+			client := ical.ResolveObjectTimezone(ical.UnfoldLines(strings.Replace(raw, ical.HostDefinitionProperty+":TRUE\r\n", "", 1)), zone)
 			for _, value := range tt.walls {
 				wall, err := ical.ParseDateTime(value)
 				if err != nil {
@@ -828,7 +827,7 @@ func TestV11GeneratedDefinitionsAreRecognized(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lines := utils.UnfoldLines(strings.TrimSuffix(tt.definition, "\r\n"))
+			lines := ical.UnfoldLines(strings.TrimSuffix(tt.definition, "\r\n"))
 			if got := ical.V11GeneratedDefinition(lines); got != tt.want {
 				t.Errorf("ical.V11GeneratedDefinition() = %v, want %v\n%s", got, tt.want, tt.definition)
 			}
@@ -944,7 +943,7 @@ func TestDeleteOccurrenceStoresTheZoneDefinitionsAnEditWould(t *testing.T) {
 		return eventRepo.events["1:legacy"].RawICAL
 	}
 	definitions := func(raw string) []string {
-		lines := utils.UnfoldLines(raw)
+		lines := ical.UnfoldLines(raw)
 		var found []string
 		for _, timezone := range ical.TimezoneComponents(lines) {
 			found = append(found, strings.Join(lines[timezone.Start:timezone.End], "\r\n"))

@@ -10,10 +10,6 @@ import (
 	"github.com/jw6ventures/calcard/internal/ical"
 )
 
-// MaxLineOctets is the RFC 2426 Section 2.6 / RFC 6350 Section 3.2 line
-// length, counted in octets and excluding the line break.
-const MaxLineOctets = 75
-
 // ErrControlCharacter reports a value carrying an octet no content line may
 // hold.
 var ErrControlCharacter = errors.New("vCard value must not contain control characters")
@@ -42,11 +38,11 @@ func ContentLines(data string) []string {
 // ParseLine splits an unfolded content line. Quoted parameter values may hold
 // ":" and ";", so the split honours quoting.
 func ParseLine(raw string) (Line, bool) {
-	colon := indexOutsideQuotes(raw, ':')
+	colon := ical.IndexOutsideQuotes(raw, ':')
 	if colon <= 0 {
 		return Line{}, false
 	}
-	segments := splitOutsideQuotes(raw[:colon], ';')
+	segments := ical.SplitOutsideQuotes(raw[:colon], ';')
 	name := strings.TrimSpace(segments[0])
 	var line Line
 	if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
@@ -74,7 +70,7 @@ func (l Line) ParamValues(name string) []string {
 		if !ok || !strings.EqualFold(strings.TrimSpace(key), name) {
 			continue
 		}
-		for _, v := range splitOutsideQuotes(value, ',') {
+		for _, v := range ical.SplitOutsideQuotes(value, ',') {
 			values = append(values, strings.Trim(strings.TrimSpace(v), `"`))
 		}
 	}
@@ -130,75 +126,18 @@ func (l Line) String() string {
 	return b.String()
 }
 
-func indexOutsideQuotes(s string, delimiter byte) int {
-	quoted := false
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '"':
-			quoted = !quoted
-		case delimiter:
-			if !quoted {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-func splitOutsideQuotes(s string, delimiter byte) []string {
-	var parts []string
-	for {
-		i := indexOutsideQuotes(s, delimiter)
-		if i < 0 {
-			return append(parts, s)
-		}
-		parts = append(parts, s[:i])
-		s = s[i+1:]
-	}
-}
-
-// WriteLine writes one content line folded at MaxLineOctets, never inside a
-// multi-octet UTF-8 sequence. The continuation's leading space counts toward
-// the limit.
+// WriteLine writes one content line folded at ical.MaxContentLineOctets, never
+// inside a multi-octet UTF-8 sequence. The continuation's leading space counts
+// toward the limit.
 func WriteLine(sb *strings.Builder, line string) {
-	limit := MaxLineOctets
-	for len(line) > limit {
-		cut := foldPoint(line, limit)
-		sb.WriteString(line[:cut])
-		sb.WriteString("\r\n ")
-		line = line[cut:]
-		limit = MaxLineOctets - 1
-	}
-	sb.WriteString(line)
-	sb.WriteString("\r\n")
-}
-
-// foldPoint backs up over UTF-8 continuation octets (10xxxxxx). Input that is
-// not valid UTF-8 can be continuation octets all the way back; it folds at the
-// limit so the writer still makes progress.
-func foldPoint(line string, limit int) int {
-	cut := limit
-	for cut > 0 && line[cut]&0xC0 == 0x80 {
-		cut--
-	}
-	if cut == 0 {
-		return limit
-	}
-	return cut
-}
-
-// IsControlOctet reports whether an octet may not appear in a content line:
-// every C0 octet but tab, and DEL. No octet of a multi-octet UTF-8 sequence
-// falls below 0x80, so the test is safe octet by octet.
-func IsControlOctet(c byte) bool {
-	return (c < 0x20 && c != '\t') || c == 0x7F
+	ical.WriteFoldedLine(sb, line, "\r\n")
 }
 
 // CheckRawValue refuses a value written into a content line unescaped: any
 // control octet, line breaks included, would corrupt or end the line.
 func CheckRawValue(s string) error {
 	for i := 0; i < len(s); i++ {
-		if IsControlOctet(s[i]) {
+		if ical.IsControlOctet(s[i]) {
 			return ErrControlCharacter
 		}
 	}
@@ -208,28 +147,11 @@ func CheckRawValue(s string) error {
 // EscapeText escapes a TEXT value (RFC 2426 Section 5, RFC 6350 Section 3.4).
 // A line break becomes \n; any other control octet is refused.
 func EscapeText(s string) (string, error) {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '\\', ';', ',':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case '\r':
-			b.WriteString(`\n`)
-			if i+1 < len(s) && s[i+1] == '\n' {
-				i++
-			}
-		case '\n':
-			b.WriteString(`\n`)
-		default:
-			if IsControlOctet(c) {
-				return "", ErrControlCharacter
-			}
-			b.WriteByte(c)
-		}
+	escaped, stripped := ical.EscapeText(s)
+	if stripped {
+		return "", ErrControlCharacter
 	}
-	return b.String(), nil
+	return escaped, nil
 }
 
 // UnescapeText reverses EscapeText for one TEXT value or component.

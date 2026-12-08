@@ -212,7 +212,7 @@ func importableCard(card string) (string, error) {
 	if err := vcard.CheckOctets(card); err != nil {
 		return card, fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
-	if _, err := vcard.Inspect(card, false); err == nil || vcard.Version(card) != "2.1" {
+	if _, err := vcard.Inspect(card, false); err == nil || vcard.Version(card) != vcard.Version21 {
 		return card, nil
 	}
 	converted, err := vcard.Convert21To30(card)

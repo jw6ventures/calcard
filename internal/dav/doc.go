@@ -172,7 +172,6 @@
 //	time_range_alarm.go            VALARM time-range tests
 //	time_range_property.go         property-level time-range tests
 //	floating_zone.go               floating-time zone resolution
-//	timezone_onsets.go             shared timezone observance onset cache
 //
 // Contact data and the birthday calendar:
 //

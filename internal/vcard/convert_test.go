@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jw6ventures/calcard/internal/ical"
 )
 
 // An Android contacts export: UTF-8 quoted-printable values with soft line
@@ -84,7 +86,7 @@ func TestConvert21To30(t *testing.T) {
 				t.Fatalf("converted card is invalid: %v\n%s", err, got)
 			}
 			for _, physical := range strings.Split(strings.TrimSuffix(got, "\r\n"), "\r\n") {
-				if len(physical) > MaxLineOctets {
+				if len(physical) > ical.MaxContentLineOctets {
 					t.Errorf("unfolded physical line of %d octets", len(physical))
 				}
 			}

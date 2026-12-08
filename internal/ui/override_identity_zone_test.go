@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/ui/utils"
 )
 
@@ -20,7 +21,7 @@ func TestOccurrenceEditFindsAUTCOverrideOfASeriesInTheObjectsOwnZone(t *testing.
 		"DURATION:PT1H\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\n" +
 		"BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:20260112T040000Z\r\n" +
 		"DTSTART;TZID=Custom Plus Five:20260112T150000\r\nDURATION:PT1H\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	object := utils.UnfoldLines(raw)
+	object := ical.UnfoldLines(raw)
 	_, components, _ := utils.SplitComponentLines(object)
 	edited := []string{"BEGIN:VEVENT", "UID:series", "RECURRENCE-ID;TZID=Custom Plus Five:20260112T090000",
 		"DTSTART;TZID=Custom Plus Five:20260112T160000", "END:VEVENT"}

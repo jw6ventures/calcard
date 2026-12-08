@@ -1,7 +1,9 @@
 package dav
 
 import (
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 func supportedCalendarComponents(stored []string) *supportedCalendarComponentSet {
@@ -18,8 +20,8 @@ func supportedCalendarComponents(stored []string) *supportedCalendarComponentSet
 // CARDDAV:supported-address-data (RFC 6352 §6.2.2). PUT admits exactly what is
 // advertised here, so the two cannot drift apart.
 var (
-	calendarDataVersions = []string{"2.0"}
-	addressDataVersions  = []string{"3.0", "4.0"}
+	calendarDataVersions = []string{ical.Version}
+	addressDataVersions  = []string{vcard.Version30, vcard.Version40}
 )
 
 func supportedCalendarDataProp() *supportedCalendarData {

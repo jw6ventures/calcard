@@ -310,6 +310,46 @@ func foldedLength(lines []string) int {
 	return n
 }
 
+// Version is the iCalendar VERSION value of RFC 5545 §3.7.4.
+const Version = "2.0"
+
+// IsControlOctet reports whether an octet may not appear in a content line:
+// every C0 octet but tab, and DEL (RFC 5545 §3.1, RFC 6350 §3.2). No octet of a
+// multi-octet UTF-8 sequence falls below 0x80, so the test is safe octet by
+// octet.
+func IsControlOctet(c byte) bool {
+	return (c < 0x20 && c != '\t') || c == 0x7F
+}
+
+// EscapeText escapes s as a TEXT value (RFC 5545 §3.3.11, RFC 6350 §3.4): \ ; ,
+// are backslash-escaped, CRLF/CR/LF become \n, every other control octet but
+// tab is dropped, and stripped reports whether one was.
+func EscapeText(s string) (escaped string, stripped bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\\', ';', ',':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case '\r':
+			b.WriteString(`\n`)
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			if IsControlOctet(c) {
+				stripped = true
+				continue
+			}
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), stripped
+}
+
 // UnescapeText decodes an RFC 5545 §3.3.11 TEXT value in one left-to-right
 // pass: "\\" is a backslash, "\n" or "\N" a line break, and "\," and "\;" the
 // character escaped. Any other backslash, a trailing one included, is kept as

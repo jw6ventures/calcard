@@ -5,7 +5,22 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jw6ventures/calcard/internal/ical"
 )
+
+// The vCard versions: 2.1 is read only to convert it, 3.0 (RFC 2426) and 4.0
+// (RFC 6350) are stored and served.
+const (
+	Version21 = "2.1"
+	Version30 = "3.0"
+	Version40 = "4.0"
+)
+
+// SupportedVersion reports whether v is a version a card may be stored as.
+func SupportedVersion(v string) bool {
+	return v == Version30 || v == Version40
+}
 
 // MaxUIDOctets bounds a UID: it is the key of a unique index, whose entries
 // PostgreSQL limits in size. It matches store.MaxIdentifierOctets.
@@ -128,7 +143,7 @@ func readStructure(lines []string) Structure {
 // underscore; it is accepted because clients write it, and refusing it would
 // stop a contact that carries such a line from syncing.
 func isContentLineName(raw string) bool {
-	colon := indexOutsideQuotes(raw, ':')
+	colon := ical.IndexOutsideQuotes(raw, ':')
 	if colon <= 0 {
 		return false
 	}
@@ -191,7 +206,7 @@ func Inspect(data string, requireUID bool) (Structure, error) {
 
 func (s Structure) check(requireUID bool) error {
 	for _, version := range s.Versions {
-		if version != "3.0" && version != "4.0" {
+		if !SupportedVersion(version) {
 			return malformed("unsupported VCARD version")
 		}
 	}
@@ -221,7 +236,7 @@ func CheckOctets(data string) error {
 		return malformed("vCard data is not valid UTF-8")
 	}
 	for i := 0; i < len(data); i++ {
-		if c := data[i]; c != '\r' && c != '\n' && IsControlOctet(c) {
+		if c := data[i]; c != '\r' && c != '\n' && ical.IsControlOctet(c) {
 			return malformed("vCard data contains control characters")
 		}
 	}

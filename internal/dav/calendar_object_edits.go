@@ -209,7 +209,7 @@ func requiredPropertyEdits(raw string, lines []string, offsets []int, now time.T
 	if calendarBegin >= 0 {
 		var calendar []insertion
 		if !hasVersion {
-			calendar = append(calendar, insertion{after: calendarBegin, name: "VERSION", value: "2.0"})
+			calendar = append(calendar, insertion{after: calendarBegin, name: "VERSION", value: ical.Version})
 		}
 		if !hasProdID {
 			calendar = append(calendar, insertion{after: calendarBegin, name: "PRODID", value: calDAVServerProdID})

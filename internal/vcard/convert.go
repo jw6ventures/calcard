@@ -128,7 +128,7 @@ func Convert21To30(card string) (string, error) {
 			return "", malformed(fmt.Sprintf("malformed content line %q", truncate(raw)))
 		}
 		if line.Is("VERSION") {
-			if strings.TrimSpace(line.Value) != "2.1" {
+			if strings.TrimSpace(line.Value) != Version21 {
 				return "", malformed("not a vCard 2.1 card")
 			}
 			versions++

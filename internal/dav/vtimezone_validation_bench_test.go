@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -144,7 +145,7 @@ func BenchmarkTimezoneOnsetsDenseRule(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				onsets := newTimezoneOnsets(maxHeldOnsets)
+				onsets := ical.NewTimezoneOnsets(ical.MaxHeldOnsets)
 				for i := range 1000 {
 					onsets.LatestOnOrBefore(dtstart, start.AddDate(0, 6*i, 0), rrule, nil)
 				}

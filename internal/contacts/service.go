@@ -17,6 +17,7 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/httpcond"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 	"github.com/jw6ventures/calcard/internal/ui/utils"
 	"github.com/jw6ventures/calcard/internal/vcard"
@@ -1024,7 +1025,7 @@ func normalizeVCardPayload(input UpsertInput, expectedUID, stored string) (strin
 			return "", "", fmt.Errorf("%w: %w", ErrBadRequest, err)
 		}
 		structure, err := vcard.Inspect(body, false)
-		if err != nil && vcard.Version(body) == "2.1" {
+		if err != nil && vcard.Version(body) == vcard.Version21 {
 			converted, convertErr := vcard.Convert21To30(body)
 			if convertErr != nil {
 				return "", "", fmt.Errorf("%w: vCard 2.1: %w", ErrBadRequest, convertErr)
@@ -1079,7 +1080,7 @@ func validateStructuredFields(input *StructuredInput) error {
 			if (c == '\r' || c == '\n') && field.multiline {
 				continue
 			}
-			if vcard.IsControlOctet(c) {
+			if ical.IsControlOctet(c) {
 				return &FieldError{Field: field.name, Reason: ReasonControlCharacters}
 			}
 		}

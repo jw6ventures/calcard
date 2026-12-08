@@ -12,6 +12,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/calobject"
 	"github.com/jw6ventures/calcard/internal/httpcond"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 	"github.com/jw6ventures/calcard/internal/ui/utils"
 )
@@ -1123,7 +1124,7 @@ func checkConditionalHeaders(ifMatch, ifNoneMatch string, existing *store.Event)
 }
 
 func ensureCRLF(body string) string {
-	lines := utils.UnfoldLines(body)
+	lines := ical.UnfoldLines(body)
 	return strings.Join(lines, "\r\n") + "\r\n"
 }
 

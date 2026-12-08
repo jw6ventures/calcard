@@ -88,10 +88,7 @@ func readICalProperty(line string, reading icalReading) (icalProperty, bool) {
 	if reading != readStored && (strings.ContainsAny(keyPart, "\x00\r\n") || strings.ContainsAny(value, "\x00\r\n")) {
 		return icalProperty{}, false
 	}
-	parts, ok := splitOutsideQuotes(keyPart, ';')
-	if !ok || len(parts) == 0 {
-		return icalProperty{}, false
-	}
+	parts := ical.SplitOutsideQuotes(keyPart, ';')
 	name := strings.ToUpper(strings.TrimSpace(parts[0]))
 	if !validICalendarToken(name) {
 		return icalProperty{}, false
@@ -146,28 +143,6 @@ func conflictingICalendarParameter(name, first, value string) bool {
 		// The others are enumerations, which §3.2 makes case-insensitive.
 		return !strings.EqualFold(first, value)
 	}
-}
-
-func splitOutsideQuotes(value string, delimiter byte) ([]string, bool) {
-	var parts []string
-	start := 0
-	quoted := false
-	for i := 0; i < len(value); i++ {
-		switch value[i] {
-		case '"':
-			quoted = !quoted
-		case delimiter:
-			if !quoted {
-				parts = append(parts, value[start:i])
-				start = i + 1
-			}
-		}
-	}
-	if quoted {
-		return nil, false
-	}
-	parts = append(parts, value[start:])
-	return parts, true
 }
 
 func validICalendarToken(value string) bool {

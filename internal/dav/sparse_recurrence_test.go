@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -266,7 +267,7 @@ func denseObservanceObject(observanceRule, eventRule string) string {
 // series has, rather than paying a walk per instance or per listed gap. A
 // report reads the object twice, once to match it and once to project it.
 func TestDenseObservanceRuleIsAnsweredPromptly(t *testing.T) {
-	useTimezoneOnsets(t, maxHeldOnsets)
+	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	for _, eventRule := range []string{"FREQ=WEEKLY;COUNT=2", "FREQ=DAILY;COUNT=1000", "FREQ=HOURLY;COUNT=1000", "FREQ=WEEKLY"} {
 		t.Run("PUT validation/"+eventRule, func(t *testing.T) {
 			var fault *calendarObjectFault

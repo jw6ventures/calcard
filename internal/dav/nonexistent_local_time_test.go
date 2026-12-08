@@ -401,7 +401,7 @@ func TestExpansionResolvesEachInstanceThroughOneObservanceLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	onsets := useTimezoneOnsets(t, maxHeldOnsets)
+	onsets := useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	matcher := newCalendarTimeRangeMatcher(raw, root, floatingZone{})
 	dtstart, ok := matcher.dateValue(root.children[1], "DTSTART", noShift)
 	if !ok {
@@ -418,7 +418,7 @@ func TestExpansionResolvesEachInstanceThroughOneObservanceLookup(t *testing.T) {
 	if instances != 365 {
 		t.Fatalf("expanded %d instances, want 365", instances)
 	}
-	if lookups, budget := onsets.lookups.Load(), int64(2*365+16); lookups > budget {
+	if lookups, budget := onsets.Stats().Lookups, int64(2*365+16); lookups > budget {
 		t.Errorf("asked the observance listings %d times for %d instances, want at most %d", lookups, instances, budget)
 	}
 }

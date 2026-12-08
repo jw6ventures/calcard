@@ -122,7 +122,7 @@ func validTimezonePropertyParameters(property icalProperty) bool {
 func validTimezonePropertyValue(componentName string, property icalProperty) bool {
 	switch property.name {
 	case "VERSION":
-		return componentName == "VCALENDAR" && property.value == "2.0"
+		return componentName == "VCALENDAR" && property.value == ical.Version
 	case "PRODID", "TZID":
 		return property.value != "" && validICalendarText(property.value)
 	case "CALSCALE":
@@ -478,7 +478,7 @@ func completeCalendarTimezoneComponent(component *icalComponent) bool {
 	case "VCALENDAR":
 		// §3.6: VERSION and PRODID are required and occur once each, and §3.7.4
 		// fixes the only version this grammar describes.
-		if component.properties["VERSION"] != 1 || component.values["VERSION"] != "2.0" {
+		if component.properties["VERSION"] != 1 || component.values["VERSION"] != ical.Version {
 			return false
 		}
 		if component.properties["PRODID"] != 1 || component.values["PRODID"] == "" {

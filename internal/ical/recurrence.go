@@ -3694,7 +3694,7 @@ func componentHasProperty(component *Component, name string) bool {
 // `" America/New_York"` resolves no zone at all and silently places every
 // value it reads a whole UTC offset away from where the property named.
 func PropertyParam(keyPart, param string) (string, bool) {
-	for _, part := range propertyParameterParts(keyPart) {
+	for _, part := range SplitOutsideQuotes(keyPart, ';')[1:] {
 		name, value, found := strings.Cut(part, "=")
 		if !found {
 			continue
@@ -3735,22 +3735,17 @@ func IndexOutsideQuotes(s string, delimiter byte) int {
 	return -1
 }
 
-// propertyParameterParts splits a content line's key part into its parameters,
-// leaving out the property name that precedes the first separator.
-func propertyParameterParts(keyPart string) []string {
-	separator := IndexOutsideQuotes(keyPart, ';')
-	if separator < 0 {
-		return nil
-	}
+// SplitOutsideQuotes splits s at every delimiter that is not inside a
+// double-quoted parameter value.
+func SplitOutsideQuotes(s string, delimiter byte) []string {
 	var parts []string
-	rest := keyPart[separator+1:]
 	for {
-		next := IndexOutsideQuotes(rest, ';')
-		if next < 0 {
-			return append(parts, rest)
+		i := IndexOutsideQuotes(s, delimiter)
+		if i < 0 {
+			return append(parts, s)
 		}
-		parts = append(parts, rest[:next])
-		rest = rest[next+1:]
+		parts = append(parts, s[:i])
+		s = s[i+1:]
 	}
 }
 

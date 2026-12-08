@@ -100,10 +100,10 @@ func partitionComponents(root *icalNode) (scheduled []*icalNode, fault *calendar
 func iCalendarVersion(value string) bool {
 	minimum, maximum, ranged := strings.Cut(value, ";")
 	if !ranged {
-		return strings.TrimSpace(value) == "2.0"
+		return strings.TrimSpace(value) == ical.Version
 	}
 	least, err := strconv.ParseFloat(strings.TrimSpace(minimum), 64)
-	return strings.TrimSpace(maximum) == "2.0" && err == nil && least >= 0 && least <= 2.0
+	return strings.TrimSpace(maximum) == ical.Version && err == nil && least >= 0 && least <= 2.0
 }
 
 // validateRecurrenceSet applies the §4.1 rules binding the components of one

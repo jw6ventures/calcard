@@ -41,7 +41,7 @@ func validateVCardForVersion(data, version string) error {
 	if !structure.HasFN {
 		return fmt.Errorf("vCard %s requires FN", version)
 	}
-	if version == "3.0" && !structure.HasN {
+	if version == vcard.Version30 && !structure.HasN {
 		return errors.New("vCard 3.0 requires N")
 	}
 	return nil

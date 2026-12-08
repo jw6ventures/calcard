@@ -7,6 +7,10 @@ import (
 	"github.com/jw6ventures/calcard/internal/ical"
 )
 
+// sharedTimezoneOnsets is the observance onset cache every VTIMEZONE the DAV
+// layer reads goes through; tests swap it for a cache of their own.
+var sharedTimezoneOnsets ical.ObservanceOnsets = ical.SharedTimezoneOnsets()
+
 // icalTimeValue is one resolved date-valued property: the instant it names and
 // whether it was written as a DATE, which several §9.9 rows switch on.
 type icalTimeValue struct {

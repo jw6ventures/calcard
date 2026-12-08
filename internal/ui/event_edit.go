@@ -735,7 +735,7 @@ func propertyValue(line string) string {
 // propertyText is the text of a component's first property of that name as
 // the view model shows it.
 func propertyText(properties []string, name string) string {
-	return strings.TrimSpace(unescapeICalText(propertyValue(firstPropertyLine(properties, name))))
+	return strings.TrimSpace(ical.UnescapeText(propertyValue(firstPropertyLine(properties, name))))
 }
 
 // seriesStart is the form of a series' DTSTART, or of its DTEND.

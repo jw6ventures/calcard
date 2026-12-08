@@ -280,7 +280,7 @@ func TestICalSafeUIDSpellsEachStoredUIDOnce(t *testing.T) {
 	} {
 		safe := icalSafeUID(uid)
 		for i := 0; i < len(safe); i++ {
-			if isICalControlOctet(safe[i]) {
+			if ical.IsControlOctet(safe[i]) {
 				t.Errorf("UID %q is spelled %q, which a content line cannot carry", uid, safe)
 				break
 			}

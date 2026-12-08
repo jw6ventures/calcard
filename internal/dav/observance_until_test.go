@@ -93,7 +93,7 @@ func TestObservanceUntilIsComparedAsTheMomentItNames(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			observances := definitionObservances(t, tt.definition)
-			for name, onsets := range map[string]*timezoneOnsets{"walking": nil, "cached": newTimezoneOnsets(maxHeldOnsets)} {
+			for name, onsets := range map[string]*ical.TimezoneOnsets{"walking": nil, "cached": ical.NewTimezoneOnsets(ical.MaxHeldOnsets)} {
 				if got, ok := observances.OffsetAtWall(tt.wall, onsets); !ok || got != tt.want {
 					t.Errorf("%s: wall clock %v reads %v, %t, want %v", name, tt.wall, got, ok, tt.want)
 				}
@@ -116,7 +116,7 @@ func TestObservanceRuleSharedByZonesOfDifferentOffsetsEndsWhereEachSays(t *testi
 			buildComponent("DAYLIGHT", "DTSTART:19961027T020000", "TZOFFSETFROM:"+to, "TZOFFSETTO:"+from,
 				"RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU"))
 	}
-	onsets := useTimezoneOnsets(t, maxHeldOnsets)
+	onsets := useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	wall := time.Date(2007, 3, 26, 9, 0, 0, 0, time.UTC)
 	for _, tt := range []struct {
 		definition string
@@ -133,7 +133,7 @@ func TestObservanceRuleSharedByZonesOfDifferentOffsetsEndsWhereEachSays(t *testi
 			t.Errorf("wall clock %v reads %v, %t, want %v", wall, got, ok, tt.want)
 		}
 	}
-	if walks := onsets.walks.Load(); walks != 0 {
+	if walks := onsets.Stats().Walks; walks != 0 {
 		t.Fatalf("walked %d rules, want every lookup answered from a listing", walks)
 	}
 }

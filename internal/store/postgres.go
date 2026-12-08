@@ -3206,13 +3206,13 @@ func parseICalFields(raw string) (summary, description, location *string, dtstar
 	}
 	times := icalpkg.NewObjectTimes(icalpkg.UnfoldLines(raw), nil, nil)
 	if property, ok := icalpkg.ComponentProperty(component, "SUMMARY"); ok {
-		summary = util.StrPtr(unescapeICalValue(property.Value))
+		summary = util.StrPtr(icalpkg.UnescapeText(property.Value))
 	}
 	if property, ok := icalpkg.ComponentProperty(component, "DESCRIPTION"); ok {
-		description = util.StrPtr(unescapeICalValue(property.Value))
+		description = util.StrPtr(icalpkg.UnescapeText(property.Value))
 	}
 	if property, ok := icalpkg.ComponentProperty(component, "LOCATION"); ok {
-		location = util.StrPtr(unescapeICalValue(property.Value))
+		location = util.StrPtr(icalpkg.UnescapeText(property.Value))
 	}
 	if property, ok := icalpkg.ComponentProperty(component, "DTSTART"); ok {
 		if parsed, ok := times.ResolvePropertyTime(property.KeyPart, property.Value); ok {
@@ -3252,10 +3252,6 @@ func recurrenceBoundsFromICal(ical string) (*time.Time, *time.Time) {
 		until = &sentinel
 	}
 	return start, until
-}
-
-func unescapeICalValue(s string) string {
-	return icalpkg.UnescapeText(s)
 }
 
 // parseVCardFields extracts display_name, primary_email, and birthday from raw

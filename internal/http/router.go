@@ -20,6 +20,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/http/csrf"
 	"github.com/jw6ventures/calcard/internal/http/ratelimit"
 	"github.com/jw6ventures/calcard/internal/http/trafficcapture"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/logging"
 	"github.com/jw6ventures/calcard/internal/metrics"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -195,7 +196,7 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 	r.MethodFunc("PROPFIND", "/calendar/*", wellKnownHandler)
 
 	uiHandler := ui.NewHandler(cfg, store, authService, dav.ValidateCalendarObject, dav.EventInstances)
-	uiHandler.ShareTimezoneOnsets(dav.SharedTimezoneOnsets())
+	uiHandler.ShareTimezoneOnsets(ical.SharedTimezoneOnsets())
 	apiHandler := api.NewHandler(cfg, store, dav.ValidateCalendarObject)
 	r.Route("/auth", func(r chi.Router) {
 		r.Use(authRateLimit)

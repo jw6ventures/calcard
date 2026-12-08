@@ -18,7 +18,7 @@ func validateAddressDataRequest(query *addressDataQuery) error {
 	if contentType != "" && contentType != "text/vcard" {
 		return errors.New("unsupported address-data type")
 	}
-	if version != "" && version != "3.0" && version != "4.0" {
+	if version != "" && !vcard.SupportedVersion(version) {
 		return errors.New("unsupported address-data version")
 	}
 	return nil

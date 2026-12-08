@@ -240,7 +240,7 @@ func TestShownRecurrenceEndsOnTheDayTheEditorWrites(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			master := []string{tt.start, "RRULE:FREQ=WEEKLY;UNTIL=" + tt.until}
-			object := utils.UnfoldLines(calendarObject(tt.object + "BEGIN:VEVENT\r\n" + strings.Join(master, "\r\n") + "\r\nEND:VEVENT\r\n"))
+			object := ical.UnfoldLines(calendarObject(tt.object + "BEGIN:VEVENT\r\n" + strings.Join(master, "\r\n") + "\r\nEND:VEVENT\r\n"))
 			shown, partial, ok := shownRecurrence(master, object)
 			if !ok || partial || shown.Until != "2025-07-31" {
 				t.Fatalf("shownRecurrence() = %+v, %v, %v, want an end on 2025-07-31", shown, partial, ok)

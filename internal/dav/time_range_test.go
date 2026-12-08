@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"runtime"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -1422,12 +1420,13 @@ func outlookWeeklySeries(uid string, day int, rrule string) string {
 
 // useTimezoneOnsets gives the test a cache of its own for the server's
 // observance lookups, so what the cache counts is the test's work alone.
-func useTimezoneOnsets(t *testing.T, budget int) *timezoneOnsets {
+func useTimezoneOnsets(t *testing.T, budget int) *ical.TimezoneOnsets {
 	t.Helper()
 	previous := sharedTimezoneOnsets
-	sharedTimezoneOnsets = newTimezoneOnsets(budget)
+	onsets := ical.NewTimezoneOnsets(budget)
+	sharedTimezoneOnsets = onsets
 	t.Cleanup(func() { sharedTimezoneOnsets = previous })
-	return sharedTimezoneOnsets
+	return onsets
 }
 
 // DAVx5 syncs a calendar with a calendar-query whose time-range has a start and
@@ -1451,7 +1450,7 @@ func TestOpenEndedCalendarQueryOverOutlookSeriesIsAnsweredPromptly(t *testing.T)
 		RawICAL: outlookWeeklySeries("ended", 1, "FREQ=WEEKLY;UNTIL=20250101T000000Z")}
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{events: events}
-	onsets := useTimezoneOnsets(t, maxHeldOnsets)
+	onsets := useTimezoneOnsets(t, ical.MaxHeldOnsets)
 
 	body := `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop>` +
 		`<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range start="20260901T000000Z"/>` +
@@ -1471,15 +1470,15 @@ func TestOpenEndedCalendarQueryOverOutlookSeriesIsAnsweredPromptly(t *testing.T)
 	if strings.Contains(got, "ended.ics") {
 		t.Fatal("a series that ended before the range was reported")
 	}
-	if walks := onsets.walks.Load(); walks != 0 {
+	if walks := onsets.Stats().Walks; walks != 0 {
 		t.Fatalf("walked an observance rule %d times, want every lookup answered from its listing", walks)
 	}
-	if listed := onsets.rules.Len(); listed != 2 {
+	if listed := onsets.Stats().Rules; listed != 2 {
 		t.Fatalf("listed %d observance rules, want the zone's two", listed)
 	}
 	// Expanding every instance up to the limit would ask about each of a
 	// thousand instances of every series.
-	if lookups, budget := onsets.lookups.Load(), int64(64*series); lookups > budget {
+	if lookups, budget := onsets.Stats().Lookups, int64(64*series); lookups > budget {
 		t.Fatalf("asked %d observance lookups, want at most %d", lookups, budget)
 	}
 }
@@ -1527,7 +1526,7 @@ func TestTimezoneOnsetsAgreeWithWalkingEachRule(t *testing.T) {
 			"RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD",
 		),
 	}
-	shared := newTimezoneOnsets(maxHeldOnsets)
+	shared := ical.NewTimezoneOnsets(ical.MaxHeldOnsets)
 	for name, definition := range zones {
 		t.Run(name, func(t *testing.T) {
 			root, err := parseICalendarObject(wrapCalendar(definition...))
@@ -1538,7 +1537,7 @@ func TestTimezoneOnsetsAgreeWithWalkingEachRule(t *testing.T) {
 			if !ok {
 				t.Fatal("definition has no usable observance")
 			}
-			agree := func(onsets *timezoneOnsets, instants []time.Time) {
+			agree := func(onsets *ical.TimezoneOnsets, instants []time.Time) {
 				t.Helper()
 				for _, instant := range instants {
 					for _, scale := range []func(ical.TimezoneObservances, time.Time, ical.ObservanceOnsets) (time.Duration, bool){
@@ -1578,7 +1577,7 @@ func TestTimezoneOnsetsAgreeWithWalkingEachRule(t *testing.T) {
 			for i := 0; i < len(instants); i += 41 {
 				sample = append(sample, instants[i])
 			}
-			agree(newTimezoneOnsets(1), sample)
+			agree(ical.NewTimezoneOnsets(1), sample)
 
 			// Running forwards across centuries passes the listing horizon
 			// many times over, so each open-ended rule's listing is extended
@@ -1587,119 +1586,8 @@ func TestTimezoneOnsetsAgreeWithWalkingEachRule(t *testing.T) {
 			for instant := time.Date(1700, 1, 1, 0, 0, 0, 0, time.UTC); instant.Before(time.Date(2250, 1, 1, 0, 0, 0, 0, time.UTC)); instant = instant.Add(1009*time.Hour + 13*time.Minute) {
 				ascending = append(ascending, instant)
 			}
-			agree(newTimezoneOnsets(maxHeldOnsets), ascending)
+			agree(ical.NewTimezoneOnsets(ical.MaxHeldOnsets), ascending)
 		})
-	}
-}
-
-// exchangeStandardRule is the STANDARD observance rule Exchange ships, which
-// the cache tests ask about as every Outlook-zoned resource does.
-var exchangeStandardRule = struct {
-	dtstart time.Time
-	rrule   string
-}{time.Date(1601, 1, 1, 2, 0, 0, 0, time.UTC), "FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11"}
-
-// One value far in the future -- a stored DTSTART in the year 4000 can come
-// first in a collection -- asks for more onsets than a rule may list. The
-// listing stops at its limit, and every instant before that, which is every
-// present-day instant, is still answered from it rather than by walking the
-// rule.
-func TestTimezoneOnsetsKeepWhatAFarFutureLookupListed(t *testing.T) {
-	onsets := newTimezoneOnsets(maxHeldOnsets)
-	rule := exchangeStandardRule
-	for _, before := range []time.Time{
-		time.Date(4000, 1, 1, 0, 0, 0, 0, time.UTC),
-		time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
-		time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC),
-	} {
-		want, wantFound, wantComplete := ical.LatestRecurrenceOnOrBefore(rule.dtstart, before, rule.rrule)
-		got, found, complete := readOnset(onsets, rule.dtstart, before, rule.rrule)
-		if !got.Equal(want) || found != wantFound || complete != wantComplete {
-			t.Fatalf("latest(%v) = %v, %t, %t, want %v, %t, %t", before, got, found, complete, want, wantFound, wantComplete)
-		}
-	}
-	if walks := onsets.walks.Load(); walks != 1 {
-		t.Fatalf("walked the rule %d times, want once, for the instant past the listing alone", walks)
-	}
-}
-
-// The cache keeps a bounded number of onsets across every rule. A burst of
-// distinct rules -- a resource can ship a zone of its own under every TZID it
-// names -- pushes out the least recently used, and a rule that every other
-// resource shares is listed again the next time it is asked for rather than
-// left to be walked for the rest of the server's life.
-func TestTimezoneOnsetsEvictTheLeastRecentlyUsedRule(t *testing.T) {
-	const budget = 4096
-	onsets := newTimezoneOnsets(budget)
-	rule := exchangeStandardRule
-	before := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	ask := func(dtstart time.Time, rrule string) {
-		t.Helper()
-		want, _, _ := ical.LatestRecurrenceOnOrBefore(dtstart, before, rrule)
-		if got, found, complete := readOnset(onsets, dtstart, before, rrule); !found || !complete || !got.Equal(want) {
-			t.Fatalf("latest(%v, %q) = %v, %t, %t, want %v", dtstart, rrule, got, found, complete, want)
-		}
-	}
-
-	ask(rule.dtstart, rule.rrule)
-	for i := 0; i < 500; i++ {
-		ask(time.Date(1990, 3, 25, 2, 0, 0, 0, time.UTC).Add(time.Duration(i)*time.Minute), "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU")
-		if held := onsets.rules.Held(); held > budget {
-			t.Fatalf("holding %d units after %d rules, want at most %d", held, i+1, budget)
-		}
-	}
-	key := observanceRuleKey{seconds: rule.dtstart.Unix(), rrule: rule.rrule}
-	if _, ok := onsets.rules.Get(key); ok {
-		t.Fatal("the shared rule outlived five hundred more recently used ones")
-	}
-	ask(rule.dtstart, rule.rrule)
-	if _, ok := onsets.rules.Get(key); !ok {
-		t.Fatal("the shared rule was not listed again")
-	}
-	if walks := onsets.walks.Load(); walks != 0 {
-		t.Fatalf("walked a rule %d times, want every lookup answered from a listing", walks)
-	}
-}
-
-// A rule's RRULE text is held for as long as the rule is, so the cache charges
-// it alongside the rule's onsets. A burst of rules carrying long text -- a
-// resource can repeat a BY value as often as its size allows -- holds no more
-// than the budget, and a rule whose text alone outweighs the whole budget is
-// answered by walking it rather than cached at all.
-func TestTimezoneOnsetsChargeEachRuleItsText(t *testing.T) {
-	const budget = 4096
-	onsets := newTimezoneOnsets(budget)
-	before := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	onsetBytes := int(reflect.TypeFor[time.Time]().Size())
-	ask := func(dtstart time.Time, rrule string) {
-		t.Helper()
-		want, _, _ := ical.LatestRecurrenceOnOrBefore(dtstart, before, rrule)
-		if got, found, complete := readOnset(onsets, dtstart, before, rrule); !found || !complete || !got.Equal(want) {
-			t.Fatalf("latest(%v) = %v, %t, %t, want %v", dtstart, got, found, complete, want)
-		}
-	}
-
-	long := "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU;BYHOUR=" + strings.Repeat("2,", 5000) + "2"
-	for i := 0; i < 100; i++ {
-		ask(time.Date(1990, 3, 25, 2, 0, 0, 0, time.UTC).Add(time.Duration(i)*time.Minute), long)
-		text := 0
-		onsets.rules.Range(func(key observanceRuleKey, _ *listedRule) bool {
-			text += len(key.rrule)
-			return true
-		})
-		if text > budget*onsetBytes {
-			t.Fatalf("holding %d bytes of rule text after %d rules, want at most the %d bytes the budget's onsets would take", text, i+1, budget*onsetBytes)
-		}
-	}
-
-	onsets = newTimezoneOnsets(budget)
-	oversized := "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU;BYHOUR=" + strings.Repeat("2,", budget*onsetBytes) + "2"
-	ask(time.Date(1990, 3, 25, 2, 0, 0, 0, time.UTC), oversized)
-	if onsets.rules.Len() != 0 || onsets.rules.Held() != 0 {
-		t.Fatalf("cached %d rules holding %d units, want a rule larger than the budget left uncached", onsets.rules.Len(), onsets.rules.Held())
-	}
-	if walks := onsets.walks.Load(); walks != 1 {
-		t.Fatalf("walked %d times, want the uncached rule walked once", walks)
 	}
 }
 
@@ -1709,7 +1597,7 @@ func TestTimezoneOnsetsChargeEachRuleItsText(t *testing.T) {
 func TestTimezoneOnsetsDoNotKeepTheObjectARuleWasReadFrom(t *testing.T) {
 	const objects = 8
 	padding := strings.Repeat("X-PADDING:"+strings.Repeat("a", 70)+"\r\n", 4<<20/82)
-	onsets := newTimezoneOnsets(maxHeldOnsets)
+	onsets := ical.NewTimezoneOnsets(ical.MaxHeldOnsets)
 	heap := func() int64 {
 		runtime.GC()
 		var stats runtime.MemStats
@@ -1743,180 +1631,12 @@ func TestTimezoneOnsetsDoNotKeepTheObjectARuleWasReadFrom(t *testing.T) {
 	retained := heap() - start
 	runtime.KeepAlive(onsets)
 
-	if cached := onsets.rules.Len(); cached != objects {
+	if cached := onsets.Stats().Rules; cached != objects {
 		t.Fatalf("cached %d rules, want %d", cached, objects)
 	}
 	if limit := int64(len(padding)); retained > limit {
 		t.Fatalf("%d cached rules keep %d bytes alive, want less than one %d-byte object", objects, retained, limit)
 	}
-}
-
-// Every value an instance carries in a zone is resolved through the cache, so a
-// lookup the listing already answers is the hot path of every report over a
-// zoned series. It allocates nothing: the rule is found by the text it was read
-// with, which is copied only when a rule is first cached.
-func TestTimezoneOnsetsAnswerAListedInstantWithoutAllocating(t *testing.T) {
-	onsets := newTimezoneOnsets(maxHeldOnsets)
-	rule := exchangeStandardRule
-	before := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	if _, found, listed := onsets.LatestOnOrBefore(rule.dtstart, before, rule.rrule, nil); !found || !listed {
-		t.Fatal("the rule did not resolve")
-	}
-	if allocs := testing.AllocsPerRun(100, func() {
-		onsets.LatestOnOrBefore(rule.dtstart, before.Add(time.Hour), rule.rrule, nil)
-	}); allocs != 0 {
-		t.Fatalf("a listed lookup allocated %v times, want none", allocs)
-	}
-}
-
-// A series' expansion lists where its zone skips local times a year at a time,
-// and a span the listing already holds is read off it: no walk, no pass of the
-// rule, no allocation.
-func TestTimezoneOnsetsListASpanTheListingHoldsWithoutAllocating(t *testing.T) {
-	onsets := newTimezoneOnsets(maxHeldOnsets)
-	rule := exchangeStandardRule
-	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	through := after.AddDate(1, 0, 0)
-	starts, listed := onsets.StartsBetween(rule.dtstart, after, through, rule.rrule, nil)
-	if want := time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC); !listed || len(starts) != 1 || !starts[0].Equal(want) {
-		t.Fatalf("starts in 2026 = %v, %t, want [%v] listed", starts, listed, want)
-	}
-	if allocs := testing.AllocsPerRun(100, func() {
-		onsets.StartsBetween(rule.dtstart, after.Add(time.Hour), through, rule.rrule, nil)
-	}); allocs != 0 {
-		t.Fatalf("a listed span allocated %v times, want none", allocs)
-	}
-	if walks := onsets.walks.Load(); walks != 0 {
-		t.Fatalf("left %d spans to the reader, want every one read off the listing", walks)
-	}
-}
-
-// A listing that halted is not listed again for a later instant: the listing
-// would stop at the same place, after costing what walking costs, every time an
-// instant past it came up. Instants before the halt are still answered from it.
-func TestTimezoneOnsetsDoNotRetryAHaltedListing(t *testing.T) {
-	onsets := newTimezoneOnsets(maxHeldOnsets)
-	dtstart := time.Date(1900, 3, 11, 2, 0, 0, 0, time.UTC)
-	const monthly = "FREQ=MONTHLY;BYDAY=2SU"
-	// A horizon past 2026 holds more monthly onsets than one rule may list.
-	listed := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	past := time.Date(2150, 6, 1, 0, 0, 0, 0, time.UTC)
-
-	for _, before := range []time.Time{listed, past, time.Date(1910, 6, 1, 0, 0, 0, 0, time.UTC), past.AddDate(1, 0, 0)} {
-		want, wantFound, wantComplete := ical.LatestRecurrenceOnOrBefore(dtstart, before, monthly)
-		got, found, complete := readOnset(onsets, dtstart, before, monthly)
-		if !got.Equal(want) || found != wantFound || complete != wantComplete {
-			t.Fatalf("latest(%v) = %v, %t, %t, want %v, %t, %t", before, got, found, complete, want, wantFound, wantComplete)
-		}
-	}
-	rule, ok := onsets.rules.Get(observanceRuleKey{seconds: dtstart.Unix(), rrule: monthly})
-	if !ok {
-		t.Fatal("the rule was not cached")
-	}
-	if held := rule.lister.Held(); held < maxListedOnsetsPerRule || held > 2*maxListedOnsetsPerRule {
-		t.Fatalf("the listing has room for %d onsets, want the %d a rule may keep, and the room they grow into", held, maxListedOnsetsPerRule)
-	}
-	if walks := onsets.walks.Load(); walks != 2 {
-		t.Fatalf("walked the rule %d times, want twice, once for each instant past the listing", walks)
-	}
-}
-
-// Concurrent lookups of one rule grow its listing one after another, and the
-// charge each records has to be the size of the listing as it ends up rather
-// than as it stood when that lookup grew it: a smaller charge landing last
-// would leave the cache holding more than it counts, and past its budget.
-func TestTimezoneOnsetsChargeWhatEachListingHolds(t *testing.T) {
-	onsets := newTimezoneOnsets(maxHeldOnsets)
-	rules := []struct {
-		dtstart time.Time
-		rrule   string
-	}{
-		exchangeStandardRule,
-		{time.Date(1601, 1, 1, 2, 0, 0, 0, time.UTC), "FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3"},
-		{time.Date(1601, 1, 1, 2, 0, 0, 0, time.UTC), "FREQ=MONTHLY;BYDAY=1SU"},
-	}
-	// Each lookup reaches past the last one's horizon, so nearly every one
-	// grows its rule's listing.
-	var befores []time.Time
-	for year := 1650; year < 3600; year += onsetListingHorizonYears + 1 {
-		befores = append(befores, time.Date(year, 6, 1, 0, 0, 0, 0, time.UTC))
-	}
-	workers := 4 * runtime.GOMAXPROCS(0)
-
-	for round := 0; round < 50; round++ {
-		var wg sync.WaitGroup
-		for worker := 0; worker < workers; worker++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for i := range befores {
-					for _, rule := range rules {
-						onsets.LatestOnOrBefore(rule.dtstart, befores[min(i+worker%3, len(befores)-1)], rule.rrule, nil)
-					}
-				}
-			}()
-		}
-		wg.Wait()
-
-		held := 0
-		onsets.rules.Range(func(_ observanceRuleKey, rule *listedRule) bool {
-			held += ruleCost(rule.key.rrule, rule.listed())
-			return true
-		})
-		if counted := onsets.rules.Held(); counted != held {
-			t.Fatalf("round %d: the cache counts %d units, its listings hold %d", round, counted, held)
-		}
-		requireCacheWithinBudget(t, onsets)
-		onsets = newTimezoneOnsets(maxHeldOnsets)
-	}
-}
-
-// Every report, PUT and COPY or MOVE shares the cache, so lookups of one rule
-// and of rules that evict each other arrive at once. The Exchange rule's
-// listing to the present outgrows the whole budget by itself, and the cache
-// stays within it after every lookup, whichever finishes last.
-func TestTimezoneOnsetsServeConcurrentLookups(t *testing.T) {
-	onsets := newTimezoneOnsets(256)
-	before := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	rules := []struct {
-		dtstart time.Time
-		rrule   string
-	}{exchangeStandardRule}
-	for i := 0; i < 20; i++ {
-		rules = append(rules, struct {
-			dtstart time.Time
-			rrule   string
-		}{time.Date(1981, 3, 29, 2, i, 0, 0, time.UTC), "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU"})
-	}
-	want := make([]time.Time, len(rules))
-	for i, rule := range rules {
-		want[i], _, _ = ical.LatestRecurrenceOnOrBefore(rule.dtstart, before, rule.rrule)
-	}
-
-	var wg sync.WaitGroup
-	failures := make(chan string, 2*8*len(rules))
-	for worker := 0; worker < 8; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range rules {
-				rule := rules[(i+worker)%len(rules)]
-				got, found, complete := readOnset(onsets, rule.dtstart, before, rule.rrule)
-				if expected := want[(i+worker)%len(rules)]; !found || !complete || !got.Equal(expected) {
-					failures <- fmt.Sprintf("latest(%v) = %v, %t, %t, want %v", rule.dtstart, got, found, complete, expected)
-				}
-				if held, budget := onsets.rules.Held(), onsets.rules.Budget(); held > budget {
-					failures <- fmt.Sprintf("holding %d units after a lookup, want at most %d", held, budget)
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(failures)
-	for failure := range failures {
-		t.Error(failure)
-	}
-	requireCacheWithinBudget(t, onsets)
 }
 
 // A client that disconnects -- DAVx5 does once its own timeout passes -- cancels

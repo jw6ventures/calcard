@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/ical"
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // vcardLine is one unfolded content line: an optional group prefix, the
@@ -29,27 +30,14 @@ type vcardLineParam struct {
 // parameters, and raw value. Parameter values may be quoted and quoted values
 // may contain the ";", ":" and "," delimiters, so the split honours quoting
 // rather than scanning for the first delimiter byte.
-func parseVCardLine(line string) (vcardLine, bool) {
-	colon := ical.IndexOutsideQuotes(line, ':')
-	if colon <= 0 {
-		return vcardLine{}, false
-	}
-	segments, ok := splitOutsideQuotes(line[:colon], ';')
+func parseVCardLine(raw string) (vcardLine, bool) {
+	line, ok := vcard.ParseLine(raw)
 	if !ok {
 		return vcardLine{}, false
 	}
-	name := strings.TrimSpace(segments[0])
-	parsed := vcardLine{value: line[colon+1:]}
-	if dot := strings.IndexByte(name, '.'); dot >= 0 {
-		parsed.group = name[:dot]
-		name = name[dot+1:]
-	}
-	parsed.name = name
-	if parsed.name == "" {
-		return vcardLine{}, false
-	}
-	params := vcardParamBuilder{index: make(map[string]int, len(segments)-1)}
-	for _, segment := range segments[1:] {
+	parsed := vcardLine{group: line.Group, name: line.Name, value: line.Value}
+	params := vcardParamBuilder{index: make(map[string]int, len(line.Params))}
+	for _, segment := range line.Params {
 		if strings.TrimSpace(segment) == "" {
 			continue
 		}
@@ -61,11 +49,7 @@ func parseVCardLine(line string) (vcardLine, bool) {
 			continue
 		}
 		paramKey := strings.ToUpper(strings.TrimSpace(paramName))
-		values, ok := splitOutsideQuotes(paramValue, ',')
-		if !ok {
-			values = []string{paramValue}
-		}
-		for _, value := range values {
+		for _, value := range ical.SplitOutsideQuotes(paramValue, ',') {
 			params.addValue(paramKey, unquoteParamValue(value))
 		}
 	}

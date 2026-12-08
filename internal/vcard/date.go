@@ -70,7 +70,7 @@ func digits(s string) (int, bool) {
 // Format writes the date as the given vCard version spells it: the extended
 // form in 3.0 and the basic form RFC 6350 Section 4.3.1 uses in 4.0.
 func (d Date) Format(version string) string {
-	basic := version == "4.0"
+	basic := version == Version40
 	switch {
 	case d.HasYear && basic:
 		return fmt.Sprintf("%04d%02d%02d", d.Year, int(d.Month), d.Day)

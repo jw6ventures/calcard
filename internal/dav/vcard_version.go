@@ -107,7 +107,7 @@ func convertVCardVersionContext(ctx context.Context, raw, target string) (string
 // any conversion to target at all. Only 3.0 and 4.0 map onto each other, so
 // every other pair is refused without reading the card.
 func vcardConversionPossible(source, target string) bool {
-	return (source == "3.0" && target == "4.0") || (source == "4.0" && target == "3.0")
+	return (source == vcard.Version30 && target == vcard.Version40) || (source == vcard.Version40 && target == vcard.Version30)
 }
 
 // convertVCardVersionFrom is convertVCardVersionContext for a caller that has
@@ -121,9 +121,9 @@ func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (s
 
 	var convert func(vcardLine) vcardLine
 	switch {
-	case source == "3.0" && target == "4.0":
+	case source == vcard.Version30 && target == vcard.Version40:
 		convert = upgradeVCardLine
-	case source == "4.0" && target == "3.0":
+	case source == vcard.Version40 && target == vcard.Version30:
 		convert = newVCardDowngrader()
 	default:
 		return "", errVCardConversionRefused
@@ -151,10 +151,10 @@ func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (s
 // version never had, and the two versions do not require the same ones.
 func fillRequiredName(card convertedCard, target string) []string {
 	out := card.lines
-	if target == "3.0" && card.formatted.seen {
+	if target == vcard.Version30 && card.formatted.seen {
 		out = card.structured.fill(out, "N", structuredNameFromFormatted(card.formatted.line.value))
 	}
-	if target == "4.0" && card.structured.seen {
+	if target == vcard.Version40 && card.structured.seen {
 		out = card.formatted.fill(out, "FN", formattedNameFromStructured(card.structured.line.value))
 	}
 	return out
@@ -277,7 +277,7 @@ func isDateValue(line *vcardLine, dates icalNameSet, name string) bool {
 
 func upgradeVCardLine(line vcardLine) vcardLine {
 	name := strings.ToUpper(line.name)
-	if structural, ok := structuralLine(line, name, "4.0"); ok {
+	if structural, ok := structuralLine(line, name, vcard.Version40); ok {
 		return structural
 	}
 	// Carried and restored verbatim: the value means nothing to this version,
@@ -339,7 +339,7 @@ func newVCardDowngrader() func(vcardLine) vcardLine {
 
 func downgradeVCardLine(line vcardLine) vcardLine {
 	name := strings.ToUpper(line.name)
-	if structural, ok := structuralLine(line, name, "3.0"); ok {
+	if structural, ok := structuralLine(line, name, vcard.Version30); ok {
 		return structural
 	}
 	// Carried and restored verbatim, as on the upgrade path above.

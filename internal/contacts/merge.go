@@ -93,7 +93,7 @@ func editableCard(stored string) (string, error) {
 	// A page renders this for every contact it lists, and a card may carry a
 	// large photo. A vCard 2.1 card's VERSION line holds "2.1", which base64
 	// cannot, so most cards are answered without being read at all.
-	if !strings.Contains(stored, "2.1") || vcard.Version(stored) != "2.1" {
+	if !strings.Contains(stored, vcard.Version21) || vcard.Version(stored) != vcard.Version21 {
 		return stored, nil
 	}
 	return vcard.Convert21To30(stored)
@@ -108,7 +108,7 @@ func newCardMerge(stored, uid string) (*cardMerge, error) {
 		return nil, ErrCardNotEditable
 	}
 	structure := vcard.ReadStructure(stored)
-	version := "3.0"
+	version := vcard.Version30
 	switch len(structure.Versions) {
 	case 0:
 	case 1:
@@ -116,7 +116,7 @@ func newCardMerge(stored, uid string) (*cardMerge, error) {
 	default:
 		return nil, ErrCardNotEditable
 	}
-	if version != "3.0" && version != "4.0" {
+	if !vcard.SupportedVersion(version) {
 		return nil, ErrCardNotEditable
 	}
 
@@ -213,7 +213,7 @@ func (m *cardMerge) setName(family, given string) error {
 	i := m.find("N")
 	if i < 0 {
 		// vCard 3.0 requires N; 4.0 makes it optional.
-		if m.version == "4.0" && family == "" && given == "" {
+		if m.version == vcard.Version40 && family == "" && given == "" {
 			return nil
 		}
 		return m.insertComponents("N", []string{family, given, "", "", ""})
@@ -232,7 +232,7 @@ func (m *cardMerge) setName(family, given string) error {
 	if components[1], err = vcard.EscapeText(given); err != nil {
 		return fmt.Errorf("N: %w", err)
 	}
-	if m.version == "4.0" && strings.Trim(strings.Join(components, ""), " ") == "" {
+	if m.version == vcard.Version40 && strings.Trim(strings.Join(components, ""), " ") == "" {
 		m.remove(i)
 		return nil
 	}
@@ -315,14 +315,14 @@ func (m *cardMerge) setRaw(name, value, prefix string) error {
 }
 
 func (m *cardMerge) emailPrefix() string {
-	if m.version == "4.0" {
+	if m.version == vcard.Version40 {
 		return "EMAIL:"
 	}
 	return "EMAIL;TYPE=INTERNET:"
 }
 
 func (m *cardMerge) phonePrefix() string {
-	if m.version == "4.0" {
+	if m.version == vcard.Version40 {
 		return "TEL;TYPE=cell:"
 	}
 	return "TEL;TYPE=CELL:"

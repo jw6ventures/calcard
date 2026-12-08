@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jw6ventures/calcard/internal/ical"
 )
 
 func TestValidateEnvelope(t *testing.T) {
@@ -127,7 +129,7 @@ func TestWriteLineFoldsOnCharacterBoundaries(t *testing.T) {
 	var sb strings.Builder
 	WriteLine(&sb, "NOTE:"+strings.Repeat("é", 100))
 	for _, physical := range strings.Split(strings.TrimSuffix(sb.String(), "\r\n"), "\r\n") {
-		if len(physical) > MaxLineOctets {
+		if len(physical) > ical.MaxContentLineOctets {
 			t.Fatalf("physical line of %d octets", len(physical))
 		}
 	}

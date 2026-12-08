@@ -746,36 +746,9 @@ func hasInvalidICalText(value string) bool {
 	return false
 }
 
-// UnfoldLines unfolds folded lines without pulling in a full parser.
-func UnfoldLines(ical string) []string {
-	ical = strings.ReplaceAll(ical, "\r\n", "\n")
-	ical = strings.ReplaceAll(ical, "\r", "\n")
-	rawLines := strings.Split(ical, "\n")
-	lines := make([]string, 0, len(rawLines))
-	for i := 0; i < len(rawLines); {
-		end := i + 1
-		for end < len(rawLines) && (strings.HasPrefix(rawLines[end], " ") || strings.HasPrefix(rawLines[end], "\t")) {
-			end++
-		}
-		if end == i+1 {
-			lines = append(lines, rawLines[i])
-		} else {
-			// Joined once, so a line folded many times unfolds in linear time.
-			var b strings.Builder
-			b.WriteString(rawLines[i])
-			for _, continuation := range rawLines[i+1 : end] {
-				b.WriteString(strings.TrimLeft(continuation, " \t"))
-			}
-			lines = append(lines, b.String())
-		}
-		i = end
-	}
-	return lines
-}
-
 // SplitComponents separates VCALENDAR header/footer and VEVENT components.
-func SplitComponents(ical string) (header []string, events [][]string, footer []string) {
-	return SplitComponentLines(UnfoldLines(ical))
+func SplitComponents(raw string) (header []string, events [][]string, footer []string) {
+	return SplitComponentLines(ical.UnfoldLines(raw))
 }
 
 // SplitComponentLines is SplitComponents for the unfolded content lines of an
@@ -955,7 +928,7 @@ func ParseICSFile(icsContent string) (events []string, leftOut int, err error) {
 		return nil, 0, err
 	}
 
-	lines := UnfoldLines(icsContent)
+	lines := ical.UnfoldLines(icsContent)
 	var (
 		headerLines          []string
 		headerNames          = make(map[string]struct{})
@@ -1166,10 +1139,10 @@ func timezoneReferences(lines []string) []string {
 
 // ExtractUID returns the UID set directly on the first VEVENT, or "" if that
 // VEVENT has none.
-func ExtractUID(ical string) string {
+func ExtractUID(raw string) string {
 	depth := 0
 	eventDepth := 0
-	for _, line := range UnfoldLines(ical) {
+	for _, line := range ical.UnfoldLines(raw) {
 		trimmed := strings.TrimSpace(line)
 		upper := strings.ToUpper(trimmed)
 		switch {
@@ -1226,12 +1199,12 @@ func uidPropertyValue(line string) (string, bool) {
 }
 
 // EnsureUID injects a UID into the first VEVENT if missing.
-func EnsureUID(ical, uid string) string {
-	if uid == "" || ExtractUID(ical) != "" {
-		return ical
+func EnsureUID(raw, uid string) string {
+	if uid == "" || ExtractUID(raw) != "" {
+		return raw
 	}
 
-	lines := UnfoldLines(ical)
+	lines := ical.UnfoldLines(raw)
 	var out []string
 	inserted := false
 	for _, line := range lines {
@@ -1284,7 +1257,7 @@ func validateICSContent(icsContent string) error {
 		return fmt.Errorf("missing END:VCALENDAR")
 	}
 
-	lines := UnfoldLines(trimmed)
+	lines := ical.UnfoldLines(trimmed)
 	var stack []string
 	hasEvent := false
 	for _, line := range lines {

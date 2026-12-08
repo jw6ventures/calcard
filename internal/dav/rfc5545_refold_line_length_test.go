@@ -17,10 +17,10 @@ import (
 // whose following continuations number continuations, each a full 75 octets.
 func splitCharacterLine(name, char string, continuations int) string {
 	split := len(char) - 1
-	first := name + ":" + strings.Repeat("a", maxContentLineOctets-len(name)-1-split) + char[:split]
-	lines := []string{first, " " + char[split:] + strings.Repeat("b", maxContentLineOctets-2)}
+	first := name + ":" + strings.Repeat("a", ical.MaxContentLineOctets-len(name)-1-split) + char[:split]
+	lines := []string{first, " " + char[split:] + strings.Repeat("b", ical.MaxContentLineOctets-2)}
 	for range continuations - 1 {
-		lines = append(lines, " "+strings.Repeat("c", maxContentLineOctets-1))
+		lines = append(lines, " "+strings.Repeat("c", ical.MaxContentLineOctets-1))
 	}
 	return strings.Join(lines, "\r\n")
 }
@@ -37,7 +37,7 @@ func assertFoldedWithinTheLineLimit(t *testing.T, stored, submitted string) {
 		t.Fatalf("stored body is not UTF-8: %q", stored)
 	}
 	for _, line := range strings.Split(stored, "\r\n") {
-		if len(line) > maxContentLineOctets {
+		if len(line) > ical.MaxContentLineOctets {
 			t.Errorf("stored a %d-octet line: %q", len(line), line)
 		}
 	}

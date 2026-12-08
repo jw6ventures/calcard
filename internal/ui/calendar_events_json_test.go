@@ -17,6 +17,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/dav"
+	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -67,7 +68,7 @@ func BenchmarkCalendarEventsJSONOutlookZone(b *testing.B) {
 			b.Run(fmt.Sprintf("events=%d/shared=%t", n, shared), func(b *testing.B) {
 				handler := NewHandler(&config.Config{}, outlookSeriesCalendar(n), nil, dav.ValidateCalendarObject, dav.EventInstances)
 				if shared {
-					handler.ShareTimezoneOnsets(dav.SharedTimezoneOnsets())
+					handler.ShareTimezoneOnsets(ical.SharedTimezoneOnsets())
 				}
 				user := &store.User{ID: 100}
 				b.ReportAllocs()
@@ -123,7 +124,7 @@ func BenchmarkCalendarEventsJSONLargeCalendar(b *testing.B) {
 // start and the month viewed.
 func BenchmarkCalendarEventsJSONSeriesSince2000(b *testing.B) {
 	handler := NewHandler(&config.Config{}, outlookSeriesCalendarFrom(500, 2000), nil, dav.ValidateCalendarObject, dav.EventInstances)
-	handler.ShareTimezoneOnsets(dav.SharedTimezoneOnsets())
+	handler.ShareTimezoneOnsets(ical.SharedTimezoneOnsets())
 	user := &store.User{ID: 100}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -168,7 +169,7 @@ func TestCalendarEventsJSONIsTheSameThroughSharedOnsets(t *testing.T) {
 		t.Helper()
 		handler := NewHandler(&config.Config{}, s, nil, dav.ValidateCalendarObject, dav.EventInstances)
 		if shared {
-			handler.ShareTimezoneOnsets(dav.SharedTimezoneOnsets())
+			handler.ShareTimezoneOnsets(ical.SharedTimezoneOnsets())
 		}
 		w := httptest.NewRecorder()
 		handler.GetCalendarEventsJSON(w, march2024EventsRequest(user))

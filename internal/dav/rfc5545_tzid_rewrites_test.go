@@ -3,6 +3,8 @@ package dav
 import (
 	"strings"
 	"testing"
+
+	"github.com/jw6ventures/calcard/internal/ical"
 )
 
 // RFC 5545 §3.2.19's MUST NOT on a TZID qualifying a DATE binds the producer:
@@ -46,7 +48,7 @@ func TestRewrittenLinesAreFolded(t *testing.T) {
 		t.Fatalf("refused: %+v", fault)
 	}
 	for _, line := range strings.Split(validated.Body, "\r\n") {
-		if len(line) > maxContentLineOctets {
+		if len(line) > ical.MaxContentLineOctets {
 			t.Errorf("stored line of %d octets: %q", len(line), line)
 		}
 	}
