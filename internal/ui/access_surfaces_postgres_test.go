@@ -1,19 +1,13 @@
 package ui
 
 import (
-	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	_ "github.com/lib/pq"
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/auth"
@@ -22,52 +16,12 @@ import (
 	"github.com/jw6ventures/calcard/internal/dav"
 	"github.com/jw6ventures/calcard/internal/events"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/pgtest"
 )
 
 func newUIPostgresStore(t *testing.T) *store.Store {
 	t.Helper()
-	dsn := os.Getenv("CALCARD_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("CALCARD_TEST_POSTGRES_DSN is unset; set it to run the access-surface comparison")
-	}
-	schema := fmt.Sprintf("calcard_ui_test_%d", time.Now().UnixNano())
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open PostgreSQL: %v", err)
-	}
-	if _, err := admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
-		admin.Close()
-		t.Fatalf("create schema %s: %v", schema, err)
-	}
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		admin.Close()
-		t.Fatalf("parse CALCARD_TEST_POSTGRES_DSN: %v", err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
-	pool, err := sql.Open("postgres", parsed.String())
-	if err != nil {
-		admin.Close()
-		t.Fatalf("open schema %s: %v", schema, err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		if _, err := admin.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); err != nil {
-			t.Errorf("drop schema %s: %v", schema, err)
-		}
-		admin.Close()
-	})
-	schemaSQL, err := os.ReadFile(filepath.Join("..", "..", "db.sql"))
-	if err != nil {
-		t.Fatalf("read db.sql: %v", err)
-	}
-	if _, err := pool.Exec(string(schemaSQL)); err != nil {
-		t.Fatalf("apply db.sql: %v", err)
-	}
-	pool.SetMaxOpenConns(5)
-	return store.New(pool)
+	return store.New(pgtest.Open(t, "calcard_ui_test", pgtest.RepoPath(t, "db.sql"), 5))
 }
 
 // accessCase is one member, the entries stored at its own state path, and

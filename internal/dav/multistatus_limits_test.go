@@ -59,12 +59,7 @@ var limitsFixtureModified = time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 
 func limitsReportRequest(t *testing.T, h *DavServer, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
-	req.Header.Set("Depth", "1")
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	return rr
+	return serveDirectAs(h, &store.User{ID: 1}, "REPORT", "/dav/calendars/1/", "1", body)
 }
 
 const limitsCalendarQueryBody = `<?xml version="1.0" encoding="utf-8"?>

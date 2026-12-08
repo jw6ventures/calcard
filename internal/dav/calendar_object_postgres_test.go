@@ -5,16 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/pgtest"
 	_ "github.com/lib/pq"
 )
 
@@ -27,45 +24,12 @@ func newDAVPostgresStore(t *testing.T) *store.Store {
 // over the pool open makes from a DSN naming that schema.
 func openDAVPostgresStore(t *testing.T, open func(dsn string) (*sql.DB, error)) *store.Store {
 	t.Helper()
-	dsn := os.Getenv("CALCARD_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("CALCARD_TEST_POSTGRES_DSN is unset; set it to run the HTTP/PostgreSQL concurrency test")
-	}
-
-	schema := fmt.Sprintf("calcard_dav_test_%d", time.Now().UnixNano())
-	admin, err := sql.Open("postgres", dsn)
+	pool, err := open(pgtest.Schema(t, "calcard_dav_test"))
 	if err != nil {
-		t.Fatalf("open PostgreSQL: %v", err)
+		t.Fatalf("open PostgreSQL schema: %v", err)
 	}
-	if err := admin.Ping(); err != nil {
-		admin.Close()
-		t.Fatalf("ping PostgreSQL: %v", err)
-	}
-	if _, err := admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
-		admin.Close()
-		t.Fatalf("create schema %s: %v", schema, err)
-	}
-
-	pool, err := open(davPostgresSearchPath(t, dsn, schema))
-	if err != nil {
-		admin.Close()
-		t.Fatalf("open PostgreSQL schema %s: %v", schema, err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		if _, err := admin.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); err != nil {
-			t.Errorf("drop schema %s: %v", schema, err)
-		}
-		admin.Close()
-	})
-
-	schemaSQL, err := os.ReadFile(filepath.Join("..", "..", "db.sql"))
-	if err != nil {
-		t.Fatalf("read db.sql: %v", err)
-	}
-	if _, err := pool.Exec(string(schemaSQL)); err != nil {
-		t.Fatalf("apply db.sql: %v", err)
-	}
+	t.Cleanup(func() { pool.Close() })
+	pgtest.ApplyFile(t, pool, pgtest.RepoPath(t, "db.sql"))
 	// Test packages share one server and run concurrently, and the widest
 	// concurrency test here starts 40 writers. Writers beyond the cap wait for a
 	// connection instead of for the collection lock they would queue on anyway.
@@ -76,21 +40,6 @@ func openDAVPostgresStore(t *testing.T, open func(dsn string) (*sql.DB, error)) 
 // davPostgresMaxConnections keeps one test's pool well under PostgreSQL's
 // default max_connections of 100.
 const davPostgresMaxConnections = 20
-
-func davPostgresSearchPath(t *testing.T, dsn, schema string) string {
-	t.Helper()
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		parsed, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatalf("parse CALCARD_TEST_POSTGRES_DSN: %v", err)
-		}
-		query := parsed.Query()
-		query.Set("search_path", schema)
-		parsed.RawQuery = query.Encode()
-		return parsed.String()
-	}
-	return dsn + " search_path=" + schema
-}
 
 func TestPostgres_ConcurrentHTTPPutsOneUIDTwoResources(t *testing.T) {
 	database := newDAVPostgresStore(t)

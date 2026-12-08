@@ -41,7 +41,7 @@ func TestCopyAndMoveOverwriteFailurePreservesExistingDestination(t *testing.T) {
 			fixture := tc.fixture(tc.method, tc.destName)
 			req := newCopyMoveRequest(tc.method, tc.source, tc.destination, user)
 
-			rr := serveCopyMove(fixture.h, req)
+			rr := serve(fixture.h, nil, req)
 
 			if rr.Code != http.StatusInternalServerError {
 				t.Fatalf("expected 500, got %d", rr.Code)
@@ -71,8 +71,8 @@ func TestCopyGeneratesFreshETagsOnRepeatedOverwrite(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.server()
-			rr1 := serveCopyMove(h, newCopyMoveRequest("COPY", tc.source, tc.destination, user))
-			rr2 := serveCopyMove(h, newCopyMoveRequest("COPY", tc.source, tc.destination, user))
+			rr1 := serve(h, nil, newCopyMoveRequest("COPY", tc.source, tc.destination, user))
+			rr2 := serve(h, nil, newCopyMoveRequest("COPY", tc.source, tc.destination, user))
 
 			if rr1.Code != http.StatusNoContent || rr2.Code != http.StatusNoContent {
 				t.Fatalf("expected repeated %s COPY overwrite to return 204, got %d and %d", tc.name, rr1.Code, rr2.Code)

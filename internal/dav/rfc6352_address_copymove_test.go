@@ -44,7 +44,7 @@ func (tc cardTransferCase) check(t *testing.T) {
 		st.Locks = tc.locks
 	}
 	h := &DavServer{store: st}
-	rr := serveDirect(copyMoveHandler(h, tc.method), &store.User{ID: 1}, newDAVRequest(tc.method, "/dav/addressbooks/5/"+tc.source, nil, tc.header))
+	rr := serve(h, &store.User{ID: 1}, newDAVRequest(tc.method, "/dav/addressbooks/5/"+tc.source, nil, tc.header))
 
 	if rr.Code != tc.wantStatus {
 		t.Fatalf("%s: got %d, want %d: %s", tc.why, rr.Code, tc.wantStatus, rr.Body.String())

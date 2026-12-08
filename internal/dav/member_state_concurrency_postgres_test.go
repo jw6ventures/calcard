@@ -37,7 +37,7 @@ func (r *eventCreatedAfterRead) GetByResourceName(ctx context.Context, calendarI
 // created after that read leaves DAV:bind, which authorized locking an absent
 // member, short of what locking the existing one needs, so the lock must not
 // be taken.
-func TestPostgresLockIsTakenOnlyOnTheStateItWasAuthorizedAgainst(t *testing.T) {
+func TestPostgres_LockIsTakenOnlyOnTheStateItWasAuthorizedAgainst(t *testing.T) {
 	const lockBody = `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
 	db := newDAVPostgresStore(t)
 	ctx := t.Context()
@@ -86,7 +86,7 @@ func TestPostgresLockIsTakenOnlyOnTheStateItWasAuthorizedAgainst(t *testing.T) {
 // RFC 4918 §7.5 has a depth 0 lock on a collection cover its membership: a
 // PUT or LOCK creating a member needs its token, held by the lock's creator
 // (§6.4), while rewriting or locking a member that exists does not.
-func TestPostgresDepthZeroCollectionLockCoversMembershipOnly(t *testing.T) {
+func TestPostgres_DepthZeroCollectionLockCoversMembershipOnly(t *testing.T) {
 	const lockBody = `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
 	db := newDAVPostgresStore(t)
 	ctx := t.Context()
@@ -159,7 +159,7 @@ func TestPostgresDepthZeroCollectionLockCoversMembershipOnly(t *testing.T) {
 // whole collection's. A write to a sibling member that commits between the
 // handler's read of the target and its own write changes the collection CTag
 // and nothing else the request depends on, so it must not fail the request.
-func TestPostgresMemberLockAndACLIgnoreSiblingWrites(t *testing.T) {
+func TestPostgres_MemberLockAndACLIgnoreSiblingWrites(t *testing.T) {
 	const lockBody = `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
 
 	for _, method := range []string{"LOCK", "ACL"} {

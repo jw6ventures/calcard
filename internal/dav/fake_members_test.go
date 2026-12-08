@@ -279,3 +279,31 @@ func syncCursorBefore(a, b store.SyncCursor) bool {
 	}
 	return a.ID < b.ID
 }
+
+// truncateToLimit mirrors what every paged repository in internal/store does
+// with limit: a non-positive one reads nothing, which is the guard each
+// PostgreSQL implementation opens with. A fake reading it as "no limit" instead
+// would answer in full where storage answers with nothing, and hide a caller
+// that computed the limit wrongly.
+func truncateToLimit[T any](rows []T, limit int) []T {
+	if limit <= 0 {
+		return nil
+	}
+	if len(rows) > limit {
+		return rows[:limit]
+	}
+	return rows
+}
+
+// deleteListed deletes the rows whose ids are listed.
+func deleteListed[T any](rows map[string]*T, ids []int64, id func(T) int64) {
+	listed := make(map[int64]bool, len(ids))
+	for _, i := range ids {
+		listed[i] = true
+	}
+	for key, row := range rows {
+		if listed[id(*row)] {
+			delete(rows, key)
+		}
+	}
+}

@@ -631,9 +631,7 @@ func (r lastModifiedFirstEvents) ListForCalendar(ctx context.Context, calendarID
 // accepted by PUT on its own, spend the attempt's pool to within the reading of
 // the last member's zone.
 func TestCollectionTransferRefusesAMemberWhoseZoneThePoolCouldNotFollow(t *testing.T) {
-	if raceDetectorEnabled {
-		t.Skip("spends a whole transfer's pool, which the race detector makes too slow")
-	}
+	skipUnderRace(t, "spends a whole transfer's pool, which the race detector makes too slow")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := map[string]*store.Event{}

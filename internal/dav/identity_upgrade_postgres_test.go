@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/pgtest"
 )
 
 // upgradeFixture is a database a release left behind, upgraded to v1.2.0
@@ -42,30 +42,8 @@ type upgradeFixture struct {
 // through the runner stamping releaseVersion.
 func newReleaseDatabase(t *testing.T, schemaFile, releaseVersion string, shipped []string) *upgradeFixture {
 	t.Helper()
-	dsn := os.Getenv("CALCARD_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("CALCARD_TEST_POSTGRES_DSN is unset; set it to run the upgrade tests")
-	}
-	schema := fmt.Sprintf("calcard_upgrade_test_%d", time.Now().UnixNano())
-	admin, err := sql.Open("postgres", dsn)
+	connector, err := pq.NewConnector(pgtest.Schema(t, "calcard_upgrade_test"))
 	if err != nil {
-		t.Fatalf("open PostgreSQL: %v", err)
-	}
-	if _, err := admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
-		admin.Close()
-		t.Fatalf("create schema %s: %v", schema, err)
-	}
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		admin.Close()
-		t.Fatal(err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
-	connector, err := pq.NewConnector(parsed.String())
-	if err != nil {
-		admin.Close()
 		t.Fatal(err)
 	}
 	f := &upgradeFixture{t: t}
@@ -76,24 +54,12 @@ func newReleaseDatabase(t *testing.T, schemaFile, releaseVersion string, shipped
 			f.mu.Unlock()
 		}
 	}))
-	t.Cleanup(func() {
-		f.pool.Close()
-		if _, err := admin.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); err != nil {
-			t.Errorf("drop schema %s: %v", schema, err)
-		}
-		admin.Close()
-	})
-	schemaSQL, err := os.ReadFile(schemaFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.pool.Exec(string(schemaSQL)); err != nil {
-		t.Fatalf("install %s: %v", schemaFile, err)
-	}
+	t.Cleanup(func() { f.pool.Close() })
+	pgtest.ApplyFile(t, f.pool, schemaFile)
 	if len(shipped) != 0 {
 		dir := t.TempDir()
 		for _, name := range shipped {
-			contents, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
+			contents, err := os.ReadFile(pgtest.RepoPath(t, "migrations", name))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -471,7 +437,7 @@ func TestPostgres_UpgradeGivesEachMemberItsOwnACL(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			f.migrate(filepath.Join("..", "..", "migrations"), "v1.2.0")
+			f.migrate(pgtest.RepoPath(t, "migrations"), "v1.2.0")
 
 			database := store.New(f.pool)
 			h := NewDavServer(Options{Store: database})
@@ -665,7 +631,7 @@ func TestPostgres_UpgradeGivesEachMemberItsOwnACL(t *testing.T) {
 			// A second run changes nothing and reports nothing.
 			rows := f.aclRows()
 			f.warnings = nil
-			script, err := os.ReadFile(filepath.Join("..", "..", "migrations", "v1.2.0.sql"))
+			script, err := os.ReadFile(pgtest.RepoPath(t, "migrations", "v1.2.0.sql"))
 			if err != nil {
 				t.Fatal(err)
 			}

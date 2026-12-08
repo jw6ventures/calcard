@@ -26,7 +26,7 @@ type storedCard struct {
 func assertCardAccepted(t *testing.T, tc storedCard) {
 	t.Helper()
 	h := addressBookServer(0, nil)
-	rr := putVCardAs(h, &store.User{ID: 1}, tc.target, tc.card, nil)
+	rr := putResource(h, &store.User{ID: 1}, tc.target, tc.card, nil)
 	if rr.Code != http.StatusCreated && rr.Code != http.StatusNoContent {
 		t.Fatalf("PUT of a valid address object must succeed, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -54,7 +54,7 @@ func TestRFC6352_AddressObjectResources(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := putVCardAs(addressBookServer(0, nil), &store.User{ID: 1}, tc.target, tc.card, nil)
+			rr := putResource(addressBookServer(0, nil), &store.User{ID: 1}, tc.target, tc.card, nil)
 			assertCardDAVPreconditionStatus(t, rr, http.StatusBadRequest, "valid-address-data")
 		})
 	}

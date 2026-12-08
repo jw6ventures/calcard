@@ -212,6 +212,11 @@ func scanCPrefixElements(t *testing.T, source, content string, byNamespace map[s
 // therefore has to carry a namespace of its own, and the ones it does invent do:
 // the calendar colour and sync properties live in the Apple and CalendarServer
 // namespaces they came from.
+//
+// The test scans the package's production source text rather than serialized
+// output, because it must see elements no handler test exercises. It reads *.go from
+// the working directory, and namespaceAudit.sentinels fail it if the scan stops
+// seeing the source.
 func TestReservedNamespacesCarryOnlySpecifiedElements(t *testing.T) {
 	sources, err := filepath.Glob("*.go")
 	if err != nil {

@@ -29,7 +29,7 @@ func TestPutToACollectionIsMethodNotAllowed(t *testing.T) {
 			contacts := &fakeContactRepo{contacts: map[string]*store.Contact{}}
 			h.store.Contacts = contacts
 			h.store.AddressBooks = addressBookServer(0, nil).store.AddressBooks
-			rr := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, tt.target,
+			rr := serve(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, tt.target,
 				strings.NewReader(tt.body), nil))
 			if rr.Code != http.StatusMethodNotAllowed {
 				t.Fatalf("PUT %s = %d, want 405; body: %s", tt.target, rr.Code, rr.Body.String())

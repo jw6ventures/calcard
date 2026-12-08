@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -60,4 +61,30 @@ func longestLineOctets(card string) int {
 		longest = max(longest, len(line))
 	}
 	return longest
+}
+
+// convertVCardVersion runs convertVCardVersionContext without a request to
+// answer, reporting false for the CARDDAV:supported-address-data-conversion
+// precondition. Background is never cancelled, so refusal is the only error.
+func convertVCardVersion(raw, target string) (string, bool) {
+	converted, err := convertVCardVersionContext(context.Background(), raw, target)
+	return converted, err == nil
+}
+
+// filterPropfindResponseNoCancel filters under a context that is never
+// cancelled, where filterPropfindResponse cannot fail.
+func filterPropfindResponseNoCancel(resp response, req *propfindRequest) response {
+	filtered, err := filterPropfindResponse(context.Background(), resp, req)
+	if err != nil {
+		panic(err)
+	}
+	return filtered
+}
+
+func filterAddressObjectPropfindResponseNoCancel(resp response, req *propfindRequest) response {
+	filtered, err := filterAddressObjectPropfindResponse(context.Background(), resp, req)
+	if err != nil {
+		panic(err)
+	}
+	return filtered
 }

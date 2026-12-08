@@ -73,7 +73,7 @@ func TestVCardRefoldKeepsEveryLineWithinSeventyFiveOctets(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d continuations", name, continuations), func(t *testing.T) {
 				body := buildVCard("4.0", "UID:refold", "FN:Refold", splitCharacterLine("NOTE", char, continuations))
 				h := addressBookServer(0, nil)
-				rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/refold.vcf", body, nil)
+				rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/refold.vcf", body, nil)
 				if rr.Code != http.StatusCreated || rr.Header().Get("ETag") != "" {
 					t.Fatalf("PUT = %d with ETag %q, want 201 without one", rr.Code, rr.Header().Get("ETag"))
 				}

@@ -69,7 +69,7 @@ func TestCalendarPutRefoldsALineFoldedInsideACharacter(t *testing.T) {
 	if strings.Replace(stored.RawICAL, "SUMMARY:caf\r\n é au lait\r\n", "", 1) != strings.Replace(body, "SUMMARY:caf\xc3\r\n \xa9 au lait\r\n", "", 1) {
 		t.Errorf("refold changed more than the split line:\n%q", stored.RawICAL)
 	}
-	get := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/calendars/1/split-fold.ics", nil, nil))
+	get := serve(h, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/calendars/1/split-fold.ics", nil, nil))
 	if get.Code != http.StatusOK || get.Body.String() != stored.RawICAL {
 		t.Errorf("GET = %d %q, want 200 with the stored UTF-8 body", get.Code, get.Body.String())
 	}
@@ -102,7 +102,7 @@ func TestCalendarPutRefusesAnUnsupportedCharset(t *testing.T) {
 			req := newCalendarPutRequest("/dav/calendars/1/charset.ics",
 				strings.NewReader(buildCalendarObject(buildVEvent("charset", "SUMMARY:"+tt.summary))))
 			req.Header.Set("Content-Type", tt.contentType)
-			rr := serveDirect(h, &store.User{ID: 1}, req)
+			rr := serve(h, &store.User{ID: 1}, req)
 			if tt.want != http.StatusCreated {
 				assertErrorConditions(t, rr, tt.want, calQN("supported-calendar-data"))
 				if len(repo.events) != 0 {

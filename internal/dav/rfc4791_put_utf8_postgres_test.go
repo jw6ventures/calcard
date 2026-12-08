@@ -72,7 +72,7 @@ func TestPostgres_CalendarPutStoresALineFoldedInsideACharacter(t *testing.T) {
 
 	req := newDAVRequest("REPORT", fmt.Sprintf("/dav/calendars/%d/", calendar.ID),
 		strings.NewReader(calendarFilterBody(textMatchFilter("SUMMARY", "café"))), map[string]string{"Depth": "1"})
-	report := serveDirect(h, user, req)
+	report := serve(h, user, req)
 	if report.Code != http.StatusMultiStatus {
 		t.Fatalf("calendar-query = %d, want 207; body: %s", report.Code, report.Body.String())
 	}

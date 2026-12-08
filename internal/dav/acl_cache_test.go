@@ -47,21 +47,6 @@ func TestACLEntriesForResourceMemoizesWithinRequest(t *testing.T) {
 	}
 }
 
-func TestEnsureRequestCachesInstallsOnce(t *testing.T) {
-	req := httptest.NewRequest("PUT", "/dav/calendars/1/e.ics", nil)
-
-	cached := ensureRequestCaches(req)
-	if aclEntryCacheFromContext(cached.Context()) == nil {
-		t.Fatal("ensureRequestCaches must install the ACL entry cache")
-	}
-	// Calling it again on a request that already carries the caches must reuse
-	// them instead of replacing them mid-request.
-	again := ensureRequestCaches(cached)
-	if again != cached {
-		t.Fatal("ensureRequestCaches must be idempotent for a request that already carries the caches")
-	}
-}
-
 func TestInvalidateDAVRequestStateInvalidatesEveryRequestCache(t *testing.T) {
 	req := ensureRequestCaches(httptest.NewRequest("GET", "/dav/calendars/work/event.ics", nil))
 	aclCache := aclEntryCacheFromContext(req.Context())

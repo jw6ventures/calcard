@@ -313,56 +313,6 @@ func TestDeleteContactRemovesResourceACLState(t *testing.T) {
 	}
 }
 
-func TestDeleteWithIfMatchSuccess(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
-		},
-	}
-	eventRepo := &fakeEventRepo{
-		events: map[string]*store.Event{
-			"2:event": {CalendarID: 2, UID: "event", RawICAL: "ICAL", ETag: "current"},
-		},
-	}
-	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-	req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
-	req.Header.Set("If-Match", `"current"`)
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusNoContent {
-		t.Errorf("expected 204, got %d", rr.Code)
-	}
-}
-
-func TestDeleteWithIfMatchFailure(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
-		},
-	}
-	eventRepo := &fakeEventRepo{
-		events: map[string]*store.Event{
-			"2:event": {CalendarID: 2, UID: "event", RawICAL: "ICAL", ETag: "current"},
-		},
-	}
-	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-	req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/2/event.ics", nil)
-	req.Header.Set("If-Match", `"wrong"`)
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusPreconditionFailed {
-		t.Errorf("expected 412, got %d", rr.Code)
-	}
-}
-
 // A lock the request holds no token for is answered with 423 ahead of a failed
 // If-Match, as it is for a contact and for a MOVE. With the lock's token
 // submitted the lock no longer refuses, and the stale If-Match gets 412.

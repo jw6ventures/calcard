@@ -47,7 +47,7 @@ func TestContactPutStoreConflictNamesTheHolder(t *testing.T) {
 	holder := &store.Contact{AddressBookID: 5, UID: "alice", ResourceName: "holder", RawVCard: buildVCard("3.0", "UID:alice", "FN:Holder")}
 	for _, reported := range []bool{true, false} {
 		h := racedContactServer(&racedContactWriter{holder: holder, reported: reported})
-		rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice"), nil)
+		rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice"), nil)
 		assertCardDAVPreconditionStatus(t, rr, http.StatusConflict, "no-uid-conflict")
 		body := rr.Body.String()
 		if !strings.Contains(body, "<D:href>/dav/addressbooks/5/holder.vcf</D:href>") || strings.Contains(body, "alice.vcf") {
@@ -61,7 +61,7 @@ func TestContactPutStoreConflictNamesTheHolder(t *testing.T) {
 func TestContactPutStoreConflictWithoutAHolderIsRetried(t *testing.T) {
 	writer := &racedContactWriter{}
 	h := racedContactServer(writer)
-	rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice"), nil)
+	rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice"), nil)
 	if rr.Code != http.StatusConflict || strings.Contains(rr.Body.String(), "no-uid-conflict") {
 		t.Fatalf("PUT = %d %s, want a plain 409 once the retries are spent", rr.Code, rr.Body.String())
 	}

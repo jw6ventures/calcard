@@ -565,9 +565,7 @@ func TestTimeRangeAppliesEveryTableRowToGeneratedInstances(t *testing.T) {
 // reading therefore lands on a different instant depending on the zone in
 // force, which is what decides whether it is in range.
 func TestTimeRangeResolvesFloatingValuesThroughTheSelectedZone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "America/Chicago")
 	raw := wrapCalendar(componentLines("VEVENT",
 		"UID:floating",
 		"DTSTART:20240601T100000",
@@ -711,9 +709,7 @@ func TestCalendarQueryPushdownAgreesWithInMemoryFiltering(t *testing.T) {
 // column records, and a predicate narrowed to the range as spelled would drop it
 // before the §9.9 test ever saw it.
 func TestCalendarQueryPushdownKeepsFloatingRowsUnderARequestTimezone(t *testing.T) {
-	if _, err := time.LoadLocation("Pacific/Kiritimati"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "Pacific/Kiritimati")
 	corpus := map[string]string{
 		// +14:00, the widest offset any current IANA zone uses: read as UTC this
 		// starts 2024-06-10T10:00Z, but the zone puts it at 2024-06-09T20:00Z.
@@ -883,9 +879,7 @@ func TestTimeRangeHonoursExDateOnTheFirstInstance(t *testing.T) {
 // instants the generated set never contains, and the exclusion silently stops
 // excluding while the addition lands hours from where the client asked.
 func TestRecurrenceDatesResolveThroughTheSelectedZone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "America/Chicago")
 	// CDT in June, so a 10:00 wall clock is 15:00Z and a date starts at 05:00Z.
 	chicago := newFloatingZone(chicagoVTimezoneObject())
 	if chicago.observances == nil {
@@ -1158,10 +1152,7 @@ func TestReportFloatingZoneFollowsTheSectionSevenThreeOrder(t *testing.T) {
 // is -0500) and falls back on 2024-11-03 (a 25-hour one, ending 06:00Z once it
 // is -0600). A fixed 24 hours would land an hour out in each direction.
 func TestTimeRangeAllDayValueSpansItsNominalDayAcrossAZoneTransition(t *testing.T) {
-	loc, err := time.LoadLocation("America/Chicago")
-	if err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	loc := requireZone(t, "America/Chicago")
 	zone := newFloatingZone(chicagoVTimezoneObject())
 	if zone.observances == nil {
 		t.Fatalf("newFloatingZone() read no observances from the America/Chicago definition: %#v", zone)

@@ -589,7 +589,7 @@ func TestRFC6352_LockTimeoutParsing(t *testing.T) {
 func acquireSharedLock(t *testing.T, h *DavServer, user *store.User, target string) string {
 	t.Helper()
 	body := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
-	rr := serveDirect(h, user, newDAVRequest("LOCK", target, strings.NewReader(body), map[string]string{"Timeout": "Second-3600"}))
+	rr := serve(h, user, newDAVRequest("LOCK", target, strings.NewReader(body), map[string]string{"Timeout": "Second-3600"}))
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("expected shared lock for user %d to succeed, got %d: %s", user.ID, rr.Code, rr.Body.String())

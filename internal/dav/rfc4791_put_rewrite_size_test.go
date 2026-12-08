@@ -70,7 +70,7 @@ func TestVCardRefoldKeepsTheBodyWithinTheSizeLimit(t *testing.T) {
 	head := strings.Repeat("a", 5_150_000)
 	body := buildVCard("4.0", "UID:big", "FN:Big", "NOTE:"+head+"caf\xc3\r\n \xa9"+head)
 	h := addressBookServer(0, nil)
-	rr := serveDirect(h, &store.User{ID: 1}, newAddressBookPutRequest("/dav/addressbooks/5/big.vcf", strings.NewReader(body)))
+	rr := serve(h, &store.User{ID: 1}, newAddressBookPutRequest("/dav/addressbooks/5/big.vcf", strings.NewReader(body)))
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT = %d, want 201", rr.Code)
 	}

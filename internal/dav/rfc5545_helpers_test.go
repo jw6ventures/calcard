@@ -35,17 +35,6 @@ func calendarQueryMatches(t *testing.T, h *DavServer, filter string) []string {
 	return hrefs
 }
 
-// mustPutCalendarObject PUTs body to calendar 1 as name and stops the test
-// unless the server created it.
-func mustPutCalendarObject(t *testing.T, h *DavServer, name, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	rr := putCalendarObject(t, h, name, body)
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("PUT %s = %d, want 201; body: %s", name, rr.Code, rr.Body.String())
-	}
-	return rr
-}
-
 // textMatchFilter is a CALDAV:filter selecting VEVENTs whose property prop
 // contains text.
 func textMatchFilter(prop, text string) string {

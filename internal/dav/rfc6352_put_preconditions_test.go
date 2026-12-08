@@ -75,7 +75,7 @@ func (tc conditionalPutCase) check(t *testing.T) {
 			"5:alice": {AddressBookID: 5, UID: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice"), ETag: tc.existingETag},
 		}
 	}
-	rr := putVCardAs(addressBookServer(0, contacts), &store.User{ID: 1}, tc.target, tc.card, tc.header)
+	rr := putResource(addressBookServer(0, contacts), &store.User{ID: 1}, tc.target, tc.card, tc.header)
 	if rr.Code != tc.wantStatus {
 		t.Fatalf("RFC 6352 Section 6.3.2: PUT with %v got %d, want %d", tc.header, rr.Code, tc.wantStatus)
 	}
@@ -137,7 +137,7 @@ func TestRFC6352_PutUIDPreconditions(t *testing.T) {
 		createOnly := map[string]string{"If-None-Match": "*"}
 		mustPutCreated(t, h, owner, "/dav/addressbooks/5/first.vcf", buildVCard("3.0", "UID:shared-uid", "FN:First Contact"), createOnly)
 
-		rr := putVCardAs(h, owner, "/dav/addressbooks/5/second.vcf", buildVCard("3.0", "UID:shared-uid", "FN:Second Contact"), createOnly)
+		rr := putResource(h, owner, "/dav/addressbooks/5/second.vcf", buildVCard("3.0", "UID:shared-uid", "FN:Second Contact"), createOnly)
 
 		assertCardDAVPreconditionStatus(t, rr, http.StatusConflict, "no-uid-conflict")
 	})
@@ -150,7 +150,7 @@ func TestRFC6352_PutUIDPreconditions(t *testing.T) {
 			t.Fatalf("initial PUT should return ETag")
 		}
 
-		rr := putVCardAs(h, owner, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:different-uid", "FN:Alice Example"), map[string]string{"If-Match": etag})
+		rr := putResource(h, owner, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:different-uid", "FN:Alice Example"), map[string]string{"If-Match": etag})
 
 		assertCardDAVPreconditionStatus(t, rr, http.StatusConflict, "no-uid-conflict")
 	})
@@ -160,7 +160,7 @@ func TestRFC6352_PutMaxResourceSize(t *testing.T) {
 	t.Run("Section6_3_2_1_RejectsResourcesExceedingMaxResourceSize", func(t *testing.T) {
 		oversized := buildVCard("3.0", "UID:alice", "FN:"+strings.Repeat("A", int(maxDAVBodyBytes)))
 
-		rr := putVCardAs(addressBookServer(0, nil), &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", oversized, nil)
+		rr := putResource(addressBookServer(0, nil), &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", oversized, nil)
 
 		if rr.Code != http.StatusRequestEntityTooLarge && rr.Code != http.StatusForbidden {
 			t.Errorf("RFC 6352 Section 6.3.2.1: PUT exceeding max-resource-size must return 413 or 403, got %d", rr.Code)

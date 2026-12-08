@@ -11,27 +11,6 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-func serveAs(t *testing.T, h *DavServer, method, target, body string, depth string) *httptest.ResponseRecorder {
-	t.Helper()
-	var reader *strings.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	}
-	var req *http.Request
-	if reader != nil {
-		req = httptest.NewRequest(method, target, reader)
-	} else {
-		req = httptest.NewRequest(method, target, nil)
-	}
-	if depth != "" {
-		req.Header.Set("Depth", depth)
-	}
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1, PrimaryEmail: "owner@example.com"}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	return rr
-}
-
 // Go decodes the Request-URI once into URL.Path. A resource name that itself
 // contains "%" is sent as "%25" and arrives as "%", so decoding the path again
 // names another resource, or none. Every href the server lists has to fetch
@@ -150,18 +129,6 @@ func percentNameServer(entries []store.ACLEntry) (*DavServer, *fakeDeadPropertyR
 		ACLEntries:     &fakeACLRepo{entries: entries},
 		DeadProperties: dead,
 	}}), dead
-}
-
-func serveAsUser(t *testing.T, h *DavServer, user *store.User, method, target, body, depth string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	if depth != "" {
-		req.Header.Set("Depth", depth)
-	}
-	req = req.WithContext(auth.WithUser(req.Context(), user))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	return rr
 }
 
 // An object-level deny names one resource. Listing a collection reads object
@@ -306,39 +273,6 @@ func TestACLOnANameThatDecodesToADotSegment(t *testing.T) {
 	entries, err := acls.ListByResource(t.Context(), "/dav/calendars/2/%2e%2e")
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("stored ACL of the object = %v, %v; want the one grant", entries, err)
-	}
-}
-
-// A MOVE Destination differing from the source only in a "%" its name holds
-// names another collection. Decoding it a second time makes the two look like
-// one collection and refuses the MOVE as onto itself; answered on the
-// destination's own merits, a name holding "%" is no calendar slug.
-func TestPostgresCalendarCollectionMoveToANameContainingPercent(t *testing.T) {
-	db := newDAVPostgresStore(t)
-	ctx := t.Context()
-	owner, err := db.Users.UpsertOAuthUser(ctx, "percent-move", "percent-move@example.test", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	slug := "aA"
-	if _, err := db.Calendars.Create(ctx, store.Calendar{UserID: owner.ID, Name: "Source", Slug: &slug}); err != nil {
-		t.Fatal(err)
-	}
-	h := NewDavServer(Options{Store: db})
-	req := httptest.NewRequest("MOVE", "/dav/calendars/aA/", nil)
-	req.Header.Set("Destination", "/dav/calendars/a%2541/")
-	req = req.WithContext(auth.WithUser(req.Context(), owner))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "calendar-collection-location-ok") {
-		t.Fatalf("MOVE to /dav/calendars/a%%2541/ = %d, want 403 CALDAV:calendar-collection-location-ok: %s", rr.Code, rr.Body.String())
-	}
-	calendars, err := db.Calendars.ListByUser(ctx, owner.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(calendars) != 1 || calendars[0].Slug == nil || *calendars[0].Slug != "aA" {
-		t.Fatalf("calendars after the refused MOVE = %+v, want the source untouched", calendars)
 	}
 }
 

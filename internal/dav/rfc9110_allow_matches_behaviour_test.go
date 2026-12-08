@@ -3,6 +3,7 @@ package dav
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,15 +85,6 @@ func refusalStatus(method, target string) int {
 	return http.StatusMethodNotAllowed
 }
 
-func containsToken(tokens []string, want string) bool {
-	for _, token := range tokens {
-		if token == want {
-			return true
-		}
-	}
-	return false
-}
-
 // RFC 9110 §15.5.6 and RFC 4918 §10.2: Allow names the methods the resource
 // supports, so a method it names is served and one it omits is a 405. Every
 // kind of resource is held to both halves, and the method in each request is
@@ -112,7 +104,7 @@ func TestAllowHeaderMatchesWhatTheResourceServes(t *testing.T) {
 
 			for _, method := range allowProbeMethods {
 				rr := serveAllowProbe(method, target)
-				if !containsToken(advertised, method) {
+				if !slices.Contains(advertised, method) {
 					if want := refusalStatus(method, target); rr.Code != want {
 						t.Errorf("%s %s = %d, want %d: Allow omits it", method, target, rr.Code, want)
 					}
@@ -153,7 +145,7 @@ func TestClientTrafficMethodsAreAdvertised(t *testing.T) {
 			req := captured.httpRequest(t, credentials)
 			options := httptest.NewRecorder()
 			allowProbeServer().ServeHTTP(options, httptest.NewRequest(http.MethodOptions, req.URL.Path, nil))
-			if !containsToken(headerTokens(options.Header().Get("Allow")), captured.Method) {
+			if !slices.Contains(headerTokens(options.Header().Get("Allow")), captured.Method) {
 				t.Errorf("%s request %d: %s %s is not in Allow %q", file, i+1, captured.Method, req.URL.Path, options.Header().Get("Allow"))
 			}
 		}

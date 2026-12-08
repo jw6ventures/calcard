@@ -19,6 +19,87 @@ func newCalendarPutRequest(path string, body io.Reader) *http.Request {
 	return req
 }
 
+func newAddressBookPutRequest(path string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(http.MethodPut, path, body)
+	req.Header.Set("Content-Type", "text/vcard")
+	return req
+}
+
+// putResource PUTs body to target as user, typed text/vcard under the address
+// books and text/calendar elsewhere, with header set on top.
+func putResource(h http.Handler, user *store.User, target, body string, header map[string]string) *httptest.ResponseRecorder {
+	contentType := "text/calendar"
+	if strings.HasPrefix(target, "/dav/addressbooks/") {
+		contentType = "text/vcard"
+	}
+	req := httptest.NewRequest(http.MethodPut, target, strings.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	for name, value := range header {
+		req.Header.Set(name, value)
+	}
+	return serve(h, user, req)
+}
+
+// mustPutCreated PUTs body to a new resource as user, stops the test unless
+// the server created it, and returns the ETag the server answered with.
+func mustPutCreated(t *testing.T, h http.Handler, user *store.User, target, body string, header map[string]string) string {
+	t.Helper()
+	rr := putResource(h, user, target, body, header)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("PUT %s = %d, want 201; body: %s", target, rr.Code, rr.Body.String())
+	}
+	return rr.Header().Get("ETag")
+}
+
+func putCalendarObject(t *testing.T, h *DavServer, name, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return putResource(h, &store.User{ID: 1}, "/dav/calendars/1/"+name, body, nil)
+}
+
+// mustPutCalendarObject PUTs body to calendar 1 as name and stops the test
+// unless the server created it.
+func mustPutCalendarObject(t *testing.T, h *DavServer, name, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rr := putCalendarObject(t, h, name, body)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("PUT %s = %d, want 201; body: %s", name, rr.Code, rr.Body.String())
+	}
+	return rr
+}
+
+func serveAs(t *testing.T, h *DavServer, method, target, body string, depth string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *strings.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	var req *http.Request
+	if reader != nil {
+		req = httptest.NewRequest(method, target, reader)
+	} else {
+		req = httptest.NewRequest(method, target, nil)
+	}
+	if depth != "" {
+		req.Header.Set("Depth", depth)
+	}
+	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1, PrimaryEmail: "owner@example.com"}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func serveAsUser(t *testing.T, h *DavServer, user *store.User, method, target, body, depth string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	if depth != "" {
+		req.Header.Set("Depth", depth)
+	}
+	req = req.WithContext(auth.WithUser(req.Context(), user))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
 func davResponseForHref(t *testing.T, body, href string) string {
 	t.Helper()
 	hrefIndex := strings.Index(body, ">"+href+"</d:href>")
@@ -47,19 +128,6 @@ func newCopyMoveRequest(method, source, destination string, user *store.User) *h
 	req := httptest.NewRequest(method, source, nil)
 	req.Header.Set("Destination", "https://example.com"+destination)
 	return req.WithContext(auth.WithUser(req.Context(), user))
-}
-
-// copyMoveHandler is the handler for method: Copy for COPY, Move otherwise.
-func copyMoveHandler(h *DavServer, method string) http.Handler {
-	return h
-}
-
-// serveCopyMove runs req, which already carries its user, through the COPY or
-// MOVE handler its method names.
-func serveCopyMove(h *DavServer, req *http.Request) *httptest.ResponseRecorder {
-	rr := httptest.NewRecorder()
-	copyMoveHandler(h, req.Method).ServeHTTP(rr, req)
-	return rr
 }
 
 // exclusiveWriteLock is a depth-0 exclusive write lock held by userID that
@@ -118,19 +186,17 @@ func newDAVRequest(method, target string, body io.Reader, header map[string]stri
 	return req
 }
 
-// serveDirect calls handle, a DavServer method handler, with req sent as user
-// (nil for an unauthenticated request). It bypasses the router and its
-// middleware; serveAs and serveAsUser go through DavServer.ServeHTTP instead.
-func serveDirect(handle http.Handler, user *store.User, req *http.Request) *httptest.ResponseRecorder {
+// serve sends req to h as user (nil sends it unauthenticated) and returns the recorder.
+func serve(h http.Handler, user *store.User, req *http.Request) *httptest.ResponseRecorder {
 	if user != nil {
 		req = req.WithContext(auth.WithUser(req.Context(), user))
 	}
 	rr := httptest.NewRecorder()
-	handle.ServeHTTP(rr, req)
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
-// serveDirectAs is serveDirect for a request named by method and target. An
+// serveDirectAs is serve for a request named by method and target. An
 // empty depth sets no Depth header and an empty body sends no body.
 func serveDirectAs(handle http.Handler, user *store.User, method, target, depth, body string) *httptest.ResponseRecorder {
 	var reader io.Reader
@@ -141,7 +207,7 @@ func serveDirectAs(handle http.Handler, user *store.User, method, target, depth,
 	if depth != "" {
 		header = map[string]string{"Depth": depth}
 	}
-	return serveDirect(handle, user, newDAVRequest(method, target, reader, header))
+	return serve(handle, user, newDAVRequest(method, target, reader, header))
 }
 
 // directResponseExpect lists what a handler response must satisfy. Zero
@@ -194,4 +260,18 @@ func twoAddressBooks(source, destination string, updatedAt time.Time) *fakeAddre
 // delegateACE is an ACL entry on resourcePath for the delegate principal (2).
 func delegateACE(resourcePath, privilege string, grant bool) store.ACLEntry {
 	return store.ACLEntry{ResourcePath: resourcePath, PrincipalHref: "/dav/principals/2/", IsGrant: grant, Privilege: privilege}
+}
+
+func skipUnderRace(t testing.TB, why string) {
+	t.Helper()
+	if raceDetectorEnabled {
+		t.Skip(why)
+	}
+}
+
+func skipShort(t testing.TB, why string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip(why)
+	}
 }

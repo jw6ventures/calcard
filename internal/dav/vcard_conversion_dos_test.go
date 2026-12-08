@@ -89,3 +89,33 @@ func TestConvertVCardVersionContextDistinguishesRefusalFromCancellation(t *testi
 		t.Fatalf("a card that cannot be converted: error = %v", err)
 	}
 }
+
+// TestAddressDataPropertySelectionStopsOnCancelledRequest covers the REPORT
+// property-selection path: a CARDDAV:address-data conversion whose request was
+// cancelled must surface the context's error rather than a converted body or
+// the RFC 6352 §8.7 supported-address-data-conversion 406.
+func TestAddressDataPropertySelectionStopsOnCancelledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	lines := make([]string, 0, 4*vcardConversionCheckInterval)
+	for range cap(lines) {
+		lines = append(lines, "NOTE:line")
+	}
+	raw := buildVCard("3.0", append([]string{"FN:x", "N:x;;;;"}, lines...)...)
+	resp := response{Href: "/dav/addressbooks/1/a.vcf", Propstat: []propstat{{Prop: prop{AddressData: cdataString(raw)}, Status: httpStatusOK}}}
+	req := &propfindRequest{Prop: &propfindPropQuery{AddressData: &addressDataQuery{Version: "4.0"}}}
+
+	got, err := filterPropfindResponse(ctx, resp, req)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("filterPropfindResponse() error = %v, want context.Canceled (status %q)", err, got.Status)
+	}
+	if got.Status == httpStatusNotAcceptable || len(got.Propstat) != 0 {
+		t.Fatalf("cancelled conversion produced a response: %+v", got)
+	}
+
+	data, ok, err := addressDataForQuery(ctx, raw, req.Prop.AddressData)
+	if !errors.Is(err, context.Canceled) || ok || data != "" {
+		t.Fatalf("addressDataForQuery() = %d bytes, %v, %v; want context.Canceled", len(data), ok, err)
+	}
+}

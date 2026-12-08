@@ -184,7 +184,7 @@ func serveRetryRequest(h *DavServer, user *store.User, method, target, body stri
 // 9110 §13.1.4 and RFC 4918 §10.4 have such a PUT answer 412 rather than
 // replace the update the client never saw, so the write must refuse to apply
 // over any state other than the one its conditions were evaluated against.
-func TestPostgresConditionalPutLosesToAConcurrentUpdate(t *testing.T) {
+func TestPostgres_ConditionalPutLosesToAConcurrentUpdate(t *testing.T) {
 	for _, domain := range retryDomains() {
 		for _, condition := range []string{"If-Unmodified-Since", "If"} {
 			t.Run(domain.name+"/"+condition, func(t *testing.T) {
@@ -239,7 +239,7 @@ func TestPostgresConditionalPutLosesToAConcurrentUpdate(t *testing.T) {
 // go on writing the collection it first resolved under the URL that now names
 // the other one: that writes a resource the URL no longer identifies, checked
 // against the other collection's ACL and locks.
-func TestPostgresRetriedWriteRefusesAReboundCollection(t *testing.T) {
+func TestPostgres_RetriedWriteRefusesAReboundCollection(t *testing.T) {
 	for _, domain := range retryDomains() {
 		for _, method := range []string{http.MethodPut, "COPY", "MOVE"} {
 			t.Run(domain.name+"/"+method, func(t *testing.T) {

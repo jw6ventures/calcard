@@ -713,3 +713,12 @@ func TestHostDefinitionCoversTheSeriesItDefines(t *testing.T) {
 		})
 	}
 }
+
+func requireZone(t testing.TB, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Skipf("time zone %s is not available: %v", name, err)
+	}
+	return loc
+}

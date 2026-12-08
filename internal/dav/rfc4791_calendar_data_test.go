@@ -522,9 +522,7 @@ func TestRFC4791_LimitFreeBusySetInCalendarData(t *testing.T) {
 // exactly those values, so the ordering has to reach the projection and not
 // only the filter.
 func TestRFC4791_ExpandResolvesFloatingValuesThroughTheReportTimezone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skip("tzdata unavailable")
-	}
+	requireZone(t, "America/Chicago")
 
 	// A floating DTSTART, so the zone decides which instant each instance names.
 	const floatingRecurrence = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:floating\r\n" +

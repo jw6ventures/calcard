@@ -3,7 +3,6 @@ package dav
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
@@ -38,15 +36,6 @@ func buildVTimezone(tzid string) string {
 			"TZOFFSETFROM:+0000",
 			"TZOFFSETTO:+0000",
 			"TZNAME:GMT"))
-}
-
-func putCalendarObject(t *testing.T, h *DavServer, name, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := newCalendarPutRequest("/dav/calendars/1/"+name, strings.NewReader(body))
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	return rr
 }
 
 // Section 5.3.2.1 (CALDAV:valid-calendar-data): submitted data must be valid for

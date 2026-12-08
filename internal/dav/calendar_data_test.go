@@ -731,9 +731,7 @@ func TestCalendarDataExpandKeepsComponentsNoTimeRangeTestReaches(t *testing.T) {
 // §9.6.5 converts a date and local time carrying a time zone reference to a
 // date with UTC time.
 func TestCalendarDataExpandConvertsZonedValuesToUTC(t *testing.T) {
-	if _, err := time.LoadLocation("America/New_York"); err != nil {
-		t.Skip("tzdata unavailable")
-	}
+	requireZone(t, "America/New_York")
 	raw := "BEGIN:VCALENDAR\r\n" +
 		"VERSION:2.0\r\n" +
 		"PRODID:-//CalCard//EN\r\n" +
@@ -805,9 +803,7 @@ func TestCalendarDataExpandKeepsAllDayAndFloatingValuesAsWritten(t *testing.T) {
 // the report. Reading it as UTC when the request named a zone returns instances
 // the client's own range excludes.
 func TestCalendarDataExpandResolvesFloatingValuesThroughTheReportTimezone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skip("tzdata unavailable")
-	}
+	requireZone(t, "America/Chicago")
 	raw := "BEGIN:VCALENDAR\r\n" +
 		"VERSION:2.0\r\n" +
 		"PRODID:-//CalCard//EN\r\n" +
@@ -1753,9 +1749,7 @@ func TestRFC4791_CalendarDataContentModelHoldsInEveryReport(t *testing.T) {
 // a body-size cap that admits 10 MB. Resolving by name makes the per-resource
 // cost independent of how many selectors the body carries.
 func TestCalendarDataSelectionCostIsIndependentOfSelectorCount(t *testing.T) {
-	if testing.Short() {
-		t.Skip("cost guard runs a large projection")
-	}
+	skipShort(t, "cost guard runs a large projection")
 	selectors := make([]calendarProp, 0, 200000)
 	for i := 0; i < 200000; i++ {
 		selectors = append(selectors, calendarProp{Name: fmt.Sprintf("X-ABSENT-%d", i)})

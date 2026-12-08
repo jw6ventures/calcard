@@ -23,9 +23,7 @@ func storedEventByUID(repo *fakeEventRepo, uid string) *store.Event {
 func requireHostZones(t *testing.T, tzids ...string) {
 	t.Helper()
 	for _, tzid := range tzids {
-		if _, err := time.LoadLocation(tzid); err != nil {
-			t.Skipf("tzdata unavailable: %v", err)
-		}
+		requireZone(t, tzid)
 	}
 }
 

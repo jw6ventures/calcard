@@ -352,7 +352,7 @@ func TestLockCanonicalizesAddressBookAliases(t *testing.T) {
 			t.Fatalf("expected canonical lock path, got %q", created.ResourcePath)
 		}
 
-		putRR := putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated"), nil)
+		putRR := putResource(h, user, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated"), nil)
 
 		if putRR.Code != http.StatusLocked {
 			t.Fatalf("expected canonical path PUT to be blocked by alias lock, got %d: %s", putRR.Code, putRR.Body.String())

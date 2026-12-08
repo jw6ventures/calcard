@@ -28,19 +28,6 @@ func (r vanishingContactRepo) ReadBodies(ctx context.Context, bookID int64, ids 
 	return r.fakeContactRepo.ReadBodies(ctx, bookID, ids, maxBytes)
 }
 
-// deleteListed deletes the rows whose ids are listed.
-func deleteListed[T any](rows map[string]*T, ids []int64, id func(T) int64) {
-	listed := make(map[int64]bool, len(ids))
-	for _, i := range ids {
-		listed[i] = true
-	}
-	for key, row := range rows {
-		if listed[id(*row)] {
-			delete(rows, key)
-		}
-	}
-}
-
 // A member the metadata read listed and the body read cannot find is a
 // failure of the request, never a silent omission: a sync-collection page
 // leaving it out would carry a token past a change the client never saw

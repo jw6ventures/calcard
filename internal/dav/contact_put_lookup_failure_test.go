@@ -50,7 +50,7 @@ func TestContactPutFailsClosedOnItsOwnLookupAlone(t *testing.T) {
 		contacts := &fakeContactRepo{contacts: map[string]*store.Contact{}}
 		h := addressBookServer(0, nil)
 		h.store.Contacts = &firstLookupFails{fakeContactRepo: contacts, byUID: byUID}
-		rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice"), nil)
+		rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice"), nil)
 		if rr.Code != http.StatusInternalServerError {
 			t.Errorf("byUID=%v: PUT = %d, want 500; body: %s", byUID, rr.Code, rr.Body.String())
 		}

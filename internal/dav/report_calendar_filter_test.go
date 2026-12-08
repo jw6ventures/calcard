@@ -986,9 +986,7 @@ func TestRDateAndExDateHonorTZID(t *testing.T) {
 // UTC, answers with a period the request did not ask about -- or, as here, with
 // none at all, reporting the user free while they are busy.
 func TestFreeBusyPeriodsResolveFloatingValuesThroughTheCollectionTimezone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "America/Chicago")
 	// 10:00 floating. Read as UTC that is 10:00Z; in America/Chicago (CDT in
 	// June) it is 15:00Z, and only the latter is the instant §7.3 names.
 	columnStart := time.Date(2024, 6, 1, 10, 0, 0, 0, time.UTC)
@@ -1039,9 +1037,7 @@ func TestFreeBusyPeriodsResolveFloatingValuesThroughTheCollectionTimezone(t *tes
 // zone. Left at its UTC reading it matches no generated instance, and the
 // response reports the user busy through an occurrence they cancelled.
 func TestFreeBusyPeriodsHonourExDateUnderTheCollectionTimezone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "America/Chicago")
 	columnStart := time.Date(2024, 6, 1, 10, 0, 0, 0, time.UTC)
 	columnEnd := time.Date(2024, 6, 1, 11, 0, 0, 0, time.UTC)
 	chicago := chicagoVTimezone()
@@ -1506,9 +1502,7 @@ func TestBirthdayCalendarEventsMatchScopedFilters(t *testing.T) {
 // day sits at a different instant in every zone -- so ignoring the request
 // element answers with a different day than the client asked about.
 func TestBirthdayCalendarQueryResolvesDatesThroughTheRequestTimezone(t *testing.T) {
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "America/Chicago")
 	birthday := time.Date(1990, 6, 15, 0, 0, 0, 0, time.UTC)
 	displayName := "Dana Lee"
 	h := &DavServer{store: &store.Store{

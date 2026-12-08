@@ -155,9 +155,7 @@ func skipWithoutHostZone(t *testing.T, raw, tzid string) {
 	if !strings.Contains(raw, "TZID="+tzid) {
 		return
 	}
-	if _, err := time.LoadLocation(tzid); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, tzid)
 }
 
 // A byte order mark is not iCalendar content, so it is not stored: every reader
@@ -355,9 +353,7 @@ func TestValidateCalendarObjectBoundsTheUID(t *testing.T) {
 // A zone the object names without defining is the host's definition of that
 // name, both where PUT bounds the object's dates and where reports place it.
 func TestReportsPlaceAnUndefinedIANAZoneByTheHostDefinition(t *testing.T) {
-	if _, err := time.LoadLocation("Europe/Berlin"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "Europe/Berlin")
 	raw := producerObject("VEVENT", "UID:e", berlinEvent+"RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE;TZID=Europe/Berlin:20260112T090000")
 	if _, fault := validateCalendarObjectForStorage(raw, nil); fault != nil {
 		t.Fatalf("refused: %+v", fault)

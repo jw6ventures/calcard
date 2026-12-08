@@ -240,7 +240,7 @@ func (read snapshotRead) run(t *testing.T, f snapshotFixture, change func(root s
 // is invisible to the whole request: the answer is the readable member as
 // the snapshot holds it, never the denied member's data under the readable
 // one's authorization.
-func TestPostgresReadAnswersFromOneSnapshotAcrossAConcurrentMove(t *testing.T) {
+func TestPostgres_ReadAnswersFromOneSnapshotAcrossAConcurrentMove(t *testing.T) {
 	for _, read := range snapshotReads {
 		t.Run(read.name, func(t *testing.T) {
 			f := newSnapshotFixture(t)
@@ -272,7 +272,7 @@ func TestPostgresReadAnswersFromOneSnapshotAcrossAConcurrentMove(t *testing.T) {
 // invisible to the request: it answers the member as the snapshot that
 // granted it holds it -- consistent with that grant -- and never the
 // rewritten body the revoked grant no longer covers.
-func TestPostgresReadAnswersFromOneSnapshotAcrossARevocationOfTheLastGrant(t *testing.T) {
+func TestPostgres_ReadAnswersFromOneSnapshotAcrossARevocationOfTheLastGrant(t *testing.T) {
 	for _, read := range snapshotReads {
 		t.Run(read.name, func(t *testing.T) {
 			f := newSnapshotFixture(t)

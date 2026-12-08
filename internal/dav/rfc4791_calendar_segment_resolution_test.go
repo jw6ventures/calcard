@@ -58,7 +58,7 @@ func TestCalendarSegmentResolvesToTheCalendarBoundToIt(t *testing.T) {
 		t.Run(test.segment, func(t *testing.T) {
 			h, user := segmentResolutionServer()
 			collection := "/dav/calendars/" + test.segment + "/"
-			if rr := serveDirect(h, user, newCalendarPutRequest(collection+"e.ics", strings.NewReader(buildCalendarObject(buildVEvent("e"))))); rr.Code != http.StatusCreated {
+			if rr := serve(h, user, newCalendarPutRequest(collection+"e.ics", strings.NewReader(buildCalendarObject(buildVEvent("e"))))); rr.Code != http.StatusCreated {
 				t.Fatalf("PUT %se.ics = %d: %s", collection, rr.Code, rr.Body.String())
 			}
 			events := h.store.Events.(*fakeEventRepo).events

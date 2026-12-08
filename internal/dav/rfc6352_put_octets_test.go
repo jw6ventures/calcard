@@ -32,7 +32,7 @@ func TestDAVVCardPutRefusesOctetsThatAreNotUTF8(t *testing.T) {
 	for name, card := range tests {
 		t.Run(name, func(t *testing.T) {
 			h := addressBookServer(0, nil)
-			rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/bad-octets.vcf", card, nil)
+			rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/bad-octets.vcf", card, nil)
 			assertCardDAVPreconditionStatus(t, rr, http.StatusBadRequest, "valid-address-data")
 			if contacts := h.store.Contacts.(*fakeContactRepo).contacts; len(contacts) != 0 {
 				t.Fatalf("refused card was stored: %v", contacts)
@@ -59,7 +59,7 @@ func TestDAVVCardPutNormalisesWhatTheStoreCannotKeepAsSent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := addressBookServer(0, nil)
-			rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/normalised.vcf", tt.card, nil)
+			rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/normalised.vcf", tt.card, nil)
 			if rr.Code != http.StatusCreated {
 				t.Fatalf("PUT = %d, want 201; body: %s", rr.Code, rr.Body.String())
 			}
@@ -73,7 +73,7 @@ func TestDAVVCardPutNormalisesWhatTheStoreCannotKeepAsSent(t *testing.T) {
 			if stored.ETag == "" || strings.Contains(stored.ETag, `"`) {
 				t.Errorf("stored ETag = %q, want the bare tag of the stored octets", stored.ETag)
 			}
-			get := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/normalised.vcf", nil, nil))
+			get := serve(h, &store.User{ID: 1}, newDAVRequest(http.MethodGet, "/dav/addressbooks/5/normalised.vcf", nil, nil))
 			if get.Code != http.StatusOK || get.Body.String() != tt.want {
 				t.Errorf("GET = %d %q, want 200 with %q", get.Code, get.Body.String(), tt.want)
 			}
@@ -88,7 +88,7 @@ func TestDAVVCardPutNormalisesWhatTheStoreCannotKeepAsSent(t *testing.T) {
 func TestDAVVCardPutStoresControlCharactersAsSent(t *testing.T) {
 	card := buildVCard("4.0", "UID:controls", "FN:a\x1bb", "NOTE:a\vb\fc")
 	h := addressBookServer(0, nil)
-	rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/controls.vcf", card, nil)
+	rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/controls.vcf", card, nil)
 	if rr.Code != http.StatusCreated || rr.Header().Get("ETag") == "" {
 		t.Fatalf("PUT = %d with ETag %q, want 201 with a strong ETag; body: %s", rr.Code, rr.Header().Get("ETag"), rr.Body.String())
 	}
@@ -123,7 +123,7 @@ func TestDAVVCardPutContentTypeParametersMatchTheBody(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := addressBookServer(0, nil)
-			rr := putVCardAs(h, &store.User{ID: 1}, "/dav/addressbooks/5/typed.vcf",
+			rr := putResource(h, &store.User{ID: 1}, "/dav/addressbooks/5/typed.vcf",
 				buildVCard(tt.version, "UID:typed", "FN:Typed"), map[string]string{"Content-Type": tt.contentType})
 			if tt.precondition == "" {
 				if rr.Code != tt.status {

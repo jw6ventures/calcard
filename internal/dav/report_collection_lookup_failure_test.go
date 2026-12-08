@@ -1,7 +1,6 @@
 package dav
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,37 +12,6 @@ import (
 
 var errTransientLookup = errors.New("transient store failure")
 
-// flakyCalendarListRepo fails the next fail ListAccessible calls, the read
-// a calendar slug or name is resolved by; a negative fail fails every call.
-// Calendars named by id are read through GetAccessible, which keeps working.
-type flakyCalendarListRepo struct {
-	*fakeCalendarRepo
-	fail int
-}
-
-func (r *flakyCalendarListRepo) ListAccessible(ctx context.Context, userID int64) ([]store.CalendarAccess, error) {
-	if r.fail != 0 {
-		r.fail--
-		return nil, errTransientLookup
-	}
-	return r.fakeCalendarRepo.ListAccessible(ctx, userID)
-}
-
-// flakyAddressBookListRepo fails the next fail ListByUser calls, the read an
-// address book name is resolved by; a negative fail fails every call.
-type flakyAddressBookListRepo struct {
-	*fakeAddressBookRepo
-	fail int
-}
-
-func (r *flakyAddressBookListRepo) ListByUser(ctx context.Context, userID int64) ([]store.AddressBook, error) {
-	if r.fail != 0 {
-		r.fail--
-		return nil, errTransientLookup
-	}
-	return r.fakeAddressBookRepo.ListByUser(ctx, userID)
-}
-
 // lookupFailureServer is legacyNameServer -- calendar 1 with slug "work",
 // address book 5 named "Contacts", legacy members x and alice@example -- with
 // a plain member in each collection, and the collection name lookups failing
@@ -52,8 +20,8 @@ func lookupFailureServer(calendarFails, bookFails int) (*DavServer, *store.User)
 	h, user := legacyNameServer()
 	h.store.Events.(*fakeEventRepo).events["1:plain"] = &store.Event{ID: 3, CalendarID: 1, UID: "plain", ResourceName: "plain", RawICAL: buildCalendarObject(buildVEvent("plain")), ETag: "p"}
 	h.store.Contacts.(*fakeContactRepo).contacts["5:plain"] = &store.Contact{ID: 3, AddressBookID: 5, UID: "plain", ResourceName: "plain", RawVCard: buildVCard("3.0", "UID:plain", "FN:Plain"), ETag: "p"}
-	h.store.Calendars = &flakyCalendarListRepo{fakeCalendarRepo: h.store.Calendars.(*fakeCalendarRepo), fail: calendarFails}
-	h.store.AddressBooks = &flakyAddressBookListRepo{fakeAddressBookRepo: h.store.AddressBooks.(*fakeAddressBookRepo), fail: bookFails}
+	h.store.Calendars.(*fakeCalendarRepo).listAccessibleFailures = calendarFails
+	h.store.AddressBooks.(*fakeAddressBookRepo).listByUserFailures = bookFails
 	return h, user
 }
 

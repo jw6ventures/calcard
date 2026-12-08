@@ -37,9 +37,9 @@ func memberIdentityServer() (*DavServer, *store.User) {
 // by the collection the target names.
 func putMember(h *DavServer, user *store.User, target, uid string) *httptest.ResponseRecorder {
 	if strings.HasPrefix(target, addressBookPrefix) {
-		return putVCardAs(h, user, target, buildVCard("3.0", "UID:"+uid, "FN:"+uid), nil)
+		return putResource(h, user, target, buildVCard("3.0", "UID:"+uid, "FN:"+uid), nil)
 	}
-	return serveDirect(h, user, newCalendarPutRequest(target, strings.NewReader(buildCalendarObject(buildVEvent(uid)))))
+	return serve(h, user, newCalendarPutRequest(target, strings.NewReader(buildCalendarObject(buildVEvent(uid)))))
 }
 
 const getetagPropfind = `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`

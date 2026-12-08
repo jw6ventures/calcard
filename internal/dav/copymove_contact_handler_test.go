@@ -101,7 +101,7 @@ func TestContactMoveUsesExplicitAtomicBackend(t *testing.T) {
 		h, contactRepo, aclRepo := atomicMoveContactServer(nil)
 		req := newCopyMoveRequest("MOVE", source, destination, user)
 
-		rr := serveCopyMove(h, req)
+		rr := serve(h, nil, req)
 
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
@@ -124,7 +124,7 @@ func TestContactMoveUsesExplicitAtomicBackend(t *testing.T) {
 		h, _, aclRepo := atomicMoveContactServer(errors.New("acl move failed"))
 		req := newCopyMoveRequest("MOVE", source, destination, user)
 
-		rr := serveCopyMove(h, req)
+		rr := serve(h, nil, req)
 
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("expected 500, got %d: %s", rr.Code, rr.Body.String())
@@ -512,19 +512,19 @@ func TestMoveContactOverwritePreservesDestinationDAVState(t *testing.T) {
 	moveReq := newCopyMoveRequest("MOVE", "/dav/addressbooks/5/alice.vcf", "/dav/addressbooks/6/renamed.vcf", user)
 	moveReq.Header.Set("Overwrite", "T")
 	moveReq.Header.Set("If", "</dav/addressbooks/5/alice.vcf> (<"+srcToken+">) </dav/addressbooks/6/renamed.vcf> (<"+destToken+">)")
-	moveRR := serveCopyMove(h, moveReq)
+	moveRR := serve(h, nil, moveReq)
 
 	if moveRR.Code != http.StatusNoContent {
 		t.Fatalf("expected overwrite MOVE to succeed, got %d: %s", moveRR.Code, moveRR.Body.String())
 	}
 
-	putRR := putVCardAs(h, user, "/dav/addressbooks/6/renamed.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated"), map[string]string{"If": "(<" + srcToken + ">)"})
+	putRR := putResource(h, user, "/dav/addressbooks/6/renamed.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated"), map[string]string{"If": "(<" + srcToken + ">)"})
 
 	if putRR.Code != http.StatusLocked {
 		t.Fatalf("expected source lock to be removed while the destination lock remains, got %d: %s", putRR.Code, putRR.Body.String())
 	}
 
-	putRR = putVCardAs(h, user, "/dav/addressbooks/6/renamed.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated Again"), map[string]string{"If": "(<" + destToken + ">)"})
+	putRR = putResource(h, user, "/dav/addressbooks/6/renamed.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Updated Again"), map[string]string{"If": "(<" + destToken + ">)"})
 
 	if putRR.Code != http.StatusNoContent {
 		t.Fatalf("expected overwritten destination lock token to remain valid, got %d: %s", putRR.Code, putRR.Body.String())
@@ -720,7 +720,7 @@ func TestContactWritesFailClosedOnLookupErrors(t *testing.T) {
 				tc.inject(contactRepo)
 				h := &DavServer{store: &store.Store{AddressBooks: twoAddressBooks("Contacts", "Archive", time.Time{}), Contacts: contactRepo}}
 
-				rr := serveCopyMove(h, newCopyMoveRequest(method, "/dav/addressbooks/5/alice.vcf", "/dav/addressbooks/6/copied.vcf", user))
+				rr := serve(h, nil, newCopyMoveRequest(method, "/dav/addressbooks/5/alice.vcf", "/dav/addressbooks/6/copied.vcf", user))
 
 				if rr.Code != http.StatusInternalServerError {
 					t.Fatalf("expected %s %s to return 500, got %d: %s", method, tc.failure, rr.Code, rr.Body.String())
@@ -749,7 +749,7 @@ func TestContactCopyMoveReportQuotaAsInsufficientStorage(t *testing.T) {
 			}
 			h := &DavServer{store: &store.Store{AddressBooks: twoAddressBooks("Contacts", "Archive", time.Time{}), Contacts: contactRepo}}
 
-			rr := serveCopyMove(h, newCopyMoveRequest(method, "/dav/addressbooks/5/alice.vcf", "/dav/addressbooks/6/moved.vcf", &store.User{ID: 1}))
+			rr := serve(h, nil, newCopyMoveRequest(method, "/dav/addressbooks/5/alice.vcf", "/dav/addressbooks/6/moved.vcf", &store.User{ID: 1}))
 
 			if rr.Code != http.StatusInsufficientStorage {
 				t.Fatalf("%s status = %d, want 507: %s", method, rr.Code, rr.Body.String())

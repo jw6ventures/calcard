@@ -107,10 +107,7 @@ func TestFreeBusyStoredDTEndFallbackAppliesOnlyToTheComponentTheColumnsDescribe(
 // chooses it -- and places it from the instant this reader resolves for that
 // component, so neither reading of the start has to equal the column's.
 func TestFreeBusyStoredDTEndFallbackFollowsTheResolvedStart(t *testing.T) {
-	berlin, err := time.LoadLocation("Europe/Berlin")
-	if err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	berlin := requireZone(t, "Europe/Berlin")
 	zone := floatingZone{defined: true, loc: berlin}
 	published := func(tr *timeRange, events ...store.Event) []string {
 		t.Helper()

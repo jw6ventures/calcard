@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -200,7 +201,7 @@ func TestWriteICalendarObjectFoldsAtSeventyFiveOctets(t *testing.T) {
 			}
 
 			unfolded := ical.UnfoldLines(written)
-			if !containsLine(unfolded, "SUMMARY:"+summary) {
+			if !slices.Contains(unfolded, "SUMMARY:"+summary) {
 				t.Fatalf("unfolding did not reproduce the original content line; got %v", unfolded)
 			}
 		})
@@ -219,13 +220,4 @@ func TestWriteFoldedContentLineLeavesShortLinesAlone(t *testing.T) {
 	if got := b.String(); got != line+"\r\n" {
 		t.Fatalf("a 75-octet line was folded: %q", got)
 	}
-}
-
-func containsLine(lines []string, want string) bool {
-	for _, line := range lines {
-		if line == want {
-			return true
-		}
-	}
-	return false
 }

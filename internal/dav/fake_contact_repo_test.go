@@ -170,21 +170,6 @@ func (f *fakeContactRepo) ListWithBirthdaysByUserLimit(ctx context.Context, user
 	return truncateToLimit(all, limit), nil
 }
 
-// truncateToLimit mirrors what every paged repository in internal/store does
-// with limit: a non-positive one reads nothing, which is the guard each
-// PostgreSQL implementation opens with. A fake reading it as "no limit" instead
-// would answer in full where storage answers with nothing, and hide a caller
-// that computed the limit wrongly.
-func truncateToLimit[T any](rows []T, limit int) []T {
-	if limit <= 0 {
-		return nil
-	}
-	if len(rows) > limit {
-		return rows[:limit]
-	}
-	return rows
-}
-
 func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*store.Contact, error) {
 	f.resourceLookupCount++
 	if err := scriptedLookupErr(f.getByResourceNameErr, f.getByResourceNameErrKey, f.key(addressBookID, resourceName)); err != nil {

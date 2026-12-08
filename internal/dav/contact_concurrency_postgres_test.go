@@ -31,7 +31,7 @@ func (b *contactBookBarrier) GetByID(ctx context.Context, id int64) (*store.Addr
 	}
 	return book, err
 }
-func TestPostgresIndependentContactWrites(t *testing.T) {
+func TestPostgres_IndependentContactWrites(t *testing.T) {
 	for _, method := range []string{"create", "update", "DELETE", "COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			db := newDAVPostgresStore(t)

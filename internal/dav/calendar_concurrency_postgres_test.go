@@ -41,7 +41,7 @@ func (b *calendarReadBarrier) GetByID(ctx context.Context, id int64) (*store.Cal
 	}
 	return book, err
 }
-func TestPostgresIndependentCalendarWrites(t *testing.T) {
+func TestPostgres_IndependentCalendarWrites(t *testing.T) {
 	for _, method := range []string{"create", "update", "DELETE", "COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -123,7 +123,7 @@ func TestPostgresIndependentCalendarWrites(t *testing.T) {
 // pushing a calendar's worth of distinct objects over parallel connections.
 // None of the writes touches another's resource, so every one of them owes the
 // client a 201 no matter how wide the fan-out runs.
-func TestPostgresBulkConcurrentCalendarPuts(t *testing.T) {
+func TestPostgres_BulkConcurrentCalendarPuts(t *testing.T) {
 	for _, writers := range []int{2, 5, 10, 20, 40} {
 		t.Run(fmt.Sprintf("writers=%d", writers), func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -191,7 +191,7 @@ func (r *eventReadMutation) GetByResourceName(ctx context.Context, calendarID in
 	return event, err
 }
 
-func TestPostgresCalendarDeleteRetryChecksCurrentState(t *testing.T) {
+func TestPostgres_CalendarDeleteRetryChecksCurrentState(t *testing.T) {
 	for _, kind := range []string{"etag", "authorization", "retry limit"} {
 		t.Run(kind, func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -274,7 +274,7 @@ func TestPostgresCalendarDeleteRetryChecksCurrentState(t *testing.T) {
 // A LOCK can land on the target after the handler's own lock check passed. The
 // write transaction still finds it, and the client is told the resource is
 // locked, as a contact PUT tells it, rather than that the server failed.
-func TestPostgresCalendarPutReportsALockTakenDuringTheRequest(t *testing.T) {
+func TestPostgres_CalendarPutReportsALockTakenDuringTheRequest(t *testing.T) {
 	db := newDAVPostgresStore(t)
 	ctx := t.Context()
 	owner, err := db.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "", "")
@@ -354,7 +354,7 @@ func (r *aclReadMutation) ListByResources(ctx context.Context, resourcePaths []s
 // A PROPPATCH on a collection is authorized against the collection's ACL like a
 // write to a member. A downgrade landing after the privilege check has to stop
 // the write, and the retry answers from the new ACL.
-func TestPostgresCollectionProppatchRechecksAChangedACL(t *testing.T) {
+func TestPostgres_CollectionProppatchRechecksAChangedACL(t *testing.T) {
 	db := newDAVPostgresStore(t)
 	ctx := t.Context()
 	owner, err := db.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "", "")
@@ -399,7 +399,7 @@ func TestPostgresCollectionProppatchRechecksAChangedACL(t *testing.T) {
 // A whole-collection COPY by a sharee is authorized against the source's ACL.
 // A revocation landing after the privilege check has to stop the copy, and
 // the retry answers from the new ACL.
-func TestPostgresCalendarCollectionCopyRechecksAChangedACL(t *testing.T) {
+func TestPostgres_CalendarCollectionCopyRechecksAChangedACL(t *testing.T) {
 	db := newDAVPostgresStore(t)
 	ctx := t.Context()
 	owner, err := db.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "", "")
@@ -442,7 +442,7 @@ func TestPostgresCalendarCollectionCopyRechecksAChangedACL(t *testing.T) {
 // A calendar object COPY or MOVE whose source another request removes after the
 // handler read it finds no source row in its transaction. The source is gone,
 // as RFC 4918 §9.8.5 and §9.9.4 answer it, whether it was deleted or moved away.
-func TestPostgresCalendarObjectTransferOfARemovedSourceIsNotFound(t *testing.T) {
+func TestPostgres_CalendarObjectTransferOfARemovedSourceIsNotFound(t *testing.T) {
 	for _, method := range []string{"COPY", "MOVE"} {
 		for _, removal := range []string{"delete", "move away"} {
 			t.Run(method+"/"+removal, func(t *testing.T) {
@@ -524,7 +524,7 @@ func (r *calendarListMutation) ListForCalendar(ctx context.Context, calendarID i
 // A whole-collection COPY or MOVE whose source calendar another request deletes
 // after the handler preflighted it finds no source row in its transaction, and
 // answers that the source is gone.
-func TestPostgresCalendarCollectionTransferOfADeletedSourceIsNotFound(t *testing.T) {
+func TestPostgres_CalendarCollectionTransferOfADeletedSourceIsNotFound(t *testing.T) {
 	for _, method := range []string{"COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			db := newDAVPostgresStore(t)

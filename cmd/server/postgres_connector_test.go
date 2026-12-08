@@ -132,7 +132,7 @@ func execWithin(t *testing.T, db *sql.DB, budget, limit time.Duration) (time.Dur
 	}
 }
 
-func TestPostgresConnectorAbandonsStartupWhenTheContextEnds(t *testing.T) {
+func TestPostgres_ConnectorAbandonsStartupWhenTheContextEnds(t *testing.T) {
 	server := startHungPostgres(t, false)
 	db, err := sql.Open(postgresDriverName, server.dsn())
 	if err != nil {
@@ -149,7 +149,7 @@ func TestPostgresConnectorAbandonsStartupWhenTheContextEnds(t *testing.T) {
 	}
 }
 
-func TestPostgresConnectorReleasesAStatementTheServerNeverAnswers(t *testing.T) {
+func TestPostgres_ConnectorReleasesAStatementTheServerNeverAnswers(t *testing.T) {
 	server := startHungPostgres(t, true)
 	db, err := sql.Open(postgresDriverName, server.dsn())
 	if err != nil {
@@ -260,7 +260,7 @@ func TestInterruptibleConnCutsOnlyAStalledExchange(t *testing.T) {
 // A server that is up answers lib/pq's CancelRequest within the grace, so a
 // statement whose context ends reports the server's own outcome, and the
 // connection is not cut out from under it.
-func TestPostgresConnectorKeepsLibPQCancellationOnAHealthyServer(t *testing.T) {
+func TestPostgres_ConnectorKeepsLibPQCancellationOnAHealthyServer(t *testing.T) {
 	dsn := os.Getenv("CALCARD_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("CALCARD_TEST_POSTGRES_DSN is unset; set it to run the PostgreSQL cancellation test")

@@ -17,6 +17,13 @@ type fakeCalendarRepo struct {
 	deleteErr           error
 	// accessErr fails every GetAccessible and ListAccessible call when set.
 	accessErr error
+	// listAccessibleFailures fails the next N ListAccessible calls with
+	// errTransientLookup; a negative count fails every call.
+	listAccessibleFailures int
+	// listAccessibleErr and listByUserErr fail every ListAccessible and
+	// ListByUser call when set.
+	listAccessibleErr error
+	listByUserErr     error
 }
 
 type fakeCalendarStateCreator struct {
@@ -139,6 +146,9 @@ func (f *fakeCalendarRepo) GetByID(ctx context.Context, id int64) (*store.Calend
 }
 
 func (f *fakeCalendarRepo) ListByUser(ctx context.Context, userID int64) ([]store.Calendar, error) {
+	if f.listByUserErr != nil {
+		return nil, f.listByUserErr
+	}
 	if f.calendars == nil {
 		return nil, nil
 	}
@@ -153,6 +163,13 @@ func (f *fakeCalendarRepo) ListByUser(ctx context.Context, userID int64) ([]stor
 
 func (f *fakeCalendarRepo) ListAccessible(ctx context.Context, userID int64) ([]store.CalendarAccess, error) {
 	f.listAccessibleCalls++
+	if f.listAccessibleFailures != 0 {
+		f.listAccessibleFailures--
+		return nil, errTransientLookup
+	}
+	if f.listAccessibleErr != nil {
+		return nil, f.listAccessibleErr
+	}
 	if f.accessErr != nil {
 		return nil, f.accessErr
 	}

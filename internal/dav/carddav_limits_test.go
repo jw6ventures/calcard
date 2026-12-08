@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
 )
@@ -153,12 +152,7 @@ func cardLimitsReportRequest(t *testing.T, h *DavServer, body string) *httptest.
 	if strings.Contains(body, "addressbook-multiget") {
 		depth = "0"
 	}
-	req := httptest.NewRequest("REPORT", "/dav/addressbooks/5/", strings.NewReader(body))
-	req.Header.Set("Depth", depth)
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	return rr
+	return serveDirectAs(h, &store.User{ID: 1}, "REPORT", "/dav/addressbooks/5/", depth, body)
 }
 
 // cardLimitsObjectReportRequest drives the same report at one address object
@@ -166,12 +160,7 @@ func cardLimitsReportRequest(t *testing.T, h *DavServer, body string) *httptest.
 // header is what separates it from a report the resource does not support.
 func cardLimitsObjectReportRequest(t *testing.T, h *DavServer, resourceName, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest("REPORT", "/dav/addressbooks/5/"+resourceName+".vcf", strings.NewReader(body))
-	req.Header.Set("Depth", "0")
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	return rr
+	return serveDirectAs(h, &store.User{ID: 1}, "REPORT", "/dav/addressbooks/5/"+resourceName+".vcf", "0", body)
 }
 
 // cardFilterBody wraps propFilters CARDDAV:prop-filter elements in one

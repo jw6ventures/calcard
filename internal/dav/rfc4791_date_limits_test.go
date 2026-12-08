@@ -96,10 +96,7 @@ func TestRFC4791_Precondition_MinDateTime_RejectEarlierDatesWithTZID(t *testing.
 	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: &fakeEventRepo{}}}
 	user := &store.User{ID: 1}
 
-	loc, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Skipf("timezone data not available: %v", err)
-	}
+	loc := requireZone(t, "America/New_York")
 
 	propBody := `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
@@ -185,10 +182,7 @@ func TestRFC4791_Precondition_MaxDateTime_RejectLaterDatesWithTZID(t *testing.T)
 	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: &fakeEventRepo{}}}
 	user := &store.User{ID: 1}
 
-	loc, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Skipf("timezone data not available: %v", err)
-	}
+	loc := requireZone(t, "America/New_York")
 
 	propBody := `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">

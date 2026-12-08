@@ -2,8 +2,6 @@ package dav
 
 import (
 	"fmt"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strconv"
@@ -12,32 +10,6 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
-
-func newAddressBookPutRequest(path string, body io.Reader) *http.Request {
-	req := httptest.NewRequest(http.MethodPut, path, body)
-	req.Header.Set("Content-Type", "text/vcard")
-	return req
-}
-
-// putVCardAs PUTs card as text/vcard to target as user, with header added.
-func putVCardAs(h *DavServer, user *store.User, target, card string, header map[string]string) *httptest.ResponseRecorder {
-	req := newAddressBookPutRequest(target, strings.NewReader(card))
-	for name, value := range header {
-		req.Header.Set(name, value)
-	}
-	return serveDirect(h, user, req)
-}
-
-// mustPutCreated PUTs card to a new resource as user, stops the test unless
-// the server created it, and returns the ETag the server answered with.
-func mustPutCreated(t *testing.T, h *DavServer, user *store.User, target, card string, header map[string]string) string {
-	t.Helper()
-	rr := putVCardAs(h, user, target, card, header)
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("initial PUT should succeed, got %d", rr.Code)
-	}
-	return rr.Header().Get("ETag")
-}
 
 // addressBookServer serves user 1's address book 5 ("Contacts") with the given
 // CTag, holding contacts (nil for none).

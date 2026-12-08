@@ -415,12 +415,8 @@ func TestThisAndFutureOverrideWhoseSlotCannotBeLookedUpLeavesTheExpansionUnsettl
 // time against noise.
 func assertCostsAsMuchAsTheSeriesAlone(t *testing.T, run, alone func()) {
 	t.Helper()
-	if raceDetectorEnabled {
-		t.Skip("cost is measured without the race detector, which multiplies every run")
-	}
-	if testing.Short() {
-		t.Skip("cost measurement skipped in -short mode")
-	}
+	skipUnderRace(t, "cost is measured without the race detector, which multiplies every run")
+	skipShort(t, "cost measurement skipped in -short mode")
 	fastest := func(work func(), best time.Duration) time.Duration {
 		started := time.Now()
 		work()

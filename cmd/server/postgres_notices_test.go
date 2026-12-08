@@ -31,7 +31,7 @@ func (l *recordingLogger) Log(_ string, _ string, level jw6_utils.LogLevel, mess
 // PostgreSQL sends to the session that runs it. The server's connections pass
 // every notice on to its own log, so an operator reads them there, beside the
 // startup they belong to, rather than only in PostgreSQL's log.
-func TestPostgresNoticesReachTheServerLog(t *testing.T) {
+func TestPostgres_NoticesReachTheServerLog(t *testing.T) {
 	dsn := os.Getenv("CALCARD_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("CALCARD_TEST_POSTGRES_DSN is unset; set it to run the PostgreSQL notice test")
@@ -69,7 +69,7 @@ END $$`); err != nil {
 
 // PostgreSQL words a notice's severity in the server's lc_messages, so the
 // level is read from its SQLSTATE: class 01 is a warning in every language.
-func TestPostgresNoticeLevelFollowsSQLState(t *testing.T) {
+func TestPostgres_NoticeLevelFollowsSQLState(t *testing.T) {
 	logger := &recordingLogger{}
 	relayPostgresNotices(logger)
 	t.Cleanup(func() { relayPostgresNotices(nil) })

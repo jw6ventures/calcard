@@ -14,6 +14,9 @@ type fakeAddressBookRepo struct {
 	getByIDCalls        int
 	// readErr fails every GetByID and ListByUser call when set.
 	readErr error
+	// listByUserFailures fails the next N ListByUser calls with
+	// errTransientLookup; a negative count fails every call.
+	listByUserFailures int
 }
 
 func (f *fakeAddressBookRepo) hasDuplicateName(userID, excludeID int64, name string) bool {
@@ -40,6 +43,14 @@ func (f *fakeAddressBookRepo) GetByID(ctx context.Context, id int64) (*store.Add
 }
 
 func (f *fakeAddressBookRepo) ListByUser(ctx context.Context, userID int64) ([]store.AddressBook, error) {
+	if f.listByUserFailures != 0 {
+		f.listByUserFailures--
+		return nil, errTransientLookup
+	}
+	return f.listByUser(userID)
+}
+
+func (f *fakeAddressBookRepo) listByUser(userID int64) ([]store.AddressBook, error) {
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
@@ -130,5 +141,5 @@ func (f *fakeAddressBookRepo) ListAccessible(ctx context.Context, userID int64) 
 		books := f.accessibleByUser[userID]
 		return append([]store.AddressBook(nil), books...), nil
 	}
-	return f.ListByUser(ctx, userID)
+	return f.listByUser(userID)
 }

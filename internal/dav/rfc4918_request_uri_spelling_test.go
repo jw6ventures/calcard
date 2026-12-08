@@ -194,7 +194,7 @@ func TestRequestURIsNoResourceCanHaveAreRefused(t *testing.T) {
 				body = buildCalendarObject(buildVEvent("new"))
 			}
 			req := newDAVRequest(test.method, test.target, strings.NewReader(body), map[string]string{"Content-Type": "text/calendar", "Depth": "0"})
-			if rr := serveDirect(h, user, req); rr.Code != test.want {
+			if rr := serve(h, user, req); rr.Code != test.want {
 				t.Errorf("%s %s = %d, want %d: %s", test.method, test.target, rr.Code, test.want, rr.Body.String())
 			}
 			listed := listedHrefs(t, h, user, "/dav/calendars/1/")
@@ -243,7 +243,7 @@ func TestMembersStoredUnderASlashNameStayListedAndReadable(t *testing.T) {
 			body = strings.NewReader(buildCalendarObject(buildVEvent("new")))
 		}
 		req := newDAVRequest(test.method, test.target, body, map[string]string{"Content-Type": "text/calendar"})
-		if rr := serveDirect(h, user, req); rr.Code != test.want {
+		if rr := serve(h, user, req); rr.Code != test.want {
 			t.Errorf("%s %s = %d, want %d: %s", test.method, test.target, rr.Code, test.want, rr.Body.String())
 		}
 	}
@@ -263,7 +263,7 @@ func TestCopyMoveLocationIsPercentEncoded(t *testing.T) {
 	} {
 		t.Run(test.method+" "+test.source, func(t *testing.T) {
 			h, user := spellingServer(t)
-			rr := serveCopyMove(h, newCopyMoveRequest(test.method, test.source, test.destination, user))
+			rr := serve(h, nil, newCopyMoveRequest(test.method, test.source, test.destination, user))
 			if rr.Code != http.StatusCreated {
 				t.Fatalf("%s = %d: %s", test.method, rr.Code, rr.Body.String())
 			}
@@ -283,7 +283,7 @@ func TestPercentEncodedUnreservedCharactersNameTheSameResource(t *testing.T) {
 		t.Errorf("GET %%61.ics = %d, want a.ics: %s", rr.Code, rr.Body.String())
 	}
 	decodeMultistatus(t, serveDirectAs(h, user, "PROPFIND", "/dav/calendars/1/%61.ics", "0", getetagPropfind)).assertHrefs(t, "/dav/calendars/1/a.ics")
-	move := serveCopyMove(h, newCopyMoveRequest("MOVE", "/dav/calendars/1/a.ics", "/dav/calendars/2/%7Ea.ics", user))
+	move := serve(h, nil, newCopyMoveRequest("MOVE", "/dav/calendars/1/a.ics", "/dav/calendars/2/%7Ea.ics", user))
 	if move.Code != http.StatusCreated || move.Header().Get("Location") != "/dav/calendars/2/~a.ics" {
 		t.Fatalf("MOVE to %%7Ea.ics = %d with Location %q", move.Code, move.Header().Get("Location"))
 	}

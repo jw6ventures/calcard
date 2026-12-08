@@ -184,7 +184,7 @@ func TestRFC6352_ACLDenyBlocksPutDelete(t *testing.T) {
 
 			var rr *httptest.ResponseRecorder
 			if tc.put != "" {
-				rr = putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", tc.put, nil)
+				rr = putResource(h, user, "/dav/addressbooks/5/alice.vcf", tc.put, nil)
 			} else {
 				rr = serveDirectAs(h, user, http.MethodDelete, "/dav/addressbooks/5/alice.vcf", "", "")
 			}

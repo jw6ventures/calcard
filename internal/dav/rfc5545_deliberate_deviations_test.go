@@ -105,7 +105,7 @@ func TestSecondRRuleIsRefused(t *testing.T) {
 func TestOtherCalendarMediaTypeParametersAreIgnored(t *testing.T) {
 	for _, contentType := range []string{"text/calendar; method=REQUEST", "text/calendar; component=VTODO"} {
 		h, _ := writableCalendarServer()
-		rr := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, "/dav/calendars/1/labelled.ics",
+		rr := serve(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, "/dav/calendars/1/labelled.ics",
 			strings.NewReader(buildCalendarObject(buildVEvent("labelled"))), map[string]string{"Content-Type": contentType}))
 		if rr.Code != http.StatusCreated {
 			t.Errorf("PUT as %q = %d, want 201; body: %s", contentType, rr.Code, rr.Body.String())
@@ -134,7 +134,7 @@ func TestPutPreconditionStatuses(t *testing.T) {
 			h, _ := writableCalendarServer()
 			h.store.Contacts = &fakeContactRepo{contacts: map[string]*store.Contact{}}
 			h.store.AddressBooks = addressBookServer(0, nil).store.AddressBooks
-			rr := serveDirect(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, tt.target,
+			rr := serve(h, &store.User{ID: 1}, newDAVRequest(http.MethodPut, tt.target,
 				strings.NewReader(tt.body), map[string]string{"Content-Type": tt.contentType}))
 			assertCardDAVPreconditionStatus(t, rr, tt.status, tt.precondition)
 		})

@@ -32,12 +32,8 @@ const linearScalingRuns = 5
 // are built by prepare outside the timing.
 func assertScalesLinearly(t *testing.T, n int, prepare func(n int) func()) {
 	t.Helper()
-	if raceDetectorEnabled {
-		t.Skip("scaling is measured without the race detector, which multiplies every run")
-	}
-	if testing.Short() {
-		t.Skip("scaling measurement skipped in -short mode")
-	}
+	skipUnderRace(t, "scaling is measured without the race detector, which multiplies every run")
+	skipShort(t, "scaling measurement skipped in -short mode")
 	small, large := prepare(n), prepare(4*n)
 	fastest := func(run func(), best time.Duration) time.Duration {
 		started := time.Now()

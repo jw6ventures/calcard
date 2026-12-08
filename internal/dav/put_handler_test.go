@@ -379,7 +379,7 @@ func TestContactPutFailsClosedOnLookupErrors(t *testing.T) {
 			contactRepo := tc.repo()
 			h := &DavServer{store: &store.Store{AddressBooks: twoAddressBooks("Contacts", "Archive", time.Time{}), Contacts: contactRepo}}
 
-			rr := putVCardAs(h, user, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Example"), nil)
+			rr := putResource(h, user, "/dav/addressbooks/5/alice.vcf", buildVCard("3.0", "UID:alice", "FN:Alice Example"), nil)
 
 			if rr.Code != http.StatusInternalServerError {
 				t.Fatalf("expected %s to return 500, got %d: %s", tc.failure, rr.Code, rr.Body.String())
@@ -465,80 +465,6 @@ func TestPutCalendarObjectUsesCollectionWriteFallbackDespiteUnrelatedObjectACL(t
 	updated := eventRepo.events["2:event"]
 	if updated == nil || !strings.Contains(updated.RawICAL, "SUMMARY:Updated") {
 		t.Fatalf("expected event update to succeed, got %#v", updated)
-	}
-}
-
-func TestPutWithIfMatchFailure(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
-		},
-	}
-	eventRepo := &fakeEventRepo{
-		events: map[string]*store.Event{
-			"2:event": {CalendarID: 2, UID: "event", RawICAL: "OLD", ETag: "old-etag"},
-		},
-	}
-	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-	icalData := buildCalendarObject(buildVEvent("event"))
-	req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-	req.Header.Set("If-Match", `"wrong-etag"`)
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusPreconditionFailed {
-		t.Errorf("expected 412, got %d", rr.Code)
-	}
-}
-
-func TestPutWithIfNoneMatchStar(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
-		},
-	}
-	eventRepo := &fakeEventRepo{events: map[string]*store.Event{}}
-	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-	icalData := buildCalendarObject(buildVEvent("new"))
-	req := newCalendarPutRequest("/dav/calendars/2/new.ics", strings.NewReader(icalData))
-	req.Header.Set("If-None-Match", "*")
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusCreated {
-		t.Errorf("expected 201, got %d", rr.Code)
-	}
-}
-
-func TestPutWithIfNoneMatchStarFailsIfExists(t *testing.T) {
-	calRepo := &fakeCalendarRepo{
-		accessible: []store.CalendarAccess{
-			{Calendar: store.Calendar{ID: 2, UserID: 1, Name: "Work"}, Editor: true},
-		},
-	}
-	eventRepo := &fakeEventRepo{
-		events: map[string]*store.Event{
-			"2:event": {CalendarID: 2, UID: "event", RawICAL: "OLD", ETag: "old"},
-		},
-	}
-	h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
-
-	icalData := buildCalendarObject(buildVEvent("event"))
-	req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(icalData))
-	req.Header.Set("If-None-Match", "*")
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusPreconditionFailed {
-		t.Errorf("expected 412, got %d", rr.Code)
 	}
 }
 

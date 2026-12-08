@@ -500,7 +500,7 @@ const (
 // behind it rather than leaving it to retry until it gives up. The transferred
 // collection holds exactly the members stored at the instant it committed, and
 // no write a writer was told succeeded is lost.
-func TestPostgresCalendarCollectionTransferUnderContinuousMemberWrites(t *testing.T) {
+func TestPostgres_CalendarCollectionTransferUnderContinuousMemberWrites(t *testing.T) {
 	for _, method := range []string{"COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -587,7 +587,7 @@ func TestPostgresCalendarCollectionTransferUnderContinuousMemberWrites(t *testin
 // keep changing holds that collection too, and replaces it as it stands: the
 // collection at the destination afterwards holds the source's members and
 // nothing a writer put in the one it replaced.
-func TestPostgresCalendarCollectionOverwriteUnderContinuousDestinationWrites(t *testing.T) {
+func TestPostgres_CalendarCollectionOverwriteUnderContinuousDestinationWrites(t *testing.T) {
 	for _, method := range []string{"COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -649,7 +649,7 @@ func TestPostgresCalendarCollectionOverwriteUnderContinuousDestinationWrites(t *
 // other replicas that never pause queue behind it rather than leaving it to
 // fail. Nothing of the collection survives it: no member a writer was told it
 // created, and none of the state kept beside the members.
-func TestPostgresCalendarCollectionDeleteUnderContinuousMemberWrites(t *testing.T) {
+func TestPostgres_CalendarCollectionDeleteUnderContinuousMemberWrites(t *testing.T) {
 	var pool *sql.DB
 	db := openDAVPostgresStore(t, func(dsn string) (*sql.DB, error) {
 		var err error
@@ -737,7 +737,7 @@ func (r *calendarListChurn) ListForCalendar(ctx context.Context, calendarID int6
 // preflight transfers the members stored once its transaction holds the
 // collection, and decides the guest's read privilege on each member it did
 // not preflight from the ACL stored at that member then.
-func TestPostgresCalendarCollectionCopyChecksMembersAddedAfterThePreflight(t *testing.T) {
+func TestPostgres_CalendarCollectionCopyChecksMembersAddedAfterThePreflight(t *testing.T) {
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("denied=%t", denied), func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -811,7 +811,7 @@ func TestPostgresCalendarCollectionCopyChecksMembersAddedAfterThePreflight(t *te
 // the row its transaction locks, which a PROPPATCH holding the collection
 // waits on, so a PROPPATCH that lands after the preflight is carried to the
 // destination rather than reverted.
-func TestPostgresCalendarCollectionTransferKeepsAPropertyPatchAfterThePreflight(t *testing.T) {
+func TestPostgres_CalendarCollectionTransferKeepsAPropertyPatchAfterThePreflight(t *testing.T) {
 	for _, method := range []string{"COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			db := newDAVPostgresStore(t)
@@ -849,5 +849,38 @@ func TestPostgresCalendarCollectionTransferKeepsAPropertyPatchAfterThePreflight(
 				t.Errorf("%s target properties = %q %v %v %v, want the patched ones", method, target.Name, target.Description, target.Timezone, target.Color)
 			}
 		})
+	}
+}
+
+// A MOVE Destination differing from the source only in a "%" its name holds
+// names another collection. Decoding it a second time makes the two look like
+// one collection and refuses the MOVE as onto itself; answered on the
+// destination's own merits, a name holding "%" is no calendar slug.
+func TestPostgres_CalendarCollectionMoveToANameContainingPercent(t *testing.T) {
+	db := newDAVPostgresStore(t)
+	ctx := t.Context()
+	owner, err := db.Users.UpsertOAuthUser(ctx, "percent-move", "percent-move@example.test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := "aA"
+	if _, err := db.Calendars.Create(ctx, store.Calendar{UserID: owner.ID, Name: "Source", Slug: &slug}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewDavServer(Options{Store: db})
+	req := httptest.NewRequest("MOVE", "/dav/calendars/aA/", nil)
+	req.Header.Set("Destination", "/dav/calendars/a%2541/")
+	req = req.WithContext(auth.WithUser(req.Context(), owner))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "calendar-collection-location-ok") {
+		t.Fatalf("MOVE to /dav/calendars/a%%2541/ = %d, want 403 CALDAV:calendar-collection-location-ok: %s", rr.Code, rr.Body.String())
+	}
+	calendars, err := db.Calendars.ListByUser(ctx, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calendars) != 1 || calendars[0].Slug == nil || *calendars[0].Slug != "aA" {
+		t.Fatalf("calendars after the refused MOVE = %+v, want the source untouched", calendars)
 	}
 }

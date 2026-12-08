@@ -145,7 +145,7 @@ func TestCalendarMoveUsesExplicitAtomicBackend(t *testing.T) {
 		h, eventRepo := atomicMoveCalendarServer(buildCalendarObject(buildVEvent("event")), nil, nil)
 		req := newCopyMoveRequest("MOVE", source, destination, user)
 
-		rr := serveCopyMove(h, req)
+		rr := serve(h, nil, req)
 
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
@@ -162,7 +162,7 @@ func TestCalendarMoveUsesExplicitAtomicBackend(t *testing.T) {
 		h, eventRepo := atomicMoveCalendarServer(buildCalendarObject(buildVEvent("event", "SUMMARY:Source")), errors.New("atomic transfer failed"), errors.New("acl move failed"))
 		req := newCopyMoveRequest("MOVE", source, destination, user)
 
-		rr := serveCopyMove(h, req)
+		rr := serve(h, nil, req)
 
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("expected 500, got %d: %s", rr.Code, rr.Body.String())
@@ -258,7 +258,7 @@ func TestCalendarCopyAndMoveFailClosedOnDestinationLookupErrors(t *testing.T) {
 		h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo, CalendarTransfers: eventRepo}}
 		req := newCopyMoveRequest("COPY", "/dav/calendars/2/event.ics", "/dav/calendars/3/copied.ics", user)
 
-		rr := serveCopyMove(h, req)
+		rr := serve(h, nil, req)
 
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("expected successful copy to return 201, got %d: %s", rr.Code, rr.Body.String())
@@ -307,7 +307,7 @@ func TestCalendarCopyAndMoveFailClosedOnDestinationLookupErrors(t *testing.T) {
 			h := &DavServer{store: &store.Store{Calendars: calRepo, Events: eventRepo}}
 			req := newCopyMoveRequest(tc.method, "/dav/calendars/2/event.ics", "/dav/calendars/3/"+tc.destination+".ics", user)
 
-			rr := serveCopyMove(h, req)
+			rr := serve(h, nil, req)
 
 			if rr.Code != http.StatusInternalServerError {
 				t.Fatalf("expected %s to return 500, got %d: %s", tc.failure, rr.Code, rr.Body.String())
@@ -584,7 +584,7 @@ func TestCalendarCopyAndMoveOverwriteDifferentUIDDestinationRequiresRebindingPri
 			}}
 			req := newCopyMoveRequest(method, "/dav/calendars/5/alice.ics", "/dav/calendars/6/renamed.ics", delegate)
 
-			rr := serveCopyMove(h, req)
+			rr := serve(h, nil, req)
 
 			if rr.Code != http.StatusForbidden {
 				t.Fatalf("expected overwrite %s without rebinding privileges to be rejected, got %d: %s", method, rr.Code, rr.Body.String())

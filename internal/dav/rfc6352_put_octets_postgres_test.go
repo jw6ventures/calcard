@@ -33,11 +33,11 @@ func TestPostgres_DAVVCardPutGatesOctetsBeforeTheStore(t *testing.T) {
 		"nul-id": buildVCard("3.0", "UID:a\x00b", "FN:Nul UID"),
 	}
 	for name, card := range refused {
-		rr := putVCardAs(h, user, target(name), card, nil)
+		rr := putResource(h, user, target(name), card, nil)
 		assertCardDAVPreconditionStatus(t, rr, http.StatusBadRequest, "valid-address-data")
 	}
 
-	rr := putVCardAs(h, user, target("split"), buildVCard("4.0", "UID:split", "FN:Caf\xc3\r\n \xa9"), nil)
+	rr := putResource(h, user, target("split"), buildVCard("4.0", "UID:split", "FN:Caf\xc3\r\n \xa9"), nil)
 	if rr.Code != http.StatusCreated || rr.Header().Get("ETag") != "" {
 		t.Fatalf("PUT = %d with ETag %q, want 201 without one; body: %s", rr.Code, rr.Header().Get("ETag"), rr.Body.String())
 	}

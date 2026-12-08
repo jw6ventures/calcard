@@ -1,7 +1,6 @@
 package dav
 
 import (
-	"context"
 	"encoding/xml"
 	"errors"
 	"net/http"
@@ -496,7 +495,8 @@ func TestRFC4791_MkcalendarRefusesNonAtomicStateCreationBeforeWrite(t *testing.T
 // answer says nothing about the location, so it is reported as the server-side
 // failure it is.
 func TestRFC4791_MkcalendarLocationCheckDoesNotMaskRepositoryFailures(t *testing.T) {
-	calRepo := &failingCalendarListRepo{err: errors.New("database unavailable")}
+	err := errors.New("database unavailable")
+	calRepo := &fakeCalendarRepo{listAccessibleErr: err, listByUserErr: err}
 	h := &DavServer{store: &store.Store{Calendars: calRepo}}
 
 	rr := httptest.NewRecorder()
@@ -505,21 +505,6 @@ func TestRFC4791_MkcalendarLocationCheckDoesNotMaskRepositoryFailures(t *testing
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("MKCALENDAR under an unreadable parent = %d, want 500; body: %s", rr.Code, rr.Body.String())
 	}
-}
-
-// failingCalendarListRepo fails every lookup that reaches the database, which is
-// how an outage reaches a handler that resolves a collection by name.
-type failingCalendarListRepo struct {
-	fakeCalendarRepo
-	err error
-}
-
-func (f *failingCalendarListRepo) ListAccessible(context.Context, int64) ([]store.CalendarAccess, error) {
-	return nil, f.err
-}
-
-func (f *failingCalendarListRepo) ListByUser(context.Context, int64) ([]store.Calendar, error) {
-	return nil, f.err
 }
 
 // Section 5.3.1.1 (DAV:resource-must-be-null) and §1.3: no resource may exist at

@@ -483,8 +483,8 @@ func TestFreeBusySortsPublishedPeriodsAscending(t *testing.T) {
 
 func TestFreeBusyMergeDropsNonPositivePeriods(t *testing.T) {
 	instant := freeBusyInterval{
-		start:  mustFreeBusyTime(t, "20240601T110000Z"),
-		end:    mustFreeBusyTime(t, "20240601T110000Z"),
+		start:  mustUTC(t, "20240601T110000Z"),
+		end:    mustUTC(t, "20240601T110000Z"),
 		fbType: freeBusyBusy,
 	}
 	if got := mergeFreeBusyPeriods([]freeBusyInterval{instant}); len(got) != 0 {
@@ -492,29 +492,20 @@ func TestFreeBusyMergeDropsNonPositivePeriods(t *testing.T) {
 	}
 
 	intervals := []freeBusyInterval{
-		{start: mustFreeBusyTime(t, "20240601T090000Z"), end: mustFreeBusyTime(t, "20240601T100000Z"), fbType: freeBusyBusy},
-		{start: mustFreeBusyTime(t, "20240601T093000Z"), end: mustFreeBusyTime(t, "20240601T093000Z"), fbType: freeBusyBusy},
-		{start: mustFreeBusyTime(t, "20240601T110000Z"), end: mustFreeBusyTime(t, "20240601T110000Z"), fbType: freeBusyBusy},
-		{start: mustFreeBusyTime(t, "20240601T130000Z"), end: mustFreeBusyTime(t, "20240601T120000Z"), fbType: freeBusyBusy},
+		{start: mustUTC(t, "20240601T090000Z"), end: mustUTC(t, "20240601T100000Z"), fbType: freeBusyBusy},
+		{start: mustUTC(t, "20240601T093000Z"), end: mustUTC(t, "20240601T093000Z"), fbType: freeBusyBusy},
+		{start: mustUTC(t, "20240601T110000Z"), end: mustUTC(t, "20240601T110000Z"), fbType: freeBusyBusy},
+		{start: mustUTC(t, "20240601T130000Z"), end: mustUTC(t, "20240601T120000Z"), fbType: freeBusyBusy},
 	}
 
 	merged := mergeFreeBusyPeriods(intervals)
 	if len(merged) != 1 {
 		t.Fatalf("merged = %d periods, want 1: %+v", len(merged), merged)
 	}
-	if !merged[0].start.Equal(mustFreeBusyTime(t, "20240601T090000Z")) ||
-		!merged[0].end.Equal(mustFreeBusyTime(t, "20240601T100000Z")) {
+	if !merged[0].start.Equal(mustUTC(t, "20240601T090000Z")) ||
+		!merged[0].end.Equal(mustUTC(t, "20240601T100000Z")) {
 		t.Errorf("positive interval changed during merge: %+v", merged[0])
 	}
-}
-
-func mustFreeBusyTime(t *testing.T, value string) time.Time {
-	t.Helper()
-	parsed, ok := parseUTCDateTime(value)
-	if !ok {
-		t.Fatalf("fixture %q is not a date with UTC time", value)
-	}
-	return parsed
 }
 
 // The two routes a collection publishes busy time through -- a VEVENT
@@ -564,9 +555,7 @@ func TestFreeBusyCoalescesAcrossStoredAndDerivedPeriods(t *testing.T) {
 // and a resource holding only overrides.
 func heterogeneousFreeBusyServer(t *testing.T) *DavServer {
 	t.Helper()
-	if _, err := time.LoadLocation("America/Chicago"); err != nil {
-		t.Skipf("tzdata unavailable: %v", err)
-	}
+	requireZone(t, "America/Chicago")
 	chicago := chicagoVTimezone()
 
 	object := func(lines ...string) string {

@@ -93,10 +93,7 @@ func TestInsertedVTimezonePlacesEveryWallClockAsTheHostZoneDoes(t *testing.T) {
 	for _, tzid := range fidelityZones {
 		t.Run(tzid, func(t *testing.T) {
 			t.Parallel()
-			loc, err := time.LoadLocation(tzid)
-			if err != nil {
-				t.Skipf("tzdata unavailable: %v", err)
-			}
+			loc := requireZone(t, tzid)
 			host := newCalendarTimeRangeMatcher("", &icalNode{name: "VCALENDAR"}, floatingZone{})
 			for _, span := range spans {
 				definition, ok := ical.VTimezone(tzid, span.first, maxDate)
