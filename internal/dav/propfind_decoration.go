@@ -225,7 +225,7 @@ func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, 
 }
 
 func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.User, responses []response) error {
-	if h == nil || !h.hasACLStore() {
+	if !h.hasACLStore() {
 		return nil
 	}
 	canonicalSeen := make(map[string]struct{})
@@ -292,7 +292,7 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 	p.InheritedACLSet = &hrefListProp{}
 	inheritedACLPath := inheritedACLSourcePath(resourcePath)
 	var inheritedEntries []store.ACLEntry
-	if inheritedACLPath != "" && h != nil && h.hasACLStore() {
+	if inheritedACLPath != "" && h.hasACLStore() {
 		var err error
 		inheritedEntries, err = h.aclEntriesForResource(ctx, inheritedACLPath)
 		if err != nil {
@@ -335,7 +335,7 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 			p.aclForbidden = true
 		} else {
 			var entries []store.ACLEntry
-			if h != nil && h.hasACLStore() {
+			if h.hasACLStore() {
 				entries, err = h.aclEntriesForResource(ctx, resourcePath)
 				if err != nil {
 					return err

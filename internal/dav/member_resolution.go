@@ -3,7 +3,6 @@ package dav
 import (
 	"context"
 	"net/http"
-	"sync"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -14,19 +13,6 @@ type memberNameCacheKey struct {
 	domain       davPathDomain
 	collectionID int64
 	segment      string
-}
-
-type memberNameCache struct {
-	mu    sync.Mutex
-	names map[memberNameCacheKey]string
-}
-
-type memberNameCacheContextKey struct{}
-
-// withMemberNameCache gives a request one cache of the member names its
-// segments resolved to, so each costs its lookups once.
-func withMemberNameCache(ctx context.Context) context.Context {
-	return context.WithValue(ctx, memberNameCacheContextKey{}, &memberNameCache{names: map[memberNameCacheKey]string{}})
 }
 
 // resolveMemberName is the stored name the decoded member segment of
@@ -40,28 +26,19 @@ func withMemberNameCache(ctx context.Context) context.Context {
 func (h *DavServer) resolveMemberName(ctx context.Context, domain davPathDomain, collectionID int64, segment string) (string, error) {
 	name := memberNameFromSegment(segment, domain)
 	legacy := legacyMemberName(segment)
-	if legacy == name || legacy == "" || collectionID == birthdayCalendarID || h == nil || h.store == nil {
+	if legacy == name || legacy == "" || collectionID == birthdayCalendarID || h.store == nil {
 		return name, nil
 	}
 	key := memberNameCacheKey{domain: domain, collectionID: collectionID, segment: segment}
-	cache, _ := ctx.Value(memberNameCacheContextKey{}).(*memberNameCache)
-	if cache != nil {
-		cache.mu.Lock()
-		cached, ok := cache.names[key]
-		cache.mu.Unlock()
-		if ok {
-			return cached, nil
-		}
+	state := davRequestStateFromContext(ctx)
+	if cached, ok := state.memberName(key); ok {
+		return cached, nil
 	}
 	resolved, err := h.chooseMemberName(ctx, domain, collectionID, name, legacy)
 	if err != nil {
 		return "", err
 	}
-	if cache != nil {
-		cache.mu.Lock()
-		cache.names[key] = resolved
-		cache.mu.Unlock()
-	}
+	state.putMemberName(key, resolved)
 	return resolved, nil
 }
 
@@ -115,12 +92,8 @@ func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, 
 // the member its URL resolved to may be the change.
 func (h *DavServer) invalidateRequestResolution(r *http.Request) error {
 	invalidateDAVRequestState(r.Context())
-	if cache, _ := r.Context().Value(memberNameCacheContextKey{}).(*memberNameCache); cache != nil {
-		cache.mu.Lock()
-		clear(cache.names)
-		cache.mu.Unlock()
-	}
 	if state := davRequestStateFromContext(r.Context()); state != nil {
+		state.clearMemberNames()
 		if target, ok := state.primaryDAVTarget(cleanDAVPath(r.URL.Path)); ok && target.Resource {
 			target.ResourceName = memberNameFromSegment(target.MemberSegment, target.Domain)
 			state.setPrimaryDAVTarget(target)

@@ -43,7 +43,7 @@ func (b *propfindBuild) lockNullFallback(ctx context.Context, cleanPath string, 
 // member at cleanPath carried, so the resource is named as a mapped member at
 // that spelling would be; with none, the lock's root names it.
 func (h *DavServer) lockNullResourceResponse(ctx context.Context, user *store.User, cleanPath, href string) (*response, error) {
-	if h == nil || h.store == nil || h.store.Locks == nil || user == nil {
+	if h.store == nil || h.store.Locks == nil || user == nil {
 		return nil, nil
 	}
 	canonicalPath, err := h.canonicalDAVPath(ctx, user, cleanPath)
@@ -83,7 +83,7 @@ func (h *DavServer) lockNullResourceResponse(ctx context.Context, user *store.Us
 }
 
 func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User, cleanPath, depth string, responses []response) ([]response, error) {
-	if !depthIncludesChildren(depth) || h == nil || h.store == nil || h.store.Locks == nil || user == nil {
+	if !depthIncludesChildren(depth) || h.store == nil || h.store.Locks == nil || user == nil {
 		return responses, nil
 	}
 	parentPath := cleanDAVPath(cleanPath)

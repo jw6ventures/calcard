@@ -13,7 +13,7 @@ import (
 // every principal, as a decision for one resource does: an ACE may name the
 // user by any href that denotes it, which only NormalizePrincipalHref matches.
 func (h *DavServer) prefetchACLEntries(ctx context.Context, user *store.User, relevantPaths []string) (map[string][]store.ACLEntry, error) {
-	if h == nil || !h.hasACLStore() || user == nil {
+	if !h.hasACLStore() || user == nil {
 		return nil, nil
 	}
 	entries, err := h.store.ACLEntries.ListByResources(ctx, relevantPaths)

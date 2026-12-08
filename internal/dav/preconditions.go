@@ -341,7 +341,7 @@ func (e *ifHeaderEvaluator) addLockTokens(tokens map[string]struct{}, canonicalP
 // cannot tell a resource the requester may not see from one that is not
 // there.
 func (h *DavServer) readableValidators(ctx context.Context, user *store.User, cleanPath string) (resourceValidators, error) {
-	if h == nil || h.store == nil {
+	if h.store == nil {
 		return resourceValidators{}, nil
 	}
 	target := parsedDAVTarget(ctx, cleanPath)

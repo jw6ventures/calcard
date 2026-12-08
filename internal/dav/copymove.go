@@ -91,7 +91,7 @@ func (h *DavServer) parseDestinationHeader(r *http.Request) (string, bool, error
 // instead of issuing one lock query each. On prefetch failure it returns the
 // request unchanged and the individual checks fall back to direct queries.
 func (h *DavServer) prefetchCopyMoveLocks(r *http.Request, srcPath, destPath string) *http.Request {
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return r
 	}
 	_, union, err := h.resolveLockTargets(r, []string{srcPath, destPath, path.Dir(srcPath), path.Dir(destPath)})

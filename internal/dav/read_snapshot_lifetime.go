@@ -131,7 +131,7 @@ func refusalMargin(writeTimeout time.Duration) time.Duration {
 // writeTimeout is APP_HTTP_WRITE_TIMEOUT, or 0 when the server has no
 // configuration.
 func (h *DavServer) writeTimeout() time.Duration {
-	if h == nil || h.cfg == nil {
+	if h.cfg == nil {
 		return 0
 	}
 	return h.cfg.HTTP.WriteTimeout

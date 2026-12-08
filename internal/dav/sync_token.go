@@ -191,7 +191,7 @@ func buildSyncPageToken(kind string, id int64, position syncPosition, last store
 }
 
 func (h *DavServer) syncHistoryRetention() time.Duration {
-	if h != nil && h.cfg != nil {
+	if h.cfg != nil {
 		return h.cfg.DAV.SyncHistoryRetention
 	}
 	return 0

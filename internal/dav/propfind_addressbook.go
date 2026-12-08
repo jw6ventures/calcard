@@ -134,7 +134,7 @@ func (h *DavServer) canReadAddressBookCollection(ctx context.Context, user *stor
 	if err != nil || access != memberAccessUndecided {
 		return access == memberAccessGranted, err
 	}
-	return h == nil || !h.hasACLStore(), nil
+	return !h.hasACLStore(), nil
 }
 
 // appendAddressBookMembers is appendCalendarMembers for the contacts of book.

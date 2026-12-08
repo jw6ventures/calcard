@@ -10,7 +10,7 @@ import (
 )
 
 func (h *DavServer) getCalendar(ctx context.Context, id int64) (*store.Calendar, error) {
-	if h == nil || h.store == nil || h.store.Calendars == nil {
+	if h.store == nil || h.store.Calendars == nil {
 		return nil, store.ErrNotFound
 	}
 	state := davRequestStateFromContext(ctx)
@@ -29,7 +29,7 @@ func (h *DavServer) getCalendar(ctx context.Context, id int64) (*store.Calendar,
 }
 
 func (h *DavServer) accessibleCalendars(ctx context.Context, user *store.User) ([]store.CalendarAccess, error) {
-	if h == nil || h.store == nil || h.store.Calendars == nil || user == nil {
+	if h.store == nil || h.store.Calendars == nil || user == nil {
 		return nil, nil
 	}
 
@@ -136,7 +136,7 @@ func calendarAccessFromContext(user *store.User, cal *store.Calendar, pc *privil
 // calendar id. It depends on neither the path nor the privilege being decided,
 // so a request reads it once however many members it decides.
 func (h *DavServer) storedCalendarAccess(ctx context.Context, user *store.User, id int64) (*store.CalendarAccess, error) {
-	if user == nil || h == nil || h.store == nil || h.store.Calendars == nil {
+	if user == nil || h.store == nil || h.store.Calendars == nil {
 		return nil, nil
 	}
 	state := davRequestStateFromContext(ctx)

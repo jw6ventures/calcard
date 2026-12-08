@@ -12,7 +12,7 @@ import (
 )
 
 func (h *DavServer) lockDiscoveryForPath(ctx context.Context, resourcePath string) (*lockDiscoveryProp, error) {
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return &lockDiscoveryProp{}, nil
 	}
 	resourcePath, paths := h.lockLookupPathsForResource(ctx, resourcePath)
@@ -86,7 +86,7 @@ func (h *DavServer) locksForLookupPaths(ctx context.Context, paths []string) ([]
 // resulting index. Per-response lockDiscoveryForPath calls then read from the
 // index instead of issuing a query each, collapsing a Depth: 1 N+1 to one query.
 func (h *DavServer) prefetchLockBatchIndex(ctx context.Context, responses []response) (context.Context, error) {
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return ctx, nil
 	}
 	var union orderedSet

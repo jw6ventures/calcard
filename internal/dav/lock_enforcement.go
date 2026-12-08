@@ -98,7 +98,7 @@ func (h *DavServer) lockAllowsWrite(r *http.Request, target resolvedLockTarget, 
 // checkLocks verifies several write targets at once, fetching the union of
 // their lock lookup paths in a single query instead of one query per target.
 func (h *DavServer) checkLocks(r *http.Request, resourcePaths ...string) (bool, error) {
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return true, nil
 	}
 	targets, union, err := h.resolveLockTargets(r, resourcePaths)
@@ -138,7 +138,7 @@ func (h *DavServer) checkLocks(r *http.Request, resourcePaths ...string) (bool, 
 // later has a token the request could not have known, so the store is not
 // handed the rest of a header that may carry many thousands of them.
 func (h *DavServer) lockPreconditions(r *http.Request, resourcePaths ...string) ([]store.LockPrecondition, error) {
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return nil, nil
 	}
 	targets, union, err := h.resolveLockTargets(r, resourcePaths)
@@ -190,7 +190,7 @@ func (h *DavServer) submittedOwnLockTokens(r *http.Request, lookupPaths []string
 // members removes a lock-null resource with them, so it must satisfy that
 // resource's lock as it does a member's (RFC 4918 §9.6.1, §9.9.2, §7.3).
 func (h *DavServer) lockedPathsBelow(ctx context.Context, collectionPath string) ([]string, error) {
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return nil, nil
 	}
 	locks, err := h.store.Locks.ListByResourcePrefix(ctx, strings.TrimSuffix(collectionPath, "/")+"/")
@@ -245,7 +245,7 @@ func (h *DavServer) rebindCollectionLocks(ctx context.Context, fromPath, toPath 
 	if fromPath == "" || toPath == "" || fromPath == toPath {
 		return nil
 	}
-	if h == nil || h.store == nil || h.store.Locks == nil {
+	if h.store == nil || h.store.Locks == nil {
 		return nil
 	}
 	defer invalidateDAVRequestState(ctx)

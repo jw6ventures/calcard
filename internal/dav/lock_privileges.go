@@ -72,7 +72,7 @@ func (h *DavServer) lockTargetState(ctx context.Context, user *store.User, clean
 			}
 			return false, nil, err
 		} else if matched {
-			if h == nil || h.store == nil || h.store.Contacts == nil {
+			if h.store == nil || h.store.Contacts == nil {
 				return true, nil, nil
 			}
 			existing, err := h.store.Contacts.GetByResourceName(ctx, addressBookID, resourceName)
@@ -102,7 +102,7 @@ func (h *DavServer) lockTargetState(ctx context.Context, user *store.User, clean
 			}
 			return false, nil, err
 		} else if matched {
-			if h == nil || h.store == nil || h.store.Events == nil {
+			if h.store == nil || h.store.Events == nil {
 				return true, nil, nil
 			}
 			existing, err := h.store.Events.GetByResourceName(ctx, calendarID, resourceName)

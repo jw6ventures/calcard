@@ -19,6 +19,7 @@ type davRequestState struct {
 	calendarAccess        map[calendarAccessKey]*store.CalendarAccess
 	primaryTarget         *davTarget
 	ifHeader              *ifHeaderState
+	memberNames           map[memberNameCacheKey]string
 	// work is the recurrence and observance budget shared by every
 	// evaluation and reading that answers this request, created the first
 	// time one is asked for and kept for the rest of the request.
@@ -58,7 +59,39 @@ func withDAVRequestState(ctx context.Context) context.Context {
 		calendars:             make(map[int64]*store.Calendar),
 		addressBooks:          make(map[int64]*store.AddressBook),
 		calendarAccess:        make(map[calendarAccessKey]*store.CalendarAccess),
+		memberNames:           make(map[memberNameCacheKey]string),
 	})
+}
+
+// memberName is the stored name a member segment resolved to earlier in the request.
+func (s *davRequestState) memberName(key memberNameCacheKey) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, ok := s.memberNames[key]
+	return name, ok
+}
+
+func (s *davRequestState) putMemberName(key memberNameCacheKey, name string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.memberNames[key] = name
+}
+
+// clearMemberNames drops the member-name resolutions; only
+// invalidateRequestResolution does, not invalidateDAVRequestState.
+func (s *davRequestState) clearMemberNames() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.memberNames)
 }
 
 func (s *davRequestState) calendar(id int64) (*store.Calendar, bool) {

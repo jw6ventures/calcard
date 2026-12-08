@@ -239,7 +239,7 @@ func (h *DavServer) aclPrincipalHrefs(ctx context.Context, user *store.User, can
 	if owner != "" {
 		principalHrefs = append(principalHrefs, owner)
 	}
-	if h != nil && h.hasACLStore() {
+	if h.hasACLStore() {
 		entries, err := h.aclEntriesForResource(ctx, canonicalPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load ACL: %w", err)
@@ -285,7 +285,7 @@ func (h *DavServer) aclPrincipalResponse(ctx context.Context, current *store.Use
 	if current != nil && current.ID == id {
 		self := *current
 		principal = &self
-	} else if h != nil && h.store != nil && h.store.Users != nil {
+	} else if h.store != nil && h.store.Users != nil {
 		var err error
 		principal, err = h.store.Users.GetByID(ctx, id)
 		if err != nil {
@@ -589,7 +589,7 @@ func holdsPrincipalMembers(cleanPath string) bool {
 // addresses of other users on a shared server; RFC 3744 §9.4 reports only what
 // the requester may read.
 func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, request principalPropertySearchRequest) ([]response, error) {
-	if h == nil || h.store == nil || h.store.Users == nil {
+	if h.store == nil || h.store.Users == nil {
 		return nil, errors.New("principal repository unavailable")
 	}
 	principals, err := h.store.Users.ListActive(ctx)

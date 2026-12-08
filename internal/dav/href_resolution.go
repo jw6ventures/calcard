@@ -114,7 +114,7 @@ func parseAuthority(raw string) (authority, bool) {
 // publishedAuthority is the authority of the configured base URL, with its
 // scheme's default port filled in. It is parsed once per server.
 func (h *DavServer) publishedAuthority() (authority, bool) {
-	if h == nil || h.cfg == nil {
+	if h.cfg == nil {
 		return authority{}, false
 	}
 	h.publishedOnce.Do(func() {

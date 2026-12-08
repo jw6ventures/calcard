@@ -21,7 +21,7 @@ import (
 // refused with errMultistatusTooLarge rather than read whole.
 func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.User, responses []response, mask propDecorationMask) (map[string][]store.DeadProperty, error) {
 	result := make(map[string][]store.DeadProperty)
-	if h == nil || h.store == nil || h.store.DeadProperties == nil {
+	if h.store == nil || h.store.DeadProperties == nil {
 		return result, nil
 	}
 	if mask.deadSelected && len(mask.deadNames) == 0 {

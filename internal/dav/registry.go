@@ -3,6 +3,7 @@ package dav
 import (
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -11,19 +12,32 @@ type Extension interface {
 	RegisterDAV(*Registry)
 }
 
+// MethodHandler serves a request for a method registered with RegisterMethod. Unless the route is MethodAuthNone, the request context carries an authenticated user.
 type MethodHandler func(http.ResponseWriter, *http.Request)
+
+// ReportHandler answers a REPORT registered for a path and report name. It reports whether it wrote the response; false leaves the request to the built-in report handling.
 type ReportHandler func(http.ResponseWriter, *http.Request, RequestContext) bool
+
+// PutValidator inspects a PUT before the resource is stored. A non-nil error refuses the request: a *ResponseError sets the status and body, an unavailable store is answered 503, and any other error 400.
 type PutValidator func(PutValidation) error
+
+// CollectionContributor adds collections to the PROPFIND listing of exactly the path it is registered for.
 type CollectionContributor func(RequestContext) ([]Collection, error)
+
+// PropfindDecorator adjusts the properties of each PROPFIND response at or under the path it is registered for. A non-nil error fails the request.
 type PropfindDecorator func(RequestContext, *PropfindProperties) error
 
+// MethodAuthPolicy says whether a registered method route serves unauthenticated requests.
 type MethodAuthPolicy int
 
 const (
+	// MethodAuthRequired serves the route only to authenticated requests; it is the zero value.
 	MethodAuthRequired MethodAuthPolicy = iota
+	// MethodAuthNone serves the route to unauthenticated requests too.
 	MethodAuthNone
 )
 
+// MethodOptions configures a method route.
 type MethodOptions struct {
 	Auth MethodAuthPolicy
 }
@@ -67,6 +81,7 @@ type propfindDecoratorRegistration struct {
 // Registry stores default DAV modules and caller-provided extensions.
 type Registry struct {
 	collections            []string
+	extensions             []string // collections outside the default DAV trees
 	methodHandlers         []routeRegistration
 	reportHandlers         []reportRegistration
 	putValidators          []putValidatorRegistration
@@ -74,20 +89,24 @@ type Registry struct {
 	propfindDecorators     []propfindDecoratorRegistration
 }
 
+// NewRegistry returns an empty Registry. NewDavServer registers the default modules in its own.
 func NewRegistry() *Registry {
 	return &Registry{}
 }
 
+// RegisterCollection declares prefix a DAV collection. One outside the default /dav trees is listed under its parent in PROPFIND and answers OPTIONS without the CalDAV and CardDAV classes. Registering a prefix twice is a no-op.
 func (r *Registry) RegisterCollection(prefix string) {
 	prefix = normalizeRegistryPrefix(prefix)
-	for _, existing := range r.collections {
-		if existing == prefix {
-			return
-		}
+	if slices.Contains(r.collections, prefix) {
+		return
 	}
 	r.collections = append(r.collections, prefix)
+	if !isDefaultDAVPath(prefix) {
+		r.extensions = append(r.extensions, prefix)
+	}
 }
 
+// RegisterMethod serves method (case-insensitive) for paths at or under prefix. A nil handler or empty method is ignored. The longest matching prefix wins, a later registration winning a tie; on the default DAV trees a built-in method is never routed here.
 func (r *Registry) RegisterMethod(method, prefix string, opts MethodOptions, handler MethodHandler) {
 	if handler == nil {
 		return
@@ -104,10 +123,12 @@ func (r *Registry) RegisterMethod(method, prefix string, opts MethodOptions, han
 	})
 }
 
+// RegisterReport answers the REPORT named reportName (its local name, such as "calendar-query") under prefix. On the default DAV trees a built-in report is not routed here; see RegisterReportOverride.
 func (r *Registry) RegisterReport(prefix, reportName string, handler ReportHandler) {
 	r.registerReport(prefix, reportName, handler, false)
 }
 
+// RegisterReportOverride is RegisterReport for a report the default modules also serve: the handler runs first, and a false return falls back to the built-in report.
 func (r *Registry) RegisterReportOverride(prefix, reportName string, handler ReportHandler) {
 	r.registerReport(prefix, reportName, handler, true)
 }
@@ -124,6 +145,7 @@ func (r *Registry) registerReport(prefix, reportName string, handler ReportHandl
 	})
 }
 
+// RegisterPutValidator runs validator on every PUT at or under prefix before the resource is stored. Matching validators run in registration order and the first error refuses the PUT.
 func (r *Registry) RegisterPutValidator(prefix string, validator PutValidator) {
 	if validator == nil {
 		return
@@ -134,6 +156,7 @@ func (r *Registry) RegisterPutValidator(prefix string, validator PutValidator) {
 	})
 }
 
+// RegisterCollectionContributor adds contributor's collections to the PROPFIND listing of exactly prefix.
 func (r *Registry) RegisterCollectionContributor(prefix string, contributor CollectionContributor) {
 	if contributor == nil {
 		return
@@ -144,6 +167,7 @@ func (r *Registry) RegisterCollectionContributor(prefix string, contributor Coll
 	})
 }
 
+// RegisterPropfindDecorator runs decorator over each PROPFIND response at or under prefix.
 func (r *Registry) RegisterPropfindDecorator(prefix string, decorator PropfindDecorator) {
 	if decorator == nil {
 		return
@@ -154,14 +178,22 @@ func (r *Registry) RegisterPropfindDecorator(prefix string, decorator PropfindDe
 	})
 }
 
+// HasCollection reports whether prefix has been registered as a collection.
 func (r *Registry) HasCollection(prefix string) bool {
-	prefix = normalizeRegistryPrefix(prefix)
-	for _, existing := range r.collections {
-		if existing == prefix {
-			return true
+	return slices.Contains(r.collections, normalizeRegistryPrefix(prefix))
+}
+
+// longestPrefix is the eligible item with the longest prefix, a later item
+// winning a tie.
+func longestPrefix[T any](items []T, prefix func(T) string, eligible func(T) bool) (T, bool) {
+	var selected T
+	found := false
+	for _, c := range items {
+		if eligible(c) && (!found || len(prefix(c)) >= len(prefix(selected))) {
+			selected, found = c, true
 		}
 	}
-	return false
+	return selected, found
 }
 
 func (r *Registry) methodRoute(method, requestPath string) (routeRegistration, bool) {
@@ -169,32 +201,18 @@ func (r *Registry) methodRoute(method, requestPath string) (routeRegistration, b
 	// arrive canonically uppercase, so no per-request normalization is needed.
 	cleanPath := normalizeRegistryPrefix(requestPath)
 	defaultPath := isDefaultDAVPath(cleanPath)
-	var selected routeRegistration
-	found := false
-	for _, candidate := range r.methodHandlers {
-		if candidate.method != method || !registryPrefixMatch(cleanPath, candidate.prefix) {
-			continue
-		}
-		if defaultPath && isCoreDAVMethod(candidate.method) {
-			continue
-		}
-		if !found || len(candidate.prefix) >= len(selected.prefix) {
-			selected = candidate
-			found = true
-		}
-	}
-	return selected, found
+	return longestPrefix(r.methodHandlers, func(c routeRegistration) string { return c.prefix }, func(c routeRegistration) bool {
+		return c.method == method && registryPrefixMatch(cleanPath, c.prefix) && !(defaultPath && isCoreDAVMethod(c.method))
+	})
 }
 
+// RegisteredMethods lists the distinct methods registered with RegisterMethod, in registration order.
 func (r *Registry) RegisteredMethods() []string {
-	seen := make(map[string]struct{})
 	var methods []string
 	for _, candidate := range r.methodHandlers {
-		if _, ok := seen[candidate.method]; ok {
-			continue
+		if !slices.Contains(methods, candidate.method) {
+			methods = append(methods, candidate.method)
 		}
-		seen[candidate.method] = struct{}{}
-		methods = append(methods, candidate.method)
 	}
 	return methods
 }
@@ -203,39 +221,23 @@ func (r *Registry) reportHandler(requestPath, reportName string) (ReportHandler,
 	cleanPath := normalizeRegistryPrefix(requestPath)
 	reportName = strings.TrimSpace(reportName)
 	requiresOverride := isDefaultDAVPath(cleanPath) && isCoreReportName(reportName)
-	var selected reportRegistration
-	found := false
-	for _, candidate := range r.reportHandlers {
-		if requiresOverride && !candidate.overrideCore {
-			continue
-		}
-		if candidate.name != reportName || !registryPrefixMatch(cleanPath, candidate.prefix) {
-			continue
-		}
-		if !found || len(candidate.prefix) >= len(selected.prefix) {
-			selected = candidate
-			found = true
-		}
-	}
+	selected, found := longestPrefix(r.reportHandlers, func(c reportRegistration) string { return c.prefix }, func(c reportRegistration) bool {
+		return (!requiresOverride || c.overrideCore) && c.name == reportName && registryPrefixMatch(cleanPath, c.prefix)
+	})
 	return selected.handler, found
 }
 
 func (r *Registry) registeredMethodsForPath(requestPath string) []string {
 	cleanPath := normalizeRegistryPrefix(requestPath)
-	seen := make(map[string]struct{})
+	defaultPath := isDefaultDAVPath(cleanPath)
 	var methods []string
 	for _, candidate := range r.methodHandlers {
-		if !registryPrefixMatch(cleanPath, candidate.prefix) {
+		if !registryPrefixMatch(cleanPath, candidate.prefix) || (defaultPath && isCoreDAVMethod(candidate.method)) {
 			continue
 		}
-		if isDefaultDAVPath(cleanPath) && isCoreDAVMethod(candidate.method) {
-			continue
+		if !slices.Contains(methods, candidate.method) {
+			methods = append(methods, candidate.method)
 		}
-		if _, ok := seen[candidate.method]; ok {
-			continue
-		}
-		seen[candidate.method] = struct{}{}
-		methods = append(methods, candidate.method)
 	}
 	return methods
 }
@@ -282,10 +284,7 @@ func (r *Registry) contributeCollections(ctx RequestContext) ([]Collection, erro
 func (r *Registry) staticChildCollections(parent string) []Collection {
 	parent = normalizeRegistryPrefix(parent)
 	var collections []Collection
-	for _, collection := range r.collections {
-		if isDefaultDAVPath(collection) {
-			continue
-		}
+	for _, collection := range r.extensions {
 		if normalizeRegistryPrefix(path.Dir(collection)) != parent {
 			continue
 		}
@@ -303,10 +302,7 @@ func (r *Registry) staticChildCollections(parent string) []Collection {
 
 func (r *Registry) registeredExtensionCollection(requestPath string) (Collection, bool) {
 	cleanPath := normalizeRegistryPrefix(requestPath)
-	for _, collection := range r.collections {
-		if isDefaultDAVPath(collection) {
-			continue
-		}
+	for _, collection := range r.extensions {
 		if cleanPath != collection {
 			continue
 		}
@@ -323,10 +319,7 @@ func (r *Registry) isExtensionPath(requestPath string) bool {
 	if isDefaultDAVPath(cleanPath) {
 		return false
 	}
-	for _, collection := range r.collections {
-		if isDefaultDAVPath(collection) {
-			continue
-		}
+	for _, collection := range r.extensions {
 		if registryPrefixMatch(cleanPath, collection) {
 			return true
 		}
@@ -369,24 +362,25 @@ func registryPrefixMatch(requestPath, prefix string) bool {
 	return strings.HasPrefix(requestPath, strings.TrimSuffix(prefix, "/")+"/")
 }
 
+// defaultDAVCollections are the service root and the three collection roots
+// the default modules serve.
+var defaultDAVCollections = []string{davRootPath, principalPrefix, calendarPrefix, addressBookPrefix}
+
 func isDefaultDAVPath(requestPath string) bool {
 	requestPath = normalizeRegistryPrefix(requestPath)
-	switch {
-	case requestPath == davRootPath:
-		return true
-	case registryPrefixMatch(requestPath, principalPrefix):
-		return true
-	case registryPrefixMatch(requestPath, calendarPrefix):
-		return true
-	case registryPrefixMatch(requestPath, addressBookPrefix):
-		return true
-	default:
-		return false
+	return requestPath == davRootPath || slices.ContainsFunc(defaultDAVCollections[1:], func(root string) bool {
+		return registryPrefixMatch(requestPath, root)
+	})
+}
+
+func registerDefaultDAVModules(r *Registry) {
+	for _, prefix := range defaultDAVCollections {
+		r.RegisterCollection(prefix)
 	}
 }
 
 func isCoreReportName(reportName string) bool {
-	switch strings.TrimSpace(reportName) {
+	switch reportName {
 	case reportNameCalendarQuery, reportNameCalendarMultiget, reportNameFreeBusyQuery,
 		reportNameAddressbookQuery, reportNameAddressbookMultiget,
 		reportNameSyncCollection, reportNameExpandProperty:
@@ -397,7 +391,7 @@ func isCoreReportName(reportName string) bool {
 }
 
 func isCoreDAVMethod(method string) bool {
-	switch strings.ToUpper(strings.TrimSpace(method)) {
+	switch method {
 	case http.MethodHead, http.MethodGet, http.MethodOptions, http.MethodPut, http.MethodDelete,
 		methodPropfind, methodProppatch, methodMkcol, methodMkcalendar, methodReport, methodCopy, methodMove, methodLock, methodUnlock, methodACL:
 		return true

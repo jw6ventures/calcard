@@ -14,7 +14,7 @@ import (
 // Enabled by default (including when no config is wired, as in tests); the
 // APP_DAV_PROPFIND_INFINITY_ENABLED env var can turn it off.
 func (h *DavServer) propfindInfinityEnabled() bool {
-	return h == nil || h.cfg == nil || h.cfg.DAV.PropfindInfinityEnabled
+	return h.cfg == nil || h.cfg.DAV.PropfindInfinityEnabled
 }
 
 func (h *DavServer) propfind(w http.ResponseWriter, r *http.Request) {

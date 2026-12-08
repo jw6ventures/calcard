@@ -3,6 +3,7 @@ package dav
 import (
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -50,6 +51,9 @@ type DavServer struct {
 	registry *Registry
 	log      *logging.Logger
 
+	logOnce      sync.Once
+	registryOnce sync.Once
+
 	publishedOnce sync.Once
 	published     authority
 	publishedOK   bool
@@ -77,20 +81,25 @@ func NewDavServer(opts Options) *DavServer {
 // logger returns a usable logger, lazily creating a no-op one so handlers never
 // need to nil-check before logging.
 func (h *DavServer) logger() *logging.Logger {
-	if h.log == nil {
-		h.log = logging.New(nil, logClass)
-	}
+	h.logOnce.Do(func() {
+		if h.log == nil {
+			h.log = logging.New(nil, logClass)
+		}
+	})
 	return h.log
 }
 
 func (h *DavServer) davRegistry() *Registry {
-	if h.registry == nil {
-		h.registry = NewRegistry()
-		registerDefaultDAVModules(h.registry)
-	}
+	h.registryOnce.Do(func() {
+		if h.registry == nil {
+			h.registry = NewRegistry()
+			registerDefaultDAVModules(h.registry)
+		}
+	})
 	return h.registry
 }
 
+// RegisteredMethods lists the extension methods registered with the server so a router can mount them.
 func (h *DavServer) RegisteredMethods() []string {
 	return h.davRegistry().RegisteredMethods()
 }
@@ -133,82 +142,31 @@ func (h *DavServer) handleRegisteredMethod(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// ensureRequestCaches installs the shared request state used by ACL, lock and
-// collection-resolution lookups unless the request already carries it.
+// ensureRequestCaches installs the request-scoped state — ACL entries, lock index, collection and member-name resolutions, memoized collections, the parsed target — unless the request already carries it.
 func ensureRequestCaches(r *http.Request) *http.Request {
 	if davRequestStateFromContext(r.Context()) != nil {
 		return r
 	}
-	ctx := withMemberNameCache(withDAVRequestState(r.Context()))
+	ctx := withDAVRequestState(r.Context())
 	davRequestStateFromContext(ctx).setPrimaryDAVTarget(parseRequestDAVTarget(r))
 	return r.WithContext(ctx)
 }
 
+// ServeHTTP serves one DAV request: it installs the request state, answers what the
+// path alone decides, admits the body and read snapshot, offers the request to
+// extension routes, and otherwise dispatches the built-in method.
 func (h *DavServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.logger().Debug("ServeHTTP", "%s %s", r.Method, r.URL.Path)
-	h.serveRequest(w, r)
-}
-
-func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	r = ensureRequestCaches(r)
 	if status := unservableTargetStatus(r); status != 0 {
 		writeStatusText(w, status)
 		return
 	}
-	// The checks a path alone decides run before the member is resolved: a
-	// method the target does not serve is answered 405 with its Allow
-	// (RFC 9110 §15.5.6) whatever a collection lookup would have done.
-	_, authenticated := auth.UserFromContext(r.Context())
-	if authenticated {
-		if rejectBirthdayCalendarMutation(w, r) || h.refuseUnsupportedMethod(w, r) {
-			return
-		}
-		// A built-in method that defines no body (GET, HEAD, OPTIONS, DELETE,
-		// COPY, MOVE, UNLOCK) is refused 415 before its body is read or
-		// admitted (rejectUnexpectedBody). An extension route for the method
-		// decides for itself.
-		_, registered := h.registeredRoute(r)
-		if !registered && rejectUnexpectedBody(w, r) {
-			return
-		}
-		// Every read an authenticated read request makes runs in one
-		// read-only snapshot, so its access decisions and the data it
-		// returns under them come from one database state: a concurrent MOVE
-		// or ACL change is seen by the whole request or by none of it. Writes
-		// are never wrapped. A read's body, and an extension route's, is
-		// admitted and read into memory before its handler runs
-		// (admitRequestBody), and the snapshot's connection is held only
-		// while the request reads the database (beginReadSnapshot). A
-		// built-in write's body is admitted when its handler first reads it,
-		// after the checks that may refuse it (deferBodyAdmission).
-		readOnly := readSnapshotMethod(r.Method)
-		switch {
-		case readOnly || registered && requestBodyToAdmit(r, true):
-			ctx, cancel := h.admissionContext(r)
-			defer cancel()
-			var releaseBody func()
-			var ok bool
-			if r, releaseBody, ok = h.admitRequestBody(ctx, w, r, registered); !ok {
-				return
-			}
-			defer releaseBody()
-			if !readOnly {
-				cancel()
-			} else {
-				var done func()
-				if w, r, done, ok = h.beginReadSnapshot(ctx, cancel, w, r); !ok {
-					return
-				}
-				defer done()
-			}
-		case requestBodyToAdmit(r, false):
-			ctx, cancel := h.admissionContext(r)
-			defer cancel()
-			var finishBody func()
-			r, finishBody = h.deferBodyAdmission(ctx, w, r)
-			defer finishBody()
-		}
+	w, r, release, ok := h.admitRequest(w, r)
+	if !ok {
+		return
 	}
+	defer release()
 	if err := h.resolvePrimaryMemberName(r); err != nil {
 		writeServerFailure(w, err, "failed to resolve resource")
 		return
@@ -219,6 +177,10 @@ func (h *DavServer) serveRequest(w http.ResponseWriter, r *http.Request) {
 	if rejectUnexpectedBody(w, r) {
 		return
 	}
+	h.dispatchBuiltin(w, r)
+}
+
+func (h *DavServer) dispatchBuiltin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodOptions:
 		h.options(w, r)
@@ -311,28 +273,7 @@ func (h *DavServer) isRecognisedMethod(method string) bool {
 	case http.MethodPost, http.MethodPatch, http.MethodTrace, http.MethodConnect:
 		return true
 	}
-	for _, known := range davAllowMethods {
-		if known == method {
-			return true
-		}
-	}
-	for _, known := range h.RegisteredMethods() {
-		if known == method {
-			return true
-		}
-	}
-	return false
-}
-
-func registerDefaultDAVModules(r *Registry) {
-	for _, prefix := range []string{
-		davRootPath,
-		principalPrefix,
-		calendarPrefix,
-		addressBookPrefix,
-	} {
-		r.RegisterCollection(prefix)
-	}
+	return slices.Contains(davAllowMethods, method) || slices.Contains(h.RegisteredMethods(), method)
 }
 
 // unservableTargetStatus is the status a request is answered with when its

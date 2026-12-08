@@ -546,7 +546,7 @@ func (h *DavServer) resolveACLPrincipalHref(r *http.Request, raw string) (string
 	if !ok {
 		return "", errRecognizedPrincipal, nil
 	}
-	if h != nil && h.store != nil && h.store.Users != nil {
+	if h.store != nil && h.store.Users != nil {
 		principal, err := h.store.Users.GetByID(r.Context(), principalID)
 		if err != nil {
 			return "", nil, err
@@ -601,7 +601,7 @@ func (h *DavServer) hasACLStore() bool {
 // owner holds every privilege; otherwise the resource's own ACL decides each
 // privilege ahead of its collection's, an aggregate part by part.
 func (h *DavServer) checkACLPrivilege(ctx context.Context, user *store.User, resourcePath, privilege string) (bool, error) {
-	if h == nil || !h.hasACLStore() {
+	if !h.hasACLStore() {
 		return true, nil
 	}
 	canonicalPath, err := h.canonicalDAVPath(ctx, user, resourcePath)
@@ -746,7 +746,7 @@ func aclDecisionPaths(resourcePath string) []string {
 // when no cache is present. It is nil when user owns every path, since an
 // owner's privileges do not come from the ACL.
 func (h *DavServer) aclGuard(ctx context.Context, user *store.User, resourcePaths ...string) (*store.ACLGuard, error) {
-	if h == nil || !h.hasACLStore() {
+	if !h.hasACLStore() {
 		return nil, nil
 	}
 	canonicalPaths := make([]string, 0, len(resourcePaths))
@@ -808,7 +808,7 @@ func isProtectedVirtualDAVRoot(resourcePath string) bool {
 // collection that is missing or ambiguous has no owner to match; any other
 // failure to read it is returned, since an outage must not read as a refusal.
 func (h *DavServer) isResourceOwner(ctx context.Context, user *store.User, resourcePath string) (bool, error) {
-	if h == nil || h.store == nil || user == nil {
+	if h.store == nil || user == nil {
 		return false, nil
 	}
 	cleanPath := path.Clean(resourcePath)
@@ -874,7 +874,7 @@ func collectionSegmentOf(cleanPath, prefix string) string {
 // found is false for a segment that names no calendar; errors are returned
 // raw for the caller to classify.
 func (h *DavServer) calendarOwner(ctx context.Context, user *store.User, segment string) (ownerID int64, found bool, err error) {
-	if h == nil || h.store == nil || h.store.Calendars == nil {
+	if h.store == nil || h.store.Calendars == nil {
 		return 0, false, nil
 	}
 	calendarID, ok, err := h.resolveCalendarID(ctx, user, segment)
@@ -890,7 +890,7 @@ func (h *DavServer) calendarOwner(ctx context.Context, user *store.User, segment
 
 // addressBookOwner is calendarOwner for address books.
 func (h *DavServer) addressBookOwner(ctx context.Context, user *store.User, segment string) (ownerID int64, found bool, err error) {
-	if h == nil || h.store == nil || h.store.AddressBooks == nil {
+	if h.store == nil || h.store.AddressBooks == nil {
 		return 0, false, nil
 	}
 	bookID, ok, err := h.resolveAddressBookID(ctx, user, segment)

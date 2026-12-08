@@ -330,7 +330,7 @@ func (h *DavServer) ownLockRootedAt(r *http.Request, user *store.User, canonical
 // deciding the target's existence, so the lock is created only if that state
 // still holds.
 func (h *DavServer) populateLockExpectation(ctx context.Context, user *store.User, cleanPath string, resourceState *store.DAVResourceState, lock *store.Lock) error {
-	if h == nil || h.store == nil || lock == nil {
+	if h.store == nil || lock == nil {
 		return nil
 	}
 	target := parsedDAVTarget(ctx, cleanPath)

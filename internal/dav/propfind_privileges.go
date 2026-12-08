@@ -173,7 +173,7 @@ func (h *DavServer) addressBookCurrentUserPrivilegeSet(ctx context.Context, user
 }
 
 func (h *DavServer) genericCurrentUserPrivilegeSet(ctx context.Context, user *store.User, resourcePath string) (*currentUserPrivilegeSet, error) {
-	if h == nil || !h.hasACLStore() {
+	if !h.hasACLStore() {
 		return &currentUserPrivilegeSet{}, nil
 	}
 	entries, err := h.aclEntriesForResource(ctx, resourcePath)

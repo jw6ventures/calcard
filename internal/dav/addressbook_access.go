@@ -7,7 +7,7 @@ import (
 )
 
 func (h *DavServer) getAddressBook(ctx context.Context, id int64) (*store.AddressBook, error) {
-	if h == nil || h.store == nil || h.store.AddressBooks == nil {
+	if h.store == nil || h.store.AddressBooks == nil {
 		return nil, store.ErrNotFound
 	}
 	state := davRequestStateFromContext(ctx)
@@ -100,7 +100,7 @@ func (h *DavServer) requireAnyAddressBookPrivilege(ctx context.Context, user *st
 }
 
 func (h *DavServer) accessibleAddressBooks(ctx context.Context, user *store.User) ([]store.AddressBook, error) {
-	if h == nil || h.store == nil || h.store.AddressBooks == nil || user == nil {
+	if h.store == nil || h.store.AddressBooks == nil || user == nil {
 		return nil, nil
 	}
 	books, err := h.store.AddressBooks.ListAccessible(ctx, user.ID)

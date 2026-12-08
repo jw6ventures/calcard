@@ -13,7 +13,7 @@ import (
 // bodies of those it must judge or send afterwards, a bounded batch at a time.
 //
 // Every read a DAV read request makes runs in one read-only snapshot
-// (store.Store.ReadSnapshot, opened by serveRequest), so the metadata read,
+// (store.Store.ReadSnapshot, opened by ServeHTTP), so the metadata read,
 // the ACL entries the decision reads and the body reads all see the same
 // database state: a concurrent MOVE, rewrite or ACL change is either wholly
 // visible to the request or not at all. A body read addresses each member by

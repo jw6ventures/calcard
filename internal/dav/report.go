@@ -416,7 +416,7 @@ func (h *DavServer) writeReportFailure(w http.ResponseWriter, r *http.Request, r
 
 // reportTimeout is how long one REPORT may run, zero for no limit.
 func (h *DavServer) reportTimeout() time.Duration {
-	if h == nil || h.cfg == nil {
+	if h.cfg == nil {
 		return 0
 	}
 	return h.cfg.DAV.ReportTimeout

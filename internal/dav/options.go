@@ -3,7 +3,7 @@ package dav
 import (
 	"net/http"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -92,7 +92,7 @@ func (h *DavServer) davHeaderForPath(cleanPath string) string {
 	if cleanPath == davRootPath {
 		return "1, 2, 3, access-control, calendar-access, addressbook"
 	}
-	if h != nil && h.davRegistry().isExtensionPath(cleanPath) {
+	if h.davRegistry().isExtensionPath(cleanPath) {
 		return "1, 2, 3, access-control"
 	}
 	return "1, 2, 3, access-control, calendar-access, addressbook, extended-mkcol"
@@ -113,36 +113,23 @@ func (h *DavServer) allowHeaderForPath(cleanPath string) string {
 // allowedMethods lists the methods the resource at cleanPath serves: those its
 // kind supports, then the methods extensions register for the path.
 func (h *DavServer) allowedMethods(cleanPath string) []string {
-	unsupported := make(map[string]struct{})
-	for _, method := range unsupportedMethods[classifyAllowResource(cleanPath)] {
-		unsupported[method] = struct{}{}
-	}
-	if !supportsCopyMove(cleanPath) {
-		unsupported[methodCopy] = struct{}{}
-		unsupported[methodMove] = struct{}{}
-	}
-	seen := make(map[string]struct{}, len(davAllowMethods))
+	unsupported := unsupportedMethods[classifyAllowResource(cleanPath)]
+	copyMove := supportsCopyMove(cleanPath)
 	allow := make([]string, 0, len(davAllowMethods))
 	for _, method := range davAllowMethods {
-		if _, skip := unsupported[method]; skip {
+		if slices.Contains(unsupported, method) || (!copyMove && (method == methodCopy || method == methodMove)) {
 			continue
 		}
-		seen[method] = struct{}{}
 		allow = append(allow, method)
 	}
-	var extensionMethods []string
-	if h != nil {
-		extensionMethods = h.davRegistry().registeredMethodsForPath(cleanPath)
-	}
-	sort.Strings(extensionMethods)
+	extensionMethods := h.davRegistry().registeredMethodsForPath(cleanPath)
+	slices.Sort(extensionMethods)
 	for _, method := range extensionMethods {
-		if _, ok := seen[method]; ok {
+		if slices.Contains(allow, method) {
 			continue
 		}
-		seen[method] = struct{}{}
 		allow = append(allow, method)
-		if _, ok := seen[http.MethodHead]; method == http.MethodGet && !ok {
-			seen[http.MethodHead] = struct{}{}
+		if method == http.MethodGet && !slices.Contains(allow, http.MethodHead) {
 			allow = append(allow, http.MethodHead)
 		}
 	}

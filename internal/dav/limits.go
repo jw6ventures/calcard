@@ -26,21 +26,17 @@ const (
 // dozen properties the most thorough client discovery asks for at once.
 const defaultMaxRequestedProperties = 1000
 
-// reportWorkBudget bounds the recurrence and observance work every evaluation
-// and reading of one REPORT may spend together, on top of each evaluation's own
-// per-call cap inside ical (2,000,000 units, a few tenths of a second at its
-// worst). Measured on thirty resources whose zones each cost several million
-// units to follow, a calendar-query, an expansion and a free-busy report each
-// end after about 2 seconds with it, where without it a calendar-query takes 9
-// seconds and a free-busy report 21. A calendar of a thousand ordinary
-// recurring resources, which share their zone's rules, is answered exactly,
-// so no ordinary REPORT is touched. The UI's events listing
-// (eventsJSONWorkBudget) is sized the same.
+// reportWorkBudget bounds the recurrence and observance work every evaluation and
+// reading of one REPORT may spend together, on top of each evaluation's own per-call
+// cap inside ical. Resources whose zones each cost millions of units to follow end
+// the REPORT at the budget instead of running for tens of seconds; ordinary
+// calendars, whose resources share their zone's rules, are answered exactly. The
+// UI's events listing (eventsJSONWorkBudget) is sized the same.
 const reportWorkBudget = 20_000_000
 
 // configuredLimit returns the positive value pick selects from the server's configuration, else fallback.
 func (h *DavServer) configuredLimit(pick func(*config.Config) int, fallback int) int {
-	if h != nil && h.cfg != nil {
+	if h.cfg != nil {
 		if v := pick(h.cfg); v > 0 {
 			return v
 		}

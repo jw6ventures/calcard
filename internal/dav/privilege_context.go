@@ -56,7 +56,7 @@ func (h *DavServer) privilegeContextAt(ctx context.Context, domain *privilegeDom
 		pc.owner = true
 		return pc, nil
 	}
-	if h == nil || !h.hasACLStore() {
+	if !h.hasACLStore() {
 		return pc, nil
 	}
 	entries, err := h.aclEntriesForResource(ctx, decisionPath)

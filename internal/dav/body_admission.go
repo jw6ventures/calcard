@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/http/readdeadline"
 	"github.com/jw6ventures/calcard/internal/http/trafficcapture"
@@ -773,4 +774,66 @@ func headerHasToken(value, token string) bool {
 		}
 	}
 	return false
+}
+
+// admitRequest makes the admission checks for an authenticated request and
+// returns the writer and request its handler runs with, plus the cleanup to run
+// once it returns. A request without a user is passed through untouched.
+//
+// The checks a path alone decides run before the member is resolved: a
+// method the target does not serve is answered 405 with its Allow
+// (RFC 9110 §15.5.6) whatever a collection lookup would have done.
+//
+// A built-in method that defines no body (GET, HEAD, OPTIONS, DELETE,
+// COPY, MOVE, UNLOCK) is refused 415 before its body is read or
+// admitted (rejectUnexpectedBody). An extension route for the method
+// decides for itself.
+//
+// Every read an authenticated read request makes runs in one
+// read-only snapshot, so its access decisions and the data it
+// returns under them come from one database state: a concurrent MOVE
+// or ACL change is seen by the whole request or by none of it. Writes
+// are never wrapped. A read's body, and an extension route's, is
+// admitted and read into memory before its handler runs
+// (admitRequestBody), and the snapshot's connection is held only
+// while the request reads the database (beginReadSnapshot). A
+// built-in write's body is admitted when its handler first reads it,
+// after the checks that may refuse it (deferBodyAdmission).
+func (h *DavServer) admitRequest(w http.ResponseWriter, r *http.Request) (http.ResponseWriter, *http.Request, func(), bool) {
+	if _, authenticated := auth.UserFromContext(r.Context()); !authenticated {
+		return w, r, noRelease, true
+	}
+	if rejectBirthdayCalendarMutation(w, r) || h.refuseUnsupportedMethod(w, r) {
+		return w, r, nil, false
+	}
+	_, registered := h.registeredRoute(r)
+	if !registered && rejectUnexpectedBody(w, r) {
+		return w, r, nil, false
+	}
+	readOnly := readSnapshotMethod(r.Method)
+	switch {
+	case readOnly || (registered && requestBodyToAdmit(r, true)):
+		ctx, cancel := h.admissionContext(r)
+		admitted, releaseBody, ok := h.admitRequestBody(ctx, w, r, registered)
+		if !ok {
+			cancel()
+			return w, admitted, nil, false
+		}
+		if !readOnly {
+			cancel()
+			return w, admitted, releaseBody, true
+		}
+		var done func()
+		if w, admitted, done, ok = h.beginReadSnapshot(ctx, cancel, w, admitted); !ok {
+			releaseBody()
+			cancel()
+			return w, admitted, nil, false
+		}
+		return w, admitted, func() { done(); releaseBody(); cancel() }, true
+	case requestBodyToAdmit(r, false):
+		ctx, cancel := h.admissionContext(r)
+		deferred, finishBody := h.deferBodyAdmission(ctx, w, r)
+		return w, deferred, func() { finishBody(); cancel() }, true
+	}
+	return w, r, noRelease, true
 }

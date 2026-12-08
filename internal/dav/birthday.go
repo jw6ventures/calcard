@@ -63,7 +63,7 @@ func (s birthdayCollectionState) syncToken() string {
 // the version of a collection that generates nothing.
 func (h *DavServer) readBirthdayCollectionState(ctx context.Context, userID int64) (birthdayCollectionState, error) {
 	state := birthdayCollectionState{year: birthdayGenerationYear()}
-	if h == nil || h.store == nil || h.store.AddressBooks == nil {
+	if h.store == nil || h.store.AddressBooks == nil {
 		return state, nil
 	}
 	books, err := h.store.AddressBooks.ListByUser(ctx, userID)
