@@ -27,7 +27,7 @@ func (m calendarTimeRangeMatcher) alarmScanLead(node *icalNode, window time.Dura
 	limit := maxDate.Sub(minDate)
 
 	lead := addScanLead(0, window, limit)
-	if property, ok := firstICalProperty(node, "TRIGGER"); ok {
+	if property, ok := node.first("TRIGGER"); ok {
 		if trigger, ok := ical.ParseDuration(strings.TrimSpace(property.value)); ok {
 			if trigger < 0 {
 				trigger = -trigger
@@ -107,7 +107,7 @@ func hasAbsoluteAlarmTrigger(node *icalNode) bool {
 	if node.name != "VALARM" {
 		return false
 	}
-	property, ok := firstICalProperty(node, "TRIGGER")
+	property, ok := node.first("TRIGGER")
 	if !ok {
 		return false
 	}
@@ -123,7 +123,7 @@ func hasAbsoluteAlarmTrigger(node *icalNode) bool {
 // absolute DATE-TIME, or a duration relative to the enclosing component's start
 // or end. RELATED defaults to START.
 func (m calendarTimeRangeMatcher) alarmTriggerTime(node, parent *icalNode, shift instantShift) (time.Time, bool) {
-	property, ok := firstICalProperty(node, "TRIGGER")
+	property, ok := node.first("TRIGGER")
 	if !ok {
 		return time.Time{}, false
 	}

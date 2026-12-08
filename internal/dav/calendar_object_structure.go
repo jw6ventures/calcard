@@ -28,33 +28,16 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 	// object that leaves VERSION out is read as iCalendar: scripts write such
 	// objects, and no other format starts with BEGIN:VCALENDAR without saying
 	// which it is.
-	if version, present := firstICalProperty(root, "VERSION"); present && !iCalendarVersion(version.value) {
+	if version, present := root.first("VERSION"); present && !iCalendarVersion(version.value) {
 		return invalidCalendarData()
 	}
 	if calscale := strings.TrimSpace(root.value("CALSCALE")); calscale != "" && !strings.EqualFold(calscale, "GREGORIAN") {
 		return invalidCalendarData()
 	}
 
-	// An X- component beside calendar components is an extension the
-	// object carries (RFC 5545 §3.4), not a second §4.1 component type, so
-	// only an object of nothing else is judged by it.
-	var scheduled, extensions []*icalNode
-	for _, child := range root.children {
-		if !rfc5545Components.contains(child.name) && !nonStandardICalendarName(child.name) {
-			return forbiddenFault(conditionSupportedCalendarComponent)
-		}
-		if scheduledComponentTypes.contains(child.name) {
-			scheduled = append(scheduled, child)
-		} else if nonStandardICalendarName(child.name) {
-			extensions = append(extensions, child)
-		}
-	}
-	if len(scheduled) == 0 {
-		scheduled = extensions
-	}
-	componentTypes := make(map[string]struct{})
-	for _, component := range scheduled {
-		componentTypes[component.name] = struct{}{}
+	scheduled, fault := partitionComponents(root)
+	if fault != nil {
+		return fault
 	}
 	if len(scheduled) == 0 {
 		// A body carrying only VTIMEZONE components is well-formed iCalendar but
@@ -66,8 +49,10 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 		return invalidCalendarData()
 	}
 	// §4.1: one type of calendar component per resource, VTIMEZONE excepted.
-	if len(componentTypes) > 1 {
-		return invalidCalendarObjectResource()
+	for _, component := range scheduled[1:] {
+		if component.name != scheduled[0].name {
+			return invalidCalendarObjectResource()
+		}
 	}
 	if fault := validateRecurrenceSet(scheduled); fault != nil {
 		return fault
@@ -85,6 +70,28 @@ func validateCalendarObject(root *icalNode) *calendarObjectFault {
 		return fault
 	}
 	return validateRecurrenceIdentities(root, scheduled)
+}
+
+// partitionComponents returns root's §4.1 calendar components, or, when it has
+// none, its X- components: an X- component beside calendar components is an
+// extension the object carries (RFC 5545 §3.4), not a second §4.1 component
+// type, so only an object of nothing else is judged by it.
+func partitionComponents(root *icalNode) (scheduled []*icalNode, fault *calendarObjectFault) {
+	var extensions []*icalNode
+	for _, child := range root.children {
+		if !rfc5545Components.contains(child.name) && !nonStandardICalendarName(child.name) {
+			return nil, forbiddenFault(conditionSupportedCalendarComponent)
+		}
+		if scheduledComponentTypes.contains(child.name) {
+			scheduled = append(scheduled, child)
+		} else if nonStandardICalendarName(child.name) {
+			extensions = append(extensions, child)
+		}
+	}
+	if len(scheduled) == 0 {
+		scheduled = extensions
+	}
+	return scheduled, nil
 }
 
 // iCalendarVersion reports whether value, a VERSION, admits iCalendar 2.0:
@@ -167,7 +174,7 @@ func validateRecurrenceIdentities(root *icalNode, scheduled []*icalNode) *calend
 	var master *icalNode
 	var overrides []icalProperty
 	for _, component := range scheduled {
-		recurrenceID, isOverride := firstICalProperty(component, "RECURRENCE-ID")
+		recurrenceID, isOverride := component.first("RECURRENCE-ID")
 		if !isOverride {
 			master = component
 			continue
@@ -178,23 +185,17 @@ func validateRecurrenceIdentities(root *icalNode, scheduled []*icalNode) *calend
 		return nil
 	}
 
-	var expected recurrenceIdentitySignature
+	reference := overrides[0]
 	if master != nil {
-		dtstart, ok := firstICalProperty(master, "DTSTART")
+		dtstart, ok := master.first("DTSTART")
 		if !ok {
 			return invalidCalendarData()
 		}
-		var valid bool
-		expected, valid = recurrenceSignature(dtstart)
-		if !valid {
-			return invalidCalendarData()
-		}
-	} else {
-		var valid bool
-		expected, valid = recurrenceSignature(overrides[0])
-		if !valid {
-			return invalidCalendarData()
-		}
+		reference = dtstart
+	}
+	expected, valid := recurrenceSignature(reference)
+	if !valid {
+		return invalidCalendarData()
 	}
 
 	instances := make(map[string]struct{}, len(overrides))
@@ -244,10 +245,7 @@ func floatingLocalTime(property icalProperty, form icalDateForm) bool {
 // places nothing and is refused.
 func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 	defined := make(map[string]struct{}, len(root.children))
-	for _, child := range root.children {
-		if child.name != "VTIMEZONE" {
-			continue
-		}
+	for child := range root.timezones() {
 		tzid := timezoneID(child)
 		if tzid == "" {
 			return invalidCalendarData()
@@ -257,17 +255,14 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 		}
 		defined[tzid] = struct{}{}
 	}
-	for _, child := range root.children {
-		if child.name == "VTIMEZONE" {
-			defined[timezoneWrittenID(child)] = struct{}{}
-		}
+	for child := range root.timezones() {
+		defined[timezoneWrittenID(child)] = struct{}{}
 	}
 
 	// Each name is looked up once, and the first the host lacks decides.
-	missing := false
-	walkICalNodes(root, func(node *icalNode) {
-		if missing || node.name == "VTIMEZONE" || node.name == "STANDARD" || node.name == "DAYLIGHT" {
-			return
+	missing := walkICalNodes(root, func(node *icalNode) bool {
+		if isTimezoneComponent(node.name) {
+			return false
 		}
 		for _, property := range node.properties {
 			tzid, ok := property.parameters["TZID"]
@@ -288,11 +283,11 @@ func validateTimezoneReferences(root *icalNode) *calendarObjectFault {
 				continue
 			}
 			if _, known := ical.HostLocation(tzid); !known {
-				missing = true
-				return
+				return true
 			}
 			defined[tzid] = struct{}{}
 		}
+		return false
 	})
 	if missing {
 		return invalidCalendarObjectResource().withCause(calobject.ErrUndefinedTimezone)
@@ -322,8 +317,7 @@ func validateComponentContentModel(node *icalNode) *calendarObjectFault {
 		}
 	}
 	for _, property := range node.properties {
-		if (node.name == "VTIMEZONE" || node.name == "STANDARD" || node.name == "DAYLIGHT") &&
-			!validSubmittedTimezoneProperty(node.name, property) {
+		if isTimezoneComponent(node.name) && !validSubmittedTimezoneProperty(node.name, property) {
 			return invalidCalendarData()
 		}
 		if _, ok := rules.allowed[property.name]; ok {
@@ -350,9 +344,9 @@ func validateComponentContentModel(node *icalNode) *calendarObjectFault {
 	return nil
 }
 
-// validateComponentPairs applies the RFC 5545 rules that bind two properties of
-// one component together rather than constraining either on its own.
-func validateComponentPairs(node *icalNode) *calendarObjectFault {
+// validatePropertyValues checks the values of node's properties that carry
+// constraints of their own.
+func validatePropertyValues(node *icalNode) *calendarObjectFault {
 	for _, property := range node.properties {
 		switch property.name {
 		case "DURATION":
@@ -364,7 +358,7 @@ func validateComponentPairs(node *icalNode) *calendarObjectFault {
 			}
 		case "RRULE":
 			valid := ical.ValidRecurrenceRule(property.value)
-			if node.name == "STANDARD" || node.name == "DAYLIGHT" {
+			if isObservance(node.name) {
 				valid = validTimezoneRecurrenceRule(property.value, true)
 			}
 			if _, rscale := ical.RRuleParam(property.value, "RSCALE"); !valid && rscale {
@@ -380,6 +374,15 @@ func validateComponentPairs(node *icalNode) *calendarObjectFault {
 			}
 		}
 	}
+	return nil
+}
+
+// validateComponentPairs applies the RFC 5545 rules that bind two properties of
+// one component together rather than constraining either on its own.
+func validateComponentPairs(node *icalNode) *calendarObjectFault {
+	if fault := validatePropertyValues(node); fault != nil {
+		return fault
+	}
 	switch node.name {
 	case "VEVENT":
 		// §3.6.1: DTEND and DURATION are alternative ways to say the same thing.
@@ -394,31 +397,37 @@ func validateComponentPairs(node *icalNode) *calendarObjectFault {
 			return invalidCalendarData()
 		}
 	case "VALARM":
-		// §3.6.6: DURATION and REPEAT are specified together or not at all, and
-		// each ACTION requires the properties that carry out that action.
-		if (node.count("DURATION") > 0) != (node.count("REPEAT") > 0) {
+		return validateAlarm(node)
+	}
+	return nil
+}
+
+// validateAlarm applies §3.6.6 to a VALARM: DURATION and REPEAT are specified
+// together or not at all, and each ACTION requires the properties that carry
+// out that action.
+func validateAlarm(node *icalNode) *calendarObjectFault {
+	if (node.count("DURATION") > 0) != (node.count("REPEAT") > 0) {
+		return invalidCalendarData()
+	}
+	action := strings.ToUpper(strings.TrimSpace(node.value("ACTION")))
+	switch action {
+	case "DISPLAY":
+		// §3.6.6 requires the text to display, but a client that leaves it
+		// out still means "remind me", and nothing here reads the text.
+		if node.count("DESCRIPTION") > 1 {
 			return invalidCalendarData()
 		}
-		action := strings.ToUpper(strings.TrimSpace(node.value("ACTION")))
-		switch action {
-		case "DISPLAY":
-			// §3.6.6 requires the text to display, but a client that leaves it
-			// out still means "remind me", and nothing here reads the text.
-			if node.count("DESCRIPTION") > 1 {
-				return invalidCalendarData()
-			}
-		case "EMAIL":
-			if node.count("DESCRIPTION") != 1 || node.count("SUMMARY") != 1 || node.count("ATTENDEE") == 0 {
-				return invalidCalendarData()
-			}
-		case "AUDIO":
-			if node.count("ATTACH") > 1 {
-				return invalidCalendarData()
-			}
-		}
-		if !alarmPropertiesMatchAction(node, action) {
+	case "EMAIL":
+		if node.count("DESCRIPTION") != 1 || node.count("SUMMARY") != 1 || node.count("ATTENDEE") == 0 {
 			return invalidCalendarData()
 		}
+	case "AUDIO":
+		if node.count("ATTACH") > 1 {
+			return invalidCalendarData()
+		}
+	}
+	if !alarmPropertiesMatchAction(node, action) {
+		return invalidCalendarData()
 	}
 	return nil
 }

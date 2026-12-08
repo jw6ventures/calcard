@@ -98,20 +98,27 @@ func validateCalendarObjectReadAs(raw string, cal *store.CalendarAccess, reading
 		readLines = withoutDateTZIDs(lines)
 	}
 	times := ical.NewObjectTimes(readLines, sharedTimezoneOnsets, pool)
-	validated, fault := validateReadCalendarObject(raw, stored, lines, readLines, root, times, cal, reading)
+	validated, fault := validateReadCalendarObject(calendarBody{raw: raw, stored: stored, lines: lines, readLines: readLines}, root, times, cal, reading)
 	if pool.Exhausted() && (times.Starved() || root.submittedZones().work.Starved()) {
 		return nil, forbiddenFault(conditionMaxInstances)
 	}
 	return validated, fault
 }
 
-// validateReadCalendarObject is the validation of a parsed calendar object,
-// raw less its byte order mark and stored as the store holds it, through the
-// tree root and the dates times resolves. lines are raw's unfolded content
-// lines, and readLines those lines as the stored body will read, which times
-// was made from. It does not know whether either reading was starved of the
+// calendarBody is a calendar object's octets as validation reads them: raw
+// less its byte order mark, stored as the store holds it, lines raw's
+// unfolded content lines, and readLines those lines as the stored body will
+// read.
+type calendarBody struct {
+	raw, stored      string
+	lines, readLines []string
+}
+
+// validateReadCalendarObject is the validation of a parsed calendar object
+// body through the tree root and the dates times resolves, which was made
+// from body.readLines. It does not know whether either reading was starved of the
 // pool; validateCalendarObjectReadAs does.
-func validateReadCalendarObject(raw, stored string, lines, readLines []string, root *icalNode, times *ical.ObjectTimes, cal *store.CalendarAccess, reading icalReading) (*validatedCalendarObject, *calendarObjectFault) {
+func validateReadCalendarObject(body calendarBody, root *icalNode, times *ical.ObjectTimes, cal *store.CalendarAccess, reading icalReading) (*validatedCalendarObject, *calendarObjectFault) {
 	if fault := validateCalendarObject(root); fault != nil {
 		return nil, fault
 	}
@@ -120,7 +127,7 @@ func validateReadCalendarObject(raw, stored string, lines, readLines []string, r
 			return nil, fault
 		}
 	}
-	analysis, err := analyzeUnfoldedICalendar(raw, readLines, times)
+	analysis, err := analyzeUnfoldedICalendar(body.raw, body.readLines, times)
 	if err != nil {
 		return nil, invalidCalendarData()
 	}
@@ -142,7 +149,7 @@ func validateReadCalendarObject(raw, stored string, lines, readLines []string, r
 		return nil, invalidCalendarObjectResource()
 	}
 	if reading == readTransferred {
-		return &validatedCalendarObject{Body: stored, UID: uid, Analysis: analysis}, nil
+		return &validatedCalendarObject{Body: body.stored, UID: uid, Analysis: analysis}, nil
 	}
 	if len(uid) > store.MaxIdentifierOctets {
 		// The UID is a unique index key, whose entries PostgreSQL bounds in
@@ -158,8 +165,8 @@ func validateReadCalendarObject(raw, stored string, lines, readLines []string, r
 	if until := analysis.Metadata.RecurrenceUntil; until != nil && until.Before(maxDate) {
 		countedEnd = *until
 	}
-	body := completeCalendarObject(raw, lines, root, countedEnd, time.Now(), ical.VTimezone, maxDAVBodyBytes)
-	return &validatedCalendarObject{Body: refoldedAtCharacters(body), UID: uid, Analysis: analysis}, nil
+	completed := completeCalendarObject(body.raw, body.lines, root, countedEnd, time.Now(), ical.VTimezone, maxDAVBodyBytes)
+	return &validatedCalendarObject{Body: refoldedAtCharacters(completed), UID: uid, Analysis: analysis}, nil
 }
 
 // storableContentLines reports whether lines, the unfolded content lines of

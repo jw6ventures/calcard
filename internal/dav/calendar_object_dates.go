@@ -19,31 +19,30 @@ import (
 // zero-length span and is held to the RFC.
 func validateComponentDateRelationships(root *icalNode) *calendarObjectFault {
 	var fault *calendarObjectFault
-	walkICalNodes(root, func(node *icalNode) {
-		if fault != nil {
-			return
-		}
+	walkICalNodes(root, func(node *icalNode) bool {
+		endName, utcOnly := "", false
 		switch node.name {
 		case "VEVENT":
-			if !validOrderedComponentDates(root, node, "DTSTART", "DTEND", false, true) {
-				fault = invalidCalendarData()
-			}
+			endName = "DTEND"
 		case "VTODO":
-			if !validOrderedComponentDates(root, node, "DTSTART", "DUE", false, true) {
-				fault = invalidCalendarData()
-			}
+			endName = "DUE"
 		case "VFREEBUSY":
-			if !validOrderedComponentDates(root, node, "DTSTART", "DTEND", true, false) {
-				fault = invalidCalendarData()
-			}
+			endName, utcOnly = "DTEND", true
+		default:
+			return false
 		}
+		if !validOrderedComponentDates(root, node, "DTSTART", endName, utcOnly, !utcOnly) {
+			fault = invalidCalendarData()
+			return true
+		}
+		return false
 	})
 	return fault
 }
 
 func validOrderedComponentDates(root, node *icalNode, startName, endName string, utcOnly, allowEqual bool) bool {
-	start, hasStart := firstICalProperty(node, startName)
-	end, hasEnd := firstICalProperty(node, endName)
+	start, hasStart := node.first(startName)
+	end, hasEnd := node.first(endName)
 
 	startForm, startInstant, ok := componentDate(root, start, hasStart, utcOnly)
 	if !ok {
@@ -127,22 +126,18 @@ func validateCalendarObjectDateValues(root *icalNode) *calendarObjectFault {
 		if child.name == "VTIMEZONE" {
 			continue
 		}
-		walkICalNodes(child, func(node *icalNode) {
-			if fault != nil {
-				return
-			}
+		walkICalNodes(child, func(node *icalNode) bool {
 			for _, property := range node.properties {
 				values, ok := icalPropertyDateValues(root, node, property)
 				if !ok {
-					if fault == nil {
-						fault = invalidCalendarData()
-					}
-					return
+					fault = invalidCalendarData()
+					return true
 				}
-				if fault == nil {
-					fault = dateLimitFault(values, minDate, maxDate)
+				if fault = dateLimitFault(values, minDate, maxDate); fault != nil {
+					return true
 				}
 			}
+			return false
 		})
 		if fault != nil {
 			return fault
@@ -220,9 +215,9 @@ func icalRecurrenceUntil(root, node *icalNode, property icalProperty) ([]time.Ti
 
 	// A task may recur without a DTSTART, anchored on its DUE (RFC 5545
 	// requires no DTSTART of a VTODO), whose value type UNTIL then follows.
-	dtstart, ok := firstICalProperty(node, "DTSTART")
+	dtstart, ok := node.first("DTSTART")
 	if !ok && node.name == "VTODO" {
-		dtstart, ok = firstICalProperty(node, "DUE")
+		dtstart, ok = node.first("DUE")
 	}
 	if !ok {
 		return nil, false
@@ -412,11 +407,10 @@ func icalPeriodList(root *icalNode, property icalProperty, utcOnly bool) ([]time
 		if !ok || form == icalDateOnly {
 			return false
 		}
+		_, zoned := property.parameters["TZID"]
 		if utcOnly {
-			_, zoned := property.parameters["TZID"]
 			return form == icalUTCDateTime && !zoned
 		}
-		_, zoned := property.parameters["TZID"]
 		return !zoned || form == icalFloatingDateTime
 	}
 

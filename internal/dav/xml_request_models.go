@@ -2,6 +2,7 @@ package dav
 
 import (
 	"encoding/xml"
+	"strings"
 	"time"
 )
 
@@ -232,6 +233,14 @@ type cardParamFilter struct {
 
 	target string // prepared by prepareCardFilter
 }
+
+func (m *textMatch) normalizedCollation() string {
+	return strings.ToLower(strings.TrimSpace(m.Collation))
+}
+
+func (f *cardPropFilter) normalizedName() string { return strings.ToUpper(strings.TrimSpace(f.Name)) }
+
+func (f *cardParamFilter) normalizedName() string { return strings.ToUpper(strings.TrimSpace(f.Name)) }
 
 type addressDataQuery struct {
 	ContentType string            `xml:"content-type,attr,omitempty"`

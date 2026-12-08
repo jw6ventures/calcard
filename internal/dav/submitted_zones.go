@@ -52,10 +52,7 @@ func readSubmittedZones(root *icalNode, pool *ical.RequestWork) *submittedZones 
 	// An unescaped TZID names its VTIMEZONE before a spelling as written
 	// does, as ical.TimezoneComponent.Names orders them.
 	for _, name := range []func(*icalNode) string{timezoneID, timezoneWrittenID} {
-		for _, child := range root.children {
-			if child.name != "VTIMEZONE" {
-				continue
-			}
+		for child := range root.timezones() {
 			tzid := name(child)
 			if _, earlier := zones.timezones[tzid]; earlier {
 				continue
@@ -101,7 +98,7 @@ func readSubmittedTimezone(timezone *icalNode) (ical.TimezoneObservances, bool) 
 	// One backing array holds every observance's lines.
 	count, lines := 0, 0
 	for _, node := range timezone.children {
-		if node.name == "STANDARD" || node.name == "DAYLIGHT" {
+		if isObservance(node.name) {
 			count++
 			lines += len(node.properties)
 		}
@@ -109,7 +106,7 @@ func readSubmittedTimezone(timezone *icalNode) (ical.TimezoneObservances, bool) 
 	components := make([][]ical.PropertyValue, 0, count)
 	properties := make([]ical.PropertyValue, 0, lines)
 	for _, node := range timezone.children {
-		if node.name != "STANDARD" && node.name != "DAYLIGHT" {
+		if !isObservance(node.name) {
 			continue
 		}
 		first := len(properties)

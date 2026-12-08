@@ -20,48 +20,22 @@ import (
 // Properties RFC 6350 removed from vCard 3.0. Nothing in vCard 4.0 names them,
 // so an upgrade carries them across under vcardPreservedPropertyPrefix instead
 // of emitting a property a 4.0 parser must reject.
-var vcard3OnlyProperties = map[string]struct{}{
-	"AGENT":       {},
-	"CLASS":       {},
-	"LABEL":       {},
-	"MAILER":      {},
-	"NAME":        {},
-	"PROFILE":     {},
-	"SORT-STRING": {},
-}
+var vcard3OnlyProperties = nameSet("AGENT", "CLASS", "LABEL", "MAILER", "NAME", "PROFILE", "SORT-STRING")
 
 // Properties RFC 6350 and the registrations after it (RFC 6474, RFC 6715, RFC
 // 8605) introduced that RFC 2426 has no equivalent for, not even a conventional
 // X- name, so a downgrade carries them the same way.
-var vcard4OnlyProperties = map[string]struct{}{
-	"BIRTHPLACE":    {},
-	"CLIENTPIDMAP":  {},
-	"CONTACT-URI":   {},
-	"DEATHDATE":     {},
-	"DEATHPLACE":    {},
-	"EXPERTISE":     {},
-	"HOBBY":         {},
-	"INTEREST":      {},
-	"LANG":          {},
-	"ORG-DIRECTORY": {},
-	"RELATED":       {},
-	"XML":           {},
-}
+var vcard4OnlyProperties = nameSet("BIRTHPLACE", "CLIENTPIDMAP", "CONTACT-URI", "DEATHDATE", "DEATHPLACE", "EXPERTISE", "HOBBY", "INTEREST", "LANG", "ORG-DIRECTORY", "RELATED", "XML")
 
 // Of the carried properties, the ones whose value is a date, which is mapped
 // between the two ISO 8601 forms on the way.
-var vcardCarriedDateProperties = map[string]struct{}{
-	"DEATHDATE": {},
-}
+var vcardCarriedDateProperties = nameSet("DEATHDATE")
 
 // vCard 3.0 allows one N and one FN, while vCard 4.0 allows alternatives of
 // them that share an ALTID (RFC 6350 Section 5.4) and any number of FN. The
 // first stays the 3.0 property and the others are carried. An N is restored
 // only as an alternative, since RFC 6350 Section 6.2.2 allows no other second N.
-var vcardAlternativeProperties = map[string]struct{}{
-	"FN": {},
-	"N":  {},
-}
+var vcardAlternativeProperties = nameSet("FN", "N")
 
 // Parameters RFC 6350 added. RFC 2426 parsers have no meaning for them, but the
 // card a 3.0 client PUTs back replaces the stored one, so they ride across
@@ -79,11 +53,11 @@ const vcardPreservedPropertyPrefix = "X-CALCARD-"
 // restoreVCardProperty undoes the carry when a card is converted back to the
 // version that named the property. The prefix is sliced off the verbatim name
 // rather than the upper-cased one so the client's original spelling survives.
-func restoreVCardProperty(line *vcardLine, upperName string, named map[string]struct{}) bool {
+func restoreVCardProperty(line *vcardLine, upperName string, named icalNameSet) bool {
 	if !strings.HasPrefix(upperName, vcardPreservedPropertyPrefix) {
 		return false
 	}
-	if _, ok := named[upperName[len(vcardPreservedPropertyPrefix):]]; !ok {
+	if !named.contains(upperName[len(vcardPreservedPropertyPrefix):]) {
 		return false
 	}
 	line.name = line.name[len(vcardPreservedPropertyPrefix):]
@@ -145,7 +119,7 @@ func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (s
 		return raw, nil
 	}
 
-	var convert func(vcardLine) (vcardLine, bool)
+	var convert func(vcardLine) vcardLine
 	switch {
 	case source == "3.0" && target == "4.0":
 		convert = upgradeVCardLine
@@ -159,40 +133,40 @@ func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (s
 	if err != nil {
 		return "", err
 	}
-	out := card.lines
+	converted := serializeVCardLines(versionLineAfterBegin(fillRequiredName(card, target), target))
+	// Judged against the card that was stored, not against the target version
+	// alone: a card already invalid in its own version is handed back converted
+	// as far as it goes. A *valid* card that will not convert is the real
+	// CARDDAV:supported-address-data-conversion precondition, and with the
+	// repairs above nothing should reach it -- which is what makes this worth
+	// checking rather than assuming.
+	if validateVCardForVersion(converted, target) != nil && validateVCardForVersion(raw, source) == nil {
+		return "", errVCardConversionRefused
+	}
+	return converted, nil
+}
 
-	// Rewriting content lines one at a time cannot produce a property the
-	// source version never had, and the two versions do not require the same
-	// ones. Deriving the missing one is what keeps the conversion a conversion:
-	// refusing instead would hide the resource from the client for good, since
-	// the sync token advances either way and the card is never asked for again.
+// fillRequiredName derives the name property target requires and card lacks.
+// Rewriting content lines one at a time cannot produce a property the source
+// version never had, and the two versions do not require the same ones.
+func fillRequiredName(card convertedCard, target string) []string {
+	out := card.lines
 	if target == "3.0" && card.formatted.seen {
 		out = card.structured.fill(out, "N", structuredNameFromFormatted(card.formatted.line.value))
 	}
 	if target == "4.0" && card.structured.seen {
 		out = card.formatted.fill(out, "FN", formattedNameFromStructured(card.structured.line.value))
 	}
-	out = versionLineAfterBegin(out, target)
+	return out
+}
 
+// serializeVCardLines writes lines as folded content lines.
+func serializeVCardLines(lines []string) string {
 	var folded strings.Builder
-	for _, line := range out {
+	for _, line := range lines {
 		vcard.WriteLine(&folded, line)
 	}
-	converted := folded.String()
-	if err := validateVCardForVersion(converted, target); err != nil {
-		// Judged against the card that was stored, not against the target
-		// version alone. A card already invalid in its own version is handed
-		// back converted as far as it goes: refusing it would hide the resource
-		// from the client for good, since the sync token advances either way
-		// and the card is never asked for again. A *valid* card that will not
-		// convert is the real CARDDAV:supported-address-data-conversion
-		// precondition, and with the repairs above nothing should reach it --
-		// which is what makes this worth checking rather than assuming.
-		if validateVCardForVersion(raw, source) == nil {
-			return "", errVCardConversionRefused
-		}
-	}
-	return converted, nil
+	return folded.String()
 }
 
 // convertedCard is the content lines of a card after conversion, with the FN
@@ -204,7 +178,7 @@ type convertedCard struct {
 
 // convertContentLines converts every content line of raw, checking the
 // context as it goes.
-func convertContentLines(ctx context.Context, raw string, convert func(vcardLine) (vcardLine, bool)) (convertedCard, error) {
+func convertContentLines(ctx context.Context, raw string, convert func(vcardLine) vcardLine) (convertedCard, error) {
 	lines := ical.UnfoldLines(raw)
 	card := convertedCard{lines: make([]string, 0, len(lines))}
 	for i, line := range lines {
@@ -224,10 +198,7 @@ func convertContentLines(ctx context.Context, raw string, convert func(vcardLine
 			card.lines = append(card.lines, line)
 			continue
 		}
-		converted, keep := convert(parsed)
-		if !keep {
-			continue
-		}
+		converted := convert(parsed)
 		switch strings.ToUpper(converted.name) {
 		case "FN":
 			card.formatted.note(converted, len(card.lines))
@@ -286,31 +257,46 @@ func insertBeforeVCardEnd(lines []string, line string) []string {
 	return append(lines, line)
 }
 
-func upgradeVCardLine(line vcardLine) (vcardLine, bool) {
-	name := strings.ToUpper(line.name)
+// structuralLine answers the lines every conversion treats alike: BEGIN and
+// END pass through, and VERSION becomes version. ok is false for any other.
+func structuralLine(line vcardLine, name, version string) (vcardLine, bool) {
 	switch name {
 	case "BEGIN", "END":
 		return line, true
 	case "VERSION":
-		return vcardLine{name: line.name, value: "4.0"}, true
+		return vcardLine{name: line.name, value: version}, true
+	}
+	return line, false
+}
+
+// isDateValue reports whether line, named name, carries a date value of one
+// of the dates properties rather than one written as free text.
+func isDateValue(line *vcardLine, dates icalNameSet, name string) bool {
+	return dates.contains(name) && !line.hasParamValue("VALUE", "TEXT")
+}
+
+func upgradeVCardLine(line vcardLine) vcardLine {
+	name := strings.ToUpper(line.name)
+	if structural, ok := structuralLine(line, name, "4.0"); ok {
+		return structural
 	}
 	// Carried and restored verbatim: the value means nothing to this version,
 	// so any rewriting below would only corrupt what the other version reads.
-	if _, removed := vcard3OnlyProperties[name]; removed {
+	if vcard3OnlyProperties.contains(name) {
 		line.name = vcardPreservedPropertyPrefix + line.name
-		return line, true
+		return line
 	}
 	if name == vcardPreservedPropertyPrefix+"N" && len(line.paramValues("ALTID")) == 0 {
-		return line, true
+		return line
 	}
 	if restoreVCardProperty(&line, name, vcardAlternativeProperties) {
-		return line, true
+		return line
 	}
 	if restoreVCardProperty(&line, name, vcard4OnlyProperties) {
-		if _, dated := vcardCarriedDateProperties[strings.ToUpper(line.name)]; dated && !line.hasParamValue("VALUE", "TEXT") {
+		if isDateValue(&line, vcardCarriedDateProperties, strings.ToUpper(line.name)) {
 			line.value = compactVCardDateTime(line.value)
 		}
-		return line, true
+		return line
 	}
 
 	// vCard 4.0 is always UTF-8 and spells the URI value type "uri".
@@ -330,20 +316,20 @@ func upgradeVCardLine(line vcardLine) (vcardLine, bool) {
 	if renamed, ok := vcardPropertyUpgrades[name]; ok {
 		line.name = renamed
 	}
-	return line, true
+	return line
 }
 
 // newVCardDowngrader returns the line conversion for a 4.0 card. It keeps the
 // N and FN it has already passed, since which one stays the property depends on
 // the lines before it.
-func newVCardDowngrader() func(vcardLine) (vcardLine, bool) {
+func newVCardDowngrader() func(vcardLine) vcardLine {
 	seen := map[string]struct{}{}
-	return func(line vcardLine) (vcardLine, bool) {
+	return func(line vcardLine) vcardLine {
 		name := strings.ToUpper(line.name)
-		if _, single := vcardAlternativeProperties[name]; single {
+		if vcardAlternativeProperties.contains(name) {
 			if _, repeated := seen[name]; repeated {
 				line.name = vcardPreservedPropertyPrefix + line.name
-				return line, true
+				return line
 			}
 			seen[name] = struct{}{}
 		}
@@ -351,24 +337,21 @@ func newVCardDowngrader() func(vcardLine) (vcardLine, bool) {
 	}
 }
 
-func downgradeVCardLine(line vcardLine) (vcardLine, bool) {
+func downgradeVCardLine(line vcardLine) vcardLine {
 	name := strings.ToUpper(line.name)
-	switch name {
-	case "BEGIN", "END":
-		return line, true
-	case "VERSION":
-		return vcardLine{name: line.name, value: "3.0"}, true
+	if structural, ok := structuralLine(line, name, "3.0"); ok {
+		return structural
 	}
 	// Carried and restored verbatim, as on the upgrade path above.
-	if _, added := vcard4OnlyProperties[name]; added {
-		if _, dated := vcardCarriedDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
+	if vcard4OnlyProperties.contains(name) {
+		if isDateValue(&line, vcardCarriedDateProperties, name) {
 			line.value = expandVCardDateTime(line.value)
 		}
 		line.name = vcardPreservedPropertyPrefix + line.name
-		return line, true
+		return line
 	}
 	if restoreVCardProperty(&line, name, vcard3OnlyProperties) {
-		return line, true
+		return line
 	}
 
 	downgradePreferenceParam(&line)
@@ -384,7 +367,7 @@ func downgradeVCardLine(line vcardLine) (vcardLine, bool) {
 	if renamed, ok := vcardPropertyDowngrades[name]; ok {
 		line.name = renamed
 	}
-	return line, true
+	return line
 }
 
 // upgradeTypedValue rewrites the values whose syntax differs between the
@@ -396,7 +379,7 @@ func upgradeTypedValue(line *vcardLine, name string) {
 	case "GEO":
 		line.value = upgradeGeoValue(line.value)
 	default:
-		if _, dated := vcardDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
+		if isDateValue(line, vcardDateProperties, name) {
 			upgradeDateValue(line, name)
 		}
 	}
@@ -409,7 +392,7 @@ func downgradeTypedValue(line *vcardLine, name string) {
 	case "GEO":
 		line.value = downgradeGeoValue(line.value)
 	default:
-		if _, dated := vcardDateProperties[name]; dated && !line.hasParamValue("VALUE", "TEXT") {
+		if isDateValue(line, vcardDateProperties, name) {
 			line.value = expandVCardDateTime(line.value)
 			standInYear(line)
 		}

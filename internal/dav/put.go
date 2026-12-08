@@ -15,6 +15,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/httpcond"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // maxResourceStateRetries bounds how often a write re-reads the state it was
@@ -339,7 +340,7 @@ func (h *DavServer) writeCalendarPutResult(w http.ResponseWriter, req calendarPu
 			writeServerFailure(w, err, "failed to save event")
 			return
 		}
-		writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, conflict))
+		writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(calendarID, conflict))
 		return
 	case errors.Is(err, store.ErrPreconditionFailed):
 		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
@@ -514,7 +515,7 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 		storedAsSent:  stored == submitted,
 	}
 
-	if err := h.validateVCard(req.bodyText); err != nil || !cardMatchesDeclaredVersion(contentType, req.bodyText) {
+	if err := vcard.ValidateSubmitted(req.bodyText, true); err != nil || !cardMatchesDeclaredVersion(contentType, req.bodyText) {
 		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
@@ -587,7 +588,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 	// RFC 6352 §5.1 and §6.3.2.1: a UID names one resource per address book.
 	if existingByName != nil && existingByName.UID != req.uid {
 		conflictHref := addressObjectConflictHref(req.addressBookID, contactResourceName(*existingByName))
-		writeCardDAVUIDConflict(w, conflictHref)
+		writeUIDConflict(w, namespaceCardDAV, conflictHref)
 		return
 	}
 
@@ -598,7 +599,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 	}
 	if existingByUID != nil && contactResourceName(*existingByUID) != req.resourceName {
 		conflictHref := addressObjectConflictHref(req.addressBookID, contactResourceName(*existingByUID))
-		writeCardDAVUIDConflict(w, conflictHref)
+		writeUIDConflict(w, namespaceCardDAV, conflictHref)
 		return
 	}
 
@@ -651,7 +652,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 			writeServerFailure(w, err, "failed to save contact")
 			return
 		}
-		writeCardDAVUIDConflict(w, addressObjectConflictHref(req.addressBookID, contactResourceName(*result.Conflict)))
+		writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(req.addressBookID, contactResourceName(*result.Conflict)))
 		return
 	case errors.Is(err, store.ErrConflict):
 		holder, lookupErr := h.contactHoldingUID(r.Context(), req, result)
@@ -659,7 +660,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		case lookupErr != nil:
 			writeServerFailure(w, lookupErr, "failed to load contact")
 		case holder != nil:
-			writeCardDAVUIDConflict(w, addressObjectConflictHref(req.addressBookID, contactResourceName(*holder)))
+			writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(req.addressBookID, contactResourceName(*holder)))
 		default:
 			// Nothing holds the UID any more, so the write lost a race whose
 			// winner is gone, which is the state change it retries on.

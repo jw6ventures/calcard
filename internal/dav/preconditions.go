@@ -398,7 +398,7 @@ func (h *DavServer) readableCalendarValidators(ctx context.Context, user *store.
 		if user == nil {
 			return resourceValidators{unreadable: true}, nil
 		}
-		state, err := h.birthdayCollectionState(ctx, user.ID)
+		state, err := h.readBirthdayCollectionState(ctx, user.ID)
 		return collectionValidators(state.syncToken()), err
 	}
 	cal, err := h.loadCalendarWithPrivilege(ctx, user, calendarID, cleanPath, "read")

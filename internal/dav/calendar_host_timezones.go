@@ -94,8 +94,8 @@ func (s *wallClockSpan) include(wall time.Time) {
 // CALDAV:max-date-time when they cannot be bounded.
 func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClockSpan {
 	var defined map[string]struct{}
-	for _, child := range root.children {
-		if child.name == "VTIMEZONE" && !hostGeneratedTimezone(child) {
+	for child := range root.timezones() {
+		if !hostGeneratedTimezone(child) {
 			if defined == nil {
 				defined = make(map[string]struct{})
 			}
@@ -134,7 +134,7 @@ func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClo
 		if child.name == "VTIMEZONE" {
 			continue
 		}
-		walkICalNodes(child, func(node *icalNode) {
+		walkICalNodes(child, func(node *icalNode) bool {
 			for _, property := range node.properties {
 				if tzid, ok := property.parameters["TZID"]; ok && !dateValuedProperty(property) {
 					if span := spanOf(tzid); span != nil {
@@ -144,7 +144,7 @@ func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClo
 				if property.name != "RRULE" {
 					continue
 				}
-				dtstart, ok := firstICalProperty(node, "DTSTART")
+				dtstart, ok := node.first("DTSTART")
 				if !ok {
 					continue
 				}
@@ -152,6 +152,7 @@ func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClo
 					span.include(recurrenceSetEnd(property.value, countedEnd, maxDate))
 				}
 			}
+			return false
 		})
 	}
 	for _, span := range spans {
@@ -191,17 +192,14 @@ func utcTZID(tzid string) bool {
 func heldUTCTZIDs(root *icalNode) map[string]struct{} {
 	var held map[string]struct{}
 	seen := make(map[string]struct{})
-	for _, child := range root.children {
-		if child.name != "VTIMEZONE" {
-			continue
-		}
+	for child := range root.timezones() {
 		name := timezoneID(child)
 		if _, earlier := seen[name]; earlier || !ical.UTCName(name) {
 			continue
 		}
 		seen[name] = struct{}{}
 		for _, observance := range child.children {
-			if observance.name != "STANDARD" && observance.name != "DAYLIGHT" {
+			if !isObservance(observance.name) {
 				continue
 			}
 			if !zeroUTCOffset(observance.value("TZOFFSETFROM")) || !zeroUTCOffset(observance.value("TZOFFSETTO")) {

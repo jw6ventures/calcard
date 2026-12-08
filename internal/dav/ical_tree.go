@@ -3,6 +3,7 @@ package dav
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"sync"
 
 	"github.com/jw6ventures/calcard/internal/ical"
@@ -42,13 +43,13 @@ func (n *icalNode) count(name string) int {
 	return total
 }
 
+func (n *icalNode) first(name string) (icalProperty, bool) {
+	return firstNamedProperty(n.properties, name)
+}
+
 func (n *icalNode) value(name string) string {
-	for _, property := range n.properties {
-		if property.name == name {
-			return property.value
-		}
-	}
-	return ""
+	property, _ := n.first(name)
+	return property.value
 }
 
 func (n *icalNode) childCount(name string) int {
@@ -59,6 +60,21 @@ func (n *icalNode) childCount(name string) int {
 		}
 	}
 	return total
+}
+
+func isObservance(name string) bool { return name == "STANDARD" || name == "DAYLIGHT" }
+
+func isTimezoneComponent(name string) bool { return name == "VTIMEZONE" || isObservance(name) }
+
+// timezones yields n's VTIMEZONE children in document order.
+func (n *icalNode) timezones() iter.Seq[*icalNode] {
+	return func(yield func(*icalNode) bool) {
+		for _, child := range n.children {
+			if child.name == "VTIMEZONE" && !yield(child) {
+				return
+			}
+		}
+	}
 }
 
 // parseICalendarObject reads raw into the component tree beneath its VCALENDAR
@@ -129,13 +145,16 @@ func parseICalendarTree(lines []string, reading icalReading) (*icalNode, error) 
 		})
 }
 
-func walkICalNodes(node *icalNode, visit func(*icalNode)) {
-	visit(node)
-	for _, child := range node.children {
-		walkICalNodes(child, visit)
+// walkICalNodes visits node and its descendants in document order (pre-order)
+// and stops as soon as visit returns true, reporting whether it did.
+func walkICalNodes(node *icalNode, visit func(*icalNode) bool) bool {
+	if visit(node) {
+		return true
 	}
-}
-
-func firstICalProperty(node *icalNode, name string) (icalProperty, bool) {
-	return firstNamedProperty(node.properties, name)
+	for _, child := range node.children {
+		if walkICalNodes(child, visit) {
+			return true
+		}
+	}
+	return false
 }

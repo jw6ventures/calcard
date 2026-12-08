@@ -16,12 +16,16 @@ import (
 // these: an object stored before they applied must stay copyable and movable,
 // and every reader goes on reading it as it did.
 func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
-	corrupt := false
-	walkICalNodes(root, func(node *icalNode) {
-		corrupt = corrupt || !submittedEndMatchesStart(node)
-		for _, property := range node.properties {
-			corrupt = corrupt || !validInlineBinary(property) || !strictDurations(node, property)
+	corrupt := walkICalNodes(root, func(node *icalNode) bool {
+		if !submittedEndMatchesStart(node) {
+			return true
 		}
+		for _, property := range node.properties {
+			if !validInlineBinary(property) || !strictDurations(node, property) {
+				return true
+			}
+		}
+		return false
 	})
 	if corrupt {
 		return invalidCalendarData()
@@ -52,10 +56,18 @@ func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
 // validateComponentDateRelationships has already held the two to one value
 // type and a valid spelling.
 func submittedEndMatchesStart(node *icalNode) bool {
-	endName := map[string]string{"VEVENT": "DTEND", "VTODO": "DUE"}[node.name]
-	start, hasStart := firstICalProperty(node, "DTSTART")
-	end, hasEnd := firstICalProperty(node, endName)
-	if endName == "" || !hasStart || !hasEnd {
+	var endName string
+	switch node.name {
+	case "VEVENT":
+		endName = "DTEND"
+	case "VTODO":
+		endName = "DUE"
+	default:
+		return true
+	}
+	start, hasStart := node.first("DTSTART")
+	end, hasEnd := node.first(endName)
+	if !hasStart || !hasEnd {
 		return true
 	}
 	startForm, startOK := parseICalDateForm(start.value)

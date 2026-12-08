@@ -839,7 +839,7 @@ func TestRFC4791_ServerAuthoredNonStandardPropertiesCarryVendorID(t *testing.T) 
 	if err != nil {
 		t.Fatalf("parse generated birthday event: %v", err)
 	}
-	walkICalNodes(root, func(node *icalNode) {
+	walkICalNodes(root, func(node *icalNode) bool {
 		for _, property := range node.properties {
 			if !strings.HasPrefix(property.name, "X-") {
 				continue
@@ -850,6 +850,7 @@ func TestRFC4791_ServerAuthoredNonStandardPropertiesCarryVendorID(t *testing.T) 
 				t.Errorf("non-standard property %q carries no vendor id", property.name)
 			}
 		}
+		return false
 	})
 }
 

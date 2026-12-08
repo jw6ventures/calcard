@@ -247,14 +247,14 @@ func (h *DavServer) copyCalendarEvent(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcCalID, eventResourceName(*existingByUID), eventResourceName(*src), dest.name) {
-		writeCalDAVUIDConflict(w, calendarObjectConflictHref(dest.id, existingByUID))
+		writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(dest.id, existingByUID))
 		return
 	}
 	if srcCalID == dest.id {
 		// A copy inside one collection would give the source's UID to a second
 		// resource, which §4.1 forbids; the source is the resource already
 		// holding it.
-		writeCalDAVUIDConflict(w, calendarObjectConflictHref(srcCalID, src))
+		writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(srcCalID, src))
 		return
 	}
 	if dest.existing != nil && !req.overwrite {
@@ -365,7 +365,7 @@ func (h *DavServer) copyContact(w http.ResponseWriter, r *http.Request, req copy
 		return
 	}
 	if srcBookID == dest.id {
-		writeCardDAVUIDConflict(w, addressObjectConflictHref(srcBookID, contactResourceName(*src)))
+		writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(srcBookID, contactResourceName(*src)))
 		return
 	}
 	if dest.existing != nil && !req.overwrite {
@@ -378,7 +378,7 @@ func (h *DavServer) copyContact(w http.ResponseWriter, r *http.Request, req copy
 		return
 	}
 	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcBookID, contactResourceName(*existingByUID), contactResourceName(*src), dest.name) {
-		writeCardDAVUIDConflict(w, addressObjectConflictHref(dest.id, contactResourceName(*existingByUID)))
+		writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(dest.id, contactResourceName(*existingByUID)))
 		return
 	}
 	etag := newCopyETag(src.RawVCard, dest.id)
@@ -502,7 +502,7 @@ func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcCalID, eventResourceName(*existingByUID), eventResourceName(*src), dest.name) {
-		writeCalDAVUIDConflict(w, calendarObjectConflictHref(dest.id, existingByUID))
+		writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(dest.id, existingByUID))
 		return
 	}
 	if dest.existing != nil && !req.overwrite {
@@ -624,7 +624,7 @@ func (h *DavServer) writeCalendarTransferError(w http.ResponseWriter, r *http.Re
 	switch {
 	case errors.Is(err, store.ErrUIDConflict):
 		if result != nil && result.Conflict != nil {
-			writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, result.Conflict))
+			writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(calendarID, result.Conflict))
 			return true
 		}
 		h.writeCalendarCopyMoveConflict(w, r, calendarID, resourceName, uid)
@@ -657,10 +657,10 @@ func (h *DavServer) writeCalendarCopyMoveConflict(w http.ResponseWriter, r *http
 		conflict = byUID
 	}
 	if conflict == nil {
-		writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, &store.Event{ResourceName: resourceName}))
+		writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(calendarID, &store.Event{ResourceName: resourceName}))
 		return
 	}
-	writeCalDAVUIDConflict(w, calendarObjectConflictHref(calendarID, conflict))
+	writeUIDConflict(w, namespaceCalDAV, calendarObjectConflictHref(calendarID, conflict))
 }
 
 func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copyMoveRequest, srcBookID int64, srcUID string, retries int) {
@@ -728,7 +728,7 @@ func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copy
 		return
 	}
 	if existingByUID != nil && transferUIDHeldElsewhere(dest.id == srcBookID, contactResourceName(*existingByUID), contactResourceName(*src), dest.name) {
-		writeCardDAVUIDConflict(w, addressObjectConflictHref(dest.id, contactResourceName(*existingByUID)))
+		writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(dest.id, contactResourceName(*existingByUID)))
 		return
 	}
 
@@ -785,10 +785,10 @@ func (h *DavServer) writeContactCopyMoveConflict(w http.ResponseWriter, r *http.
 		conflict = byUID
 	}
 	if conflict == nil {
-		writeCardDAVUIDConflict(w, addressObjectConflictHref(addressBookID, resourceName))
+		writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(addressBookID, resourceName))
 		return
 	}
-	writeCardDAVUIDConflict(w, addressObjectConflictHref(addressBookID, contactResourceName(*conflict)))
+	writeUIDConflict(w, namespaceCardDAV, addressObjectConflictHref(addressBookID, contactResourceName(*conflict)))
 }
 
 // privilegeAt names a privilege and the path it is needed on.

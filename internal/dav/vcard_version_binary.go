@@ -48,17 +48,12 @@ var vcardBinaryTypeParams = map[string]string{
 	"application/pkcs7-mime":     "PKCS7",
 }
 
-var vcardBinaryProperties = map[string]struct{}{
-	"PHOTO": {},
-	"LOGO":  {},
-	"SOUND": {},
-	"KEY":   {},
-}
+var vcardBinaryProperties = nameSet("PHOTO", "LOGO", "SOUND", "KEY")
 
 // upgradeBinaryValue rewrites an inline vCard 3.0 binary value as the data: URI
 // vCard 4.0 requires.
 func upgradeBinaryValue(line *vcardLine, name string) {
-	if _, binary := vcardBinaryProperties[name]; !binary {
+	if !vcardBinaryProperties.contains(name) {
 		return
 	}
 	if !line.hasParamValue("ENCODING", "B") && !line.hasParamValue("ENCODING", "BASE64") {
@@ -91,7 +86,7 @@ func withoutBase64Whitespace(value string) string {
 // downgradeBinaryValue unpacks a vCard 4.0 data: URI into the inline base64
 // value and TYPE parameter vCard 3.0 uses.
 func downgradeBinaryValue(line *vcardLine, name string) {
-	if _, binary := vcardBinaryProperties[name]; !binary {
+	if !vcardBinaryProperties.contains(name) {
 		return
 	}
 	if !strings.HasPrefix(strings.ToLower(line.value), "data:") {

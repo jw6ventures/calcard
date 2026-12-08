@@ -11,6 +11,10 @@ import (
 // support. allowHeaderForPath removes those the target's kind cannot serve.
 var davAllowMethods = []string{http.MethodOptions, http.MethodHead, http.MethodGet, methodPropfind, methodProppatch, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodReport, methodCopy, methodMove, methodLock, methodUnlock, methodACL}
 
+// birthdayWriteMethods are the methods that would change the read-only
+// birthday calendar or its members, in Allow-header order.
+var birthdayWriteMethods = []string{methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove, methodLock, methodUnlock, methodACL}
+
 // allowResourceKind classifies a DAV path by what it can be: the fixed structure
 // above the collections, a collection, or a member of one.
 type allowResourceKind int
@@ -51,8 +55,8 @@ var unsupportedMethods = map[allowResourceKind][]string{
 	allowKindAddressBookHome:  {http.MethodGet, http.MethodHead, methodProppatch, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
 	allowKindAddressBook:      {http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
 	allowKindAddressObject:    {methodMkcol, methodMkcalendar},
-	allowKindBirthdayCalendar: {http.MethodGet, http.MethodHead, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove, methodLock, methodUnlock, methodACL},
-	allowKindBirthdayObject:   {methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove, methodLock, methodUnlock, methodACL},
+	allowKindBirthdayCalendar: append([]string{http.MethodGet, http.MethodHead}, birthdayWriteMethods...),
+	allowKindBirthdayObject:   birthdayWriteMethods,
 }
 
 func classifyAllowResource(cleanPath string) allowResourceKind {

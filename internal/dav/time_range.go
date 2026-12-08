@@ -123,7 +123,7 @@ func (s instantShift) plus(other instantShift) instantShift {
 // instance to be inferred; the other date properties are metadata of the
 // component as a whole and are read unshifted.
 func (m calendarTimeRangeMatcher) dateValue(node *icalNode, name string, shift instantShift) (icalTimeValue, bool) {
-	property, ok := firstICalProperty(node, name)
+	property, ok := node.first(name)
 	if !ok {
 		return icalTimeValue{}, false
 	}
@@ -283,7 +283,7 @@ func (m calendarTimeRangeMatcher) LocalTimeGaps(tzid string, after, through time
 }
 
 func componentDuration(node *icalNode, name string) (time.Duration, bool) {
-	property, ok := firstICalProperty(node, name)
+	property, ok := node.first(name)
 	if !ok {
 		return 0, false
 	}

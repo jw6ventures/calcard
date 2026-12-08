@@ -85,7 +85,7 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 	writeFoldedContentLine(&sb, "DTSTART;VALUE=DATE:"+dtstartStr)
 	writeFoldedContentLine(&sb, "SUMMARY:"+escapeICalText(summary))
 	writeFoldedContentLine(&sb, "RRULE:"+rrule)
-	writeFoldedContentLine(&sb, "TRANSP:TRANSPARENT") // Free/busy: free time
+	writeFoldedContentLine(&sb, "TRANSP:TRANSPARENT")
 	writeFoldedContentLine(&sb, "CLASS:PUBLIC")
 
 	// RFC 5545 §3.8.8.2: a non-standard property the server defines for its
@@ -101,14 +101,12 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 	etag := fmt.Sprintf("%x", sha256.Sum256([]byte(rawICAL)))
 
 	return store.Event{
-		ID:           0, // Virtual event, no DB ID
 		CalendarID:   birthdayCalendarID,
 		UID:          uid,
 		RawICAL:      rawICAL,
 		ETag:         etag,
 		Summary:      &summary,
 		DTStart:      &dtstart,
-		DTEnd:        nil,
 		AllDay:       true,
 		LastModified: c.LastModified,
 	}, true

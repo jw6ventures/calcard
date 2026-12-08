@@ -102,7 +102,7 @@ func TestDAVErrorWritersEmitExactWireXML(t *testing.T) {
 		{
 			name: "UID conflict href",
 			write: func(w *httptest.ResponseRecorder) {
-				writeCalDAVUIDConflict(w, "/dav/calendars/1/a&b.ics")
+				writeUIDConflict(w, namespaceCalDAV, "/dav/calendars/1/a&b.ics")
 			},
 			want: `<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:no-uid-conflict><D:href>/dav/calendars/1/a&amp;b.ics</D:href></C:no-uid-conflict></D:error>`,
 		},

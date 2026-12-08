@@ -7,12 +7,7 @@ import (
 
 // Properties whose value is a date or timestamp, which vCard 3.0 writes in ISO
 // 8601 extended form and vCard 4.0 in basic form.
-var vcardDateProperties = map[string]struct{}{
-	"ANNIVERSARY":   {},
-	"BDAY":          {},
-	"REV":           {},
-	"X-ANNIVERSARY": {},
-}
+var vcardDateProperties = nameSet("ANNIVERSARY", "BDAY", "REV", "X-ANNIVERSARY")
 
 var (
 	extendedDateRe     = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})$`)

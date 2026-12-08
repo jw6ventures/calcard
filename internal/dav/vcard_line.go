@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/jw6ventures/calcard/internal/ical"
@@ -173,20 +174,7 @@ func (l *vcardLine) setParamValues(name string, values []string) {
 }
 
 func (l *vcardLine) removeParams(names ...string) {
-	kept := l.params[:0]
-	for _, param := range l.params {
-		drop := false
-		for _, name := range names {
-			if param.name == name {
-				drop = true
-				break
-			}
-		}
-		if !drop {
-			kept = append(kept, param)
-		}
-	}
-	l.params = kept
+	l.params = slices.DeleteFunc(l.params, func(p vcardLineParam) bool { return slices.Contains(names, p.name) })
 }
 
 // removeParamValues drops the named values from a parameter, removing the
@@ -196,19 +184,9 @@ func (l *vcardLine) removeParamValues(name string, values ...string) {
 	if len(current) == 0 {
 		return
 	}
-	kept := make([]string, 0, len(current))
-	for _, candidate := range current {
-		drop := false
-		for _, value := range values {
-			if strings.EqualFold(strings.TrimSpace(candidate), value) {
-				drop = true
-				break
-			}
-		}
-		if !drop {
-			kept = append(kept, candidate)
-		}
-	}
+	kept := slices.DeleteFunc(slices.Clone(current), func(c string) bool {
+		return slices.ContainsFunc(values, func(v string) bool { return strings.EqualFold(strings.TrimSpace(c), v) })
+	})
 	l.setParamValues(name, kept)
 }
 

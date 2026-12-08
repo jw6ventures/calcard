@@ -21,22 +21,21 @@ func writeCalDAVErrorMulti(w http.ResponseWriter, status int, conditions ...stri
 	writeConditionError(w, status, namespaceCalDAV, conditions...)
 }
 
-// writeCalDAVUIDConflict answers the CALDAV:no-uid-conflict precondition of
-// RFC 4791 §5.3.2.1, whose DAV:href child names the resource already using the
-// submitted UID. §1.3 makes the status 409: the user can remove or rename that
-// resource and resubmit. Callers resolve the conflicting resource before using
-// this response because DAV:href is part of the precondition's content model.
-func writeCalDAVUIDConflict(w http.ResponseWriter, conflictHref string) {
-	var body strings.Builder
-	body.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:no-uid-conflict>`)
-	var escaped strings.Builder
-	if err := xml.EscapeText(&escaped, []byte(conflictHref)); err == nil {
-		body.WriteString("<D:href>")
-		body.WriteString(escaped.String())
-		body.WriteString("</D:href>")
+// writeUIDConflict answers the no-uid-conflict precondition of RFC 4791
+// §5.3.2.1 (namespace CalDAV) or RFC 6352 §6.3.2.1 (namespace CardDAV), whose
+// DAV:href child names the resource already using the submitted UID. The
+// status is 409: the user can remove or rename that resource and resubmit.
+// Callers resolve the conflicting resource first, because DAV:href is part of
+// the precondition's content model. Each namespace keeps its own literal
+// body, so the binding of C stays beside the element it qualifies.
+func writeUIDConflict(w http.ResponseWriter, namespace, conflictHref string) {
+	var href strings.Builder
+	_ = xml.EscapeText(&href, []byte(conflictHref))
+	open, end := `<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:no-uid-conflict><D:href>`, `</D:href></C:no-uid-conflict></D:error>`
+	if namespace == namespaceCardDAV {
+		open, end = `<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><C:no-uid-conflict><D:href>`, `</D:href></C:no-uid-conflict></D:error>`
 	}
-	body.WriteString(`</C:no-uid-conflict></D:error>`)
-	writeXML(w, http.StatusConflict, body.String())
+	writeXML(w, http.StatusConflict, open+href.String()+end)
 }
 
 // writeCalDAVSupportedFilter answers the CALDAV:supported-filter precondition

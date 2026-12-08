@@ -55,7 +55,7 @@ func (h *DavServer) birthdayCalendarReportResponses(ctx context.Context, user *s
 		// answers a capacity failure in place of the refusal it is owed.
 		return nil, "", errUnsupportedReport
 	}
-	state, err := h.birthdayCollectionState(ctx, user.ID)
+	state, err := h.readBirthdayCollectionState(ctx, user.ID)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read birthday collection state: %w", err)
 	}

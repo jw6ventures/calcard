@@ -243,7 +243,7 @@ func writtenSingleton(m calendarTimeRangeMatcher, node *icalNode) *icalNode {
 				// its own, so it is given the one it occupies, which a
 				// client would otherwise read as RFC 5545 §3.6.1 reads a
 				// VEVENT without one.
-				property, _ := firstICalProperty(node, "DTSTART")
+				property, _ := node.first("DTSTART")
 				if end, ok := timedEndProperty(m, property, noShift, extent.SeriesLength); ok {
 					expanded.properties = append(expanded.properties, end)
 				}
@@ -325,12 +325,12 @@ func expandedInstance(m calendarTimeRangeMatcher, root, master *icalNode, instan
 				}
 			}
 			if !adjusted && master.name == "VEVENT" {
-				property, _ := firstICalProperty(content, "DTSTART")
+				property, _ := content.first("DTSTART")
 				if end, ok := timedEndProperty(m, property, contentShift, instance.duration); ok {
 					expanded.properties = append(expanded.properties, end)
 				}
 			} else if !adjusted && master.name == "VTODO" {
-				property, _ := firstICalProperty(content, "DTSTART")
+				property, _ := content.first("DTSTART")
 				if placed, ok := utcProperty(m, property, contentShift); ok {
 					if end, ok := addDurationToRenderedProperty(placed, instance.duration); ok {
 						end.name = "DUE"
@@ -425,7 +425,7 @@ func spanExpandedDays(expanded *icalNode, componentName string, days int, zeroLe
 	if !ok {
 		return
 	}
-	startProperty, ok := firstICalProperty(expanded, "DTSTART")
+	startProperty, ok := expanded.first("DTSTART")
 	if !ok {
 		return
 	}
@@ -498,7 +498,7 @@ func instanceShiftFrom(m calendarTimeRangeMatcher, master, override *icalNode, s
 // slot is named by its date, which a zone skipping one would resolve to the
 // next date's midnight.
 func recurrenceIDProperty(m calendarTimeRangeMatcher, master *icalNode, instance recurrenceInstance) (icalProperty, bool) {
-	dtstart, ok := firstICalProperty(master, "DTSTART")
+	dtstart, ok := master.first("DTSTART")
 	if !ok {
 		// Nothing to expand around, so there is one instance and no identifier
 		// that would distinguish it from another.
@@ -581,7 +581,7 @@ func (m calendarTimeRangeMatcher) overrideIndex(root, master *icalNode) recurren
 }
 
 func newRecurrenceOverrideIndex(m calendarTimeRangeMatcher, root, master *icalNode) recurrenceOverrideIndex {
-	masterStart, _ := firstICalProperty(master, "DTSTART")
+	masterStart, _ := master.first("DTSTART")
 	seriesStart := ical.PropertyValue{KeyPart: masterStart.keyPart, Value: masterStart.value}
 	index := recurrenceOverrideIndex{
 		byDate:     true,
@@ -597,7 +597,7 @@ func newRecurrenceOverrideIndex(m calendarTimeRangeMatcher, root, master *icalNo
 			continue
 		}
 		override := recurrenceOverride{recurrenceID: recurrenceID.instant.UTC(), node: child}
-		property, _ := firstICalProperty(child, "RECURRENCE-ID")
+		property, _ := child.first("RECURRENCE-ID")
 		if ical.RecurrenceIDNamesDate(seriesStart, ical.PropertyValue{KeyPart: property.keyPart, Value: property.value}) {
 			override.date, _ = ical.DateOf(property.value)
 		}
@@ -678,7 +678,7 @@ func (index recurrenceOverrideIndex) describing(master *icalNode, instant, date 
 // thisAndFutureOverride reports whether the component overrides the instance it
 // names and every later one, rather than that instance alone.
 func thisAndFutureOverride(node *icalNode) bool {
-	property, ok := firstICalProperty(node, "RECURRENCE-ID")
+	property, ok := node.first("RECURRENCE-ID")
 	return ok && ical.PropertyParamEquals(property.keyPart, "RANGE", "THISANDFUTURE")
 }
 
@@ -962,7 +962,7 @@ func overrideImpactsRange(m calendarTimeRangeMatcher, root, override *icalNode, 
 	if m.componentInTimeRange(override, root, r.Start, r.End, noShift) {
 		return true
 	}
-	property, ok := firstICalProperty(override, "RECURRENCE-ID")
+	property, ok := override.first("RECURRENCE-ID")
 	if !ok {
 		return false
 	}

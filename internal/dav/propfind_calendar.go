@@ -34,7 +34,7 @@ func (b *propfindBuild) calendarHomeResponses(ctx context.Context, depth string,
 		principalHref := aclutil.PrincipalHref(user.ID)
 
 		birthdayHref := birthdayCalendarHref()
-		birthdayState, err := h.birthdayCollectionState(ctx, user.ID)
+		birthdayState, err := h.readBirthdayCollectionState(ctx, user.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +83,7 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 	if parseErr == nil && calID == birthdayCalendarID {
 		href := birthdayCalendarHref()
 		principalHref := aclutil.PrincipalHref(user.ID)
-		state, err := h.birthdayCollectionState(ctx, user.ID)
+		state, err := h.readBirthdayCollectionState(ctx, user.ID)
 		if err != nil {
 			return nil, err
 		}

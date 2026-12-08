@@ -69,9 +69,4 @@ func isASCIILower(r rune) bool {
 	return r >= 'a' && r <= 'z'
 }
 
-var supportedCardDAVCollations = map[string]struct{}{
-	"":                  {},
-	"default":           {},
-	"i;ascii-casemap":   {},
-	"i;unicode-casemap": {},
-}
+var supportedCardDAVCollations = nameSet("", "default", "i;ascii-casemap", "i;unicode-casemap")

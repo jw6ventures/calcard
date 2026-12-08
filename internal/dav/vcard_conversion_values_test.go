@@ -3,6 +3,8 @@ package dav
 import (
 	"strings"
 	"testing"
+
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // X-APPLE-OMIT-YEAR names the stand-in year Apple stores for a birthday with no
@@ -242,7 +244,7 @@ func TestConvertVCardVersionKindMapping(t *testing.T) {
 		}})
 	}
 	card := buildVCard("4.0", "UID:u", "FN:Team", "MEMBER:urn:uuid:alice")
-	if err := (&DavServer{}).validateVCard(card); err != nil {
+	if err := vcard.ValidateSubmitted(card, true); err != nil {
 		t.Errorf("a MEMBER without KIND:group is refused: %v", err)
 	}
 }

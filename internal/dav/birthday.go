@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -57,10 +58,10 @@ func (s birthdayCollectionState) syncToken() string {
 	return buildSyncTokenWithState(syncKindCalendar, birthdayCalendarID, s.updatedAt, s.tag())
 }
 
-// birthdayCollectionState reads the version of the generated collection. A
+// readBirthdayCollectionState reads the version of the generated collection. A
 // store with no address books behind it counts no books and no ctags, which is
 // the version of a collection that generates nothing.
-func (h *DavServer) birthdayCollectionState(ctx context.Context, userID int64) (birthdayCollectionState, error) {
+func (h *DavServer) readBirthdayCollectionState(ctx context.Context, userID int64) (birthdayCollectionState, error) {
 	state := birthdayCollectionState{year: birthdayGenerationYear()}
 	if h == nil || h.store == nil || h.store.AddressBooks == nil {
 		return state, nil
@@ -117,12 +118,7 @@ func isBirthdayCalendarPath(ctx context.Context, rawPath string) bool {
 }
 
 func isBirthdayCalendarMutation(method string) bool {
-	switch method {
-	case http.MethodPut, http.MethodDelete, methodMkcol, methodMkcalendar, methodCopy, methodMove, methodLock, methodUnlock, methodACL:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(birthdayWriteMethods, method)
 }
 
 func rejectBirthdayCalendarMutation(w http.ResponseWriter, r *http.Request) bool {

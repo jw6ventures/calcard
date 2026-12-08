@@ -2,6 +2,8 @@ package dav
 
 import (
 	"strings"
+
+	"github.com/jw6ventures/calcard/internal/vcard"
 )
 
 // derivedName follows the first FN or N a conversion wrote, so the one the
@@ -81,7 +83,7 @@ func escapeTextDelimiters(value string) string {
 // than the order the property stores them. A component holding a list of names
 // (RFC 6350 Section 6.2.2) is spoken as the names one after another.
 func formattedNameFromStructured(structured string) string {
-	components := splitVCardComponents(structured)
+	components := vcard.SplitComponents(structured)
 	component := func(i int) string {
 		if i < len(components) {
 			return spokenNames(components[i])
@@ -115,27 +117,4 @@ func spokenNames(component string) string {
 		}
 	}
 	return strings.Join(names, " ")
-}
-
-// splitVCardComponents splits a structured property value on its unescaped
-// semicolons, leaving every escape sequence in the components untouched.
-func splitVCardComponents(value string) []string {
-	var components []string
-	var current strings.Builder
-	for i := 0; i < len(value); i++ {
-		switch value[i] {
-		case '\\':
-			current.WriteByte(value[i])
-			if i+1 < len(value) {
-				i++
-				current.WriteByte(value[i])
-			}
-		case ';':
-			components = append(components, current.String())
-			current.Reset()
-		default:
-			current.WriteByte(value[i])
-		}
-	}
-	return append(components, current.String())
 }

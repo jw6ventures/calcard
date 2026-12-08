@@ -23,24 +23,23 @@ func timezoneWrittenID(timezone *icalNode) string {
 	return strings.TrimSpace(timezone.value("TZID"))
 }
 
+// calendarTimezoneProperties are the standard properties each component of a
+// calendar-timezone value admits.
+var calendarTimezoneProperties = map[string]icalNameSet{
+	"VCALENDAR": nameSet("VERSION", "PRODID", "CALSCALE", "METHOD"),
+	"VTIMEZONE": nameSet("TZID", "LAST-MODIFIED", "TZURL"),
+	"STANDARD":  nameSet("DTSTART", "TZOFFSETFROM", "TZOFFSETTO", "RRULE", "COMMENT", "RDATE", "TZNAME"),
+	"DAYLIGHT":  nameSet("DTSTART", "TZOFFSETFROM", "TZOFFSETTO", "RRULE", "COMMENT", "RDATE", "TZNAME"),
+}
+
 func validCalendarTimezoneComponentProperties(component *icalComponent) bool {
-	allowed := map[string]struct{}{}
-	switch component.name {
-	case "VCALENDAR":
-		allowed = map[string]struct{}{"VERSION": {}, "PRODID": {}, "CALSCALE": {}, "METHOD": {}}
-	case "VTIMEZONE":
-		allowed = map[string]struct{}{"TZID": {}, "LAST-MODIFIED": {}, "TZURL": {}}
-	case "STANDARD", "DAYLIGHT":
-		allowed = map[string]struct{}{
-			"DTSTART": {}, "TZOFFSETFROM": {}, "TZOFFSETTO": {}, "RRULE": {},
-			"COMMENT": {}, "RDATE": {}, "TZNAME": {},
-		}
-	default:
+	allowed, known := calendarTimezoneProperties[component.name]
+	if !known {
 		return false
 	}
 
 	for name, properties := range component.propertyLines {
-		if _, ok := allowed[name]; !ok {
+		if !allowed.contains(name) {
 			if knownICalendarProperties.contains(name) {
 				return false
 			}
@@ -94,21 +93,21 @@ func validSubmittedTimezoneProperty(componentName string, property icalProperty)
 	return validCalendarTimezoneProperty(componentName, property)
 }
 
+// timezoneParameterAllowance is the standard parameters each property of a
+// VTIMEZONE admits; any other property admits none.
+var timezoneParameterAllowance = map[string]icalNameSet{
+	"DTSTART": nameSet("VALUE"),
+	"RDATE":   nameSet("VALUE"),
+	"COMMENT": nameSet("ALTREP", "LANGUAGE"),
+	"TZNAME":  nameSet("LANGUAGE"),
+}
+
 // validTimezonePropertyParameters reports whether property carries none of
 // the RFC 5545 parameters its definition does not admit.
 func validTimezonePropertyParameters(property icalProperty) bool {
-	allowedParameters := map[string]struct{}{}
-	switch property.name {
-	case "DTSTART", "RDATE":
-		allowedParameters["VALUE"] = struct{}{}
-	case "COMMENT":
-		allowedParameters["ALTREP"] = struct{}{}
-		allowedParameters["LANGUAGE"] = struct{}{}
-	case "TZNAME":
-		allowedParameters["LANGUAGE"] = struct{}{}
-	}
+	allowed := timezoneParameterAllowance[property.name]
 	for name := range property.parameters {
-		if _, allowed := allowedParameters[name]; allowed {
+		if allowed.contains(name) {
 			continue
 		}
 		if knownICalendarParameters.contains(name) {

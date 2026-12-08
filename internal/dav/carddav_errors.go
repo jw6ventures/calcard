@@ -1,24 +1,7 @@
 package dav
 
-import (
-	"encoding/xml"
-	"fmt"
-	"net/http"
-	"strings"
-)
+import "net/http"
 
 func writeCardDAVPrecondition(w http.ResponseWriter, status int, condition string) {
 	writeConditionError(w, status, namespaceCardDAV, condition)
-}
-
-// writeCardDAVUIDConflict writes a no-uid-conflict error response including the
-// href of the conflicting resource per RFC 6352 §6.3.2.1.
-func writeCardDAVUIDConflict(w http.ResponseWriter, conflictHref string) {
-	var escaped strings.Builder
-	if err := xml.EscapeText(&escaped, []byte(conflictHref)); err != nil {
-		conflictHref = ""
-	} else {
-		conflictHref = escaped.String()
-	}
-	writeXML(w, http.StatusConflict, fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><C:no-uid-conflict><D:href>%s</D:href></C:no-uid-conflict></D:error>`, conflictHref))
 }

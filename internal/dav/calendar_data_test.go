@@ -682,7 +682,7 @@ func TestCalendarDataExpandRewritesCalendarLevelTZIDProperties(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse expanded output: %v; value:\n%s", err, got)
 	}
-	property, ok := firstICalProperty(root, "X-CALCARD-WINDOW")
+	property, ok := root.first("X-CALCARD-WINDOW")
 	if !ok {
 		t.Fatalf("calendar-level X-CALCARD-WINDOW is missing; value:\n%s", got)
 	}

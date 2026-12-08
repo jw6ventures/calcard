@@ -9,43 +9,9 @@ import (
 	"golang.org/x/text/cases"
 )
 
-var supportedCardDAVFilterProps = map[string]struct{}{
-	"ADR":          {},
-	"ANNIVERSARY":  {},
-	"BDAY":         {},
-	"CATEGORIES":   {},
-	"EMAIL":        {},
-	"FBURL":        {},
-	"FN":           {},
-	"GENDER":       {},
-	"GEO":          {},
-	"IMPP":         {},
-	"KIND":         {},
-	"KEY":          {},
-	"LANG":         {},
-	"LOGO":         {},
-	"MEMBER":       {},
-	"N":            {},
-	"NICKNAME":     {},
-	"NOTE":         {},
-	"ORG":          {},
-	"PHOTO":        {},
-	"PRODID":       {},
-	"RELATED":      {},
-	"REV":          {},
-	"ROLE":         {},
-	"SOUND":        {},
-	"SOURCE":       {},
-	"TEL":          {},
-	"TITLE":        {},
-	"TZ":           {},
-	"UID":          {},
-	"URL":          {},
-	"XML":          {},
-	"CALADRURI":    {},
-	"CALURI":       {},
-	"CLIENTPIDMAP": {},
-}
+var supportedCardDAVFilterProps = nameSet(
+	"ADR", "ANNIVERSARY", "BDAY", "CALADRURI", "CALURI", "CATEGORIES", "CLIENTPIDMAP", "EMAIL", "FBURL", "FN", "GENDER", "GEO", "IMPP", "KEY", "KIND", "LANG", "LOGO", "MEMBER", "N", "NICKNAME", "NOTE", "ORG", "PHOTO", "PRODID", "RELATED", "REV", "ROLE", "SOUND", "SOURCE", "TEL", "TITLE", "TZ", "UID", "URL", "XML",
+)
 
 type vcardProperty struct {
 	Name   string              // upper-cased, group prefix kept
@@ -75,8 +41,7 @@ var (
 // collationSupported reports whether m names a collation CardDAV text-match
 // supports (RFC 6352 §8.3).
 func collationSupported(m *textMatch) bool {
-	_, ok := supportedCardDAVCollations[strings.ToLower(strings.TrimSpace(m.Collation))]
-	return ok
+	return supportedCardDAVCollations.contains(m.normalizedCollation())
 }
 
 func validateCardFilter(filter *cardFilter) error {
@@ -84,19 +49,17 @@ func validateCardFilter(filter *cardFilter) error {
 		return nil
 	}
 	for _, propFilter := range filter.PropFilter {
-		name := strings.ToUpper(strings.TrimSpace(propFilter.Name))
-		baseName := vcardPropertyBaseName(name)
+		baseName := vcardPropertyBaseName(propFilter.normalizedName())
 		// Allow standard vCard properties from the allowlist and any X- extension
 		// properties (RFC 6352 Section 8.5: servers MAY support non-standard properties).
-		if _, ok := supportedCardDAVFilterProps[baseName]; !ok && !strings.HasPrefix(baseName, "X-") {
+		if !supportedCardDAVFilterProps.contains(baseName) && !strings.HasPrefix(baseName, "X-") {
 			return errUnsupportedCardFilter
 		}
 		if propFilter.TextMatch != nil && !collationSupported(propFilter.TextMatch) {
 			return errUnsupportedCardCollation
 		}
 		for _, paramFilter := range propFilter.ParamFilter {
-			paramName := strings.ToUpper(strings.TrimSpace(paramFilter.Name))
-			if _, ok := supportedCardDAVFilterParams[paramName]; !ok {
+			if !supportedCardDAVFilterParams.contains(paramFilter.normalizedName()) {
 				return errUnsupportedCardFilter
 			}
 			if paramFilter.TextMatch != nil && !collationSupported(paramFilter.TextMatch) {
@@ -107,19 +70,7 @@ func validateCardFilter(filter *cardFilter) error {
 	return nil
 }
 
-var supportedCardDAVFilterParams = map[string]struct{}{
-	"TYPE":      {},
-	"VALUE":     {},
-	"PREF":      {},
-	"LANGUAGE":  {},
-	"ALTID":     {},
-	"PID":       {},
-	"MEDIATYPE": {},
-	"CALSCALE":  {},
-	"SORT-AS":   {},
-	"GEO":       {},
-	"TZ":        {},
-}
+var supportedCardDAVFilterParams = nameSet("TYPE", "VALUE", "PREF", "LANGUAGE", "ALTID", "PID", "MEDIATYPE", "CALSCALE", "SORT-AS", "GEO", "TZ")
 
 func parseVCardProperties(raw string) []vcardProperty {
 	lines := vcard.ContentLines(raw)
@@ -186,7 +137,7 @@ func prepareCardFilter(filter *cardFilter) {
 		if match == nil {
 			return
 		}
-		match.asciiFold = strings.ToLower(strings.TrimSpace(match.Collation)) == "i;ascii-casemap"
+		match.asciiFold = match.normalizedCollation() == "i;ascii-casemap"
 		match.foldedText = foldText(strings.TrimSpace(match.Text), match.asciiFold)
 		match.matchType = strings.ToLower(strings.TrimSpace(match.MatchType))
 		match.negate = strings.EqualFold(strings.TrimSpace(match.NegateCondition), "yes")
@@ -194,12 +145,12 @@ func prepareCardFilter(filter *cardFilter) {
 	filter.allOf = strings.EqualFold(strings.TrimSpace(filter.Test), "allof")
 	for i := range filter.PropFilter {
 		pf := &filter.PropFilter[i]
-		pf.target = strings.ToUpper(strings.TrimSpace(pf.Name))
+		pf.target = pf.normalizedName()
 		pf.allOf = strings.EqualFold(strings.TrimSpace(pf.Test), "allof")
 		prepare(pf.TextMatch)
 		for j := range pf.ParamFilter {
 			param := &pf.ParamFilter[j]
-			param.target = strings.ToUpper(strings.TrimSpace(param.Name))
+			param.target = param.normalizedName()
 			prepare(param.TextMatch)
 		}
 	}

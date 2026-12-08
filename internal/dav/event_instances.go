@@ -110,8 +110,8 @@ func placedOverrides(m calendarTimeRangeMatcher, root *icalNode, index recurrenc
 // starts at the instant already resolved, which spares resolving it again for
 // each of the overrides a series may carry.
 func overrideStart(m calendarTimeRangeMatcher, override recurrenceOverride) (icalTimeValue, bool) {
-	start, startOK := firstICalProperty(override.node, "DTSTART")
-	id, idOK := firstICalProperty(override.node, "RECURRENCE-ID")
+	start, startOK := override.node.first("DTSTART")
+	id, idOK := override.node.first("RECURRENCE-ID")
 	startTZID, idTZID := strings.TrimSpace(start.parameters["TZID"]), strings.TrimSpace(id.parameters["TZID"])
 	if value := strings.TrimSpace(start.value); startOK && idOK && value == strings.TrimSpace(id.value) &&
 		startTZID == idTZID {
