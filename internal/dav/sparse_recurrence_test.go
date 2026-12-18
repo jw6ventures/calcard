@@ -11,6 +11,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/worktime"
 )
 
 func TestSparseRecurrenceTimeRange(t *testing.T) {
@@ -109,18 +110,19 @@ func TestRecurrenceReportsHandleIncompleteExpansion(t *testing.T) {
 }
 
 // requirePrompt runs evaluate and fails the test unless it returns within half
-// a second, the most one evaluation of a recurrence or zone may cost. A
-// race-detector build is held only to requirePromptWithin's hard limit.
+// a second, scaled to the machine, the most one evaluation of a recurrence or
+// zone may cost. A race-detector build is held only to requirePromptWithin's
+// hard limit.
 func requirePrompt(t *testing.T, evaluate func()) {
 	t.Helper()
 	requirePromptWithin(t, 500*time.Millisecond, evaluate)
 }
 
 // requirePromptWithin runs evaluate and fails the test unless it returns
-// within budget. evaluate runs on its own goroutine, which may outlive the
-// test, so it leaves its assertions to the caller. The budget is not asserted
-// under the race detector, whose per-access cost would decide it; a hard limit
-// is.
+// within budget, scaled to the machine by worktime.Limit. evaluate runs on its
+// own goroutine, which may outlive the test, so it leaves its assertions to the
+// caller. The budget is not asserted under the race detector, whose per-access
+// cost would decide it; a hard limit is.
 func requirePromptWithin(t *testing.T, budget time.Duration, evaluate func()) {
 	t.Helper()
 	const hardLimit = 10 * time.Second
@@ -132,8 +134,10 @@ func requirePromptWithin(t *testing.T, budget time.Duration, evaluate func()) {
 	}()
 	select {
 	case elapsed := <-done:
-		if elapsed > budget && !raceDetectorEnabled {
-			t.Errorf("took %v, want at most %v", elapsed, budget)
+		if !raceDetectorEnabled {
+			if limit := worktime.Limit(t, budget); elapsed > limit {
+				t.Errorf("took %v, want at most %v", elapsed, limit)
+			}
 		}
 	case <-time.After(hardLimit):
 		t.Fatalf("did not return within %v", hardLimit)

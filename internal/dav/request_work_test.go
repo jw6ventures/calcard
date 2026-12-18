@@ -18,6 +18,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/logging"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/worktime"
 	jw6_utils "github.com/jw6ventures/jw6-go-utils"
 )
 
@@ -68,14 +69,20 @@ func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
 	if size := len(raw); size < 28_000 || size > 31_000 {
 		t.Fatalf("the object is %d octets, want the 29 KB definition the budget is sized for", size)
 	}
+	pool := ical.NewRequestWork(nil, ical.ObjectWorkBudget)
 	started := time.Now()
-	_, fault := validateCalendarObjectForStorage(raw, nil)
+	_, fault := validateCalendarObjectReadAs(raw, nil, readSubmitted, pool)
 	elapsed := time.Since(started)
 	if fault != nil {
 		t.Fatalf("refused after %v: %+v", elapsed, fault)
 	}
-	if elapsed > 6*time.Second && !raceDetectorEnabled {
-		t.Errorf("accepted after %v, want it within 6s", elapsed)
+	if pool.Exhausted() {
+		t.Error("accepted on a write's pool that refused some of the work, want the definition to fit within it")
+	}
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+			t.Errorf("accepted after %v, want it within %v", elapsed, limit)
+		}
 	}
 	t.Logf("accepted after %v", elapsed)
 }
@@ -86,14 +93,22 @@ func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
 func TestPutBoundsADefinitionOfAThousandObservances(t *testing.T) {
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := manyObservanceObject("thousand", 1000, 0, "")
+	pool := ical.NewRequestWork(nil, ical.ObjectWorkBudget)
 	started := time.Now()
-	_, fault := validateCalendarObjectForStorage(raw, nil)
+	_, fault := validateCalendarObjectReadAs(raw, nil, readSubmitted, pool)
 	elapsed := time.Since(started)
 	if fault == nil || fault.status != http.StatusForbidden || len(fault.conditions) != 1 || fault.conditions[0] != "valid-calendar-data" {
 		t.Fatalf("fault = %+v after %v, want 403 valid-calendar-data", fault, elapsed)
 	}
-	if elapsed > 8*time.Second && !raceDetectorEnabled {
-		t.Errorf("refused after %v, want it within 8s", elapsed)
+	// The readings' own walk and listing limits end the work inside the
+	// write's pool; work past them would run the pool dry.
+	if pool.Exhausted() {
+		t.Error("the write's pool refused the readings work, want their own limits to have ended it within the pool")
+	}
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 8*time.Second); elapsed > limit {
+			t.Errorf("refused after %v, want it within %v", elapsed, limit)
+		}
 	}
 	t.Logf("%d octets refused after %v", len(raw), elapsed)
 }
@@ -232,7 +247,7 @@ func hostileResources(n int, rrule string) map[string]*store.Event {
 	return events
 }
 
-func reportOver(t *testing.T, h *DavServer, body string) (*httptest.ResponseRecorder, time.Duration) {
+func reportOver(t testing.TB, h *DavServer, body string) (*httptest.ResponseRecorder, time.Duration) {
 	t.Helper()
 	req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
 	req.Header.Set("Depth", "1")
@@ -260,8 +275,10 @@ func TestCalendarQueryOverHostileZonesIsBoundedAsAWhole(t *testing.T) {
 
 	rr, elapsed := reportOver(t, h, queryHead+`<D:getetag/>`+queryTail)
 	ms := decodeMultistatus(t, rr)
-	if elapsed > 6*time.Second && !raceDetectorEnabled {
-		t.Errorf("took %v, want the request's pool to end it within 6s", elapsed)
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
+		}
 	}
 	// None of the events is on the day asked about, so a resource is listed
 	// only when its judgment was cut short: the ones before the pool ran out
@@ -308,8 +325,10 @@ func TestCalendarQueryOverAnOrdinaryCalendarIsUnaffectedByThePool(t *testing.T) 
 	if want := (n + 2) / 3; len(ms.Responses) != want {
 		t.Errorf("%d of %d resources listed, want the %d on the day asked about", len(ms.Responses), n, want)
 	}
-	if elapsed > 6*time.Second && !raceDetectorEnabled {
-		t.Errorf("took %v for an ordinary calendar", elapsed)
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+			t.Errorf("took %v for an ordinary calendar, want it within %v", elapsed, limit)
+		}
 	}
 }
 
@@ -325,8 +344,10 @@ func TestExpandOverHostileZonesFailsOnlyTheResourcesItCannotAfford(t *testing.T)
 
 	rr, elapsed := reportOver(t, h, body)
 	ms := decodeMultistatus(t, rr)
-	if elapsed > 6*time.Second && !raceDetectorEnabled {
-		t.Errorf("took %v, want the request's pool to end it within 6s", elapsed)
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
+		}
 	}
 	failed, expanded := 0, 0
 	for _, response := range ms.Responses {
@@ -353,8 +374,10 @@ func TestFreeBusyOverHostileZonesIsRefused(t *testing.T) {
 	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "number-of-matches-within-limits") {
 		t.Fatalf("%d %s, want 403 number-of-matches-within-limits", rr.Code, rr.Body.String())
 	}
-	if elapsed > 6*time.Second && !raceDetectorEnabled {
-		t.Errorf("took %v, want the request's pool to end it within 6s", elapsed)
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
+		}
 	}
 }
 
@@ -444,8 +467,10 @@ func TestCollectionMoveOfManyDenseMembersIsBounded(t *testing.T) {
 	}
 	// The pool is ical.ObjectWorkBudget, about ten seconds of work at its
 	// worst.
-	if elapsed > 14*time.Second && !raceDetectorEnabled {
-		t.Errorf("took %v, want the transfer's pool to end it within 14s", elapsed)
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 14*time.Second); elapsed > limit {
+			t.Errorf("took %v, want the transfer's pool to end it within %v", elapsed, limit)
+		}
 	}
 	t.Logf("%d of %d members refused after %v", refused, members, elapsed)
 }
@@ -572,8 +597,10 @@ func TestCollectionMoveRetryValidatesOnAPoolOfItsOwn(t *testing.T) {
 		if rr.Code != http.StatusCreated || len(backend.transfers) != 2 {
 			t.Fatalf("%d members: %d after %d transfers, want 201 after the retry: %s", members, rr.Code, len(backend.transfers), rr.Body.String())
 		}
-		if elapsed > 14*time.Second && !raceDetectorEnabled {
-			t.Errorf("%d members took %v over two attempts, want each pool to end its attempt within 7s", members, elapsed)
+		if !raceDetectorEnabled {
+			if limit := worktime.Limit(t, 14*time.Second); elapsed > limit {
+				t.Errorf("%d members took %v over two attempts, want both pools to end their attempts within %v", members, elapsed, limit)
+			}
 		}
 	}
 }

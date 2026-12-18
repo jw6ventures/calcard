@@ -1411,7 +1411,7 @@ func outlookWeeklySeries(uid string, day int, rrule string) string {
 
 // useTimezoneOnsets gives the test a cache of its own for the server's
 // observance lookups, so what the cache counts is the test's work alone.
-func useTimezoneOnsets(t *testing.T, budget int) *ical.TimezoneOnsets {
+func useTimezoneOnsets(t testing.TB, budget int) *ical.TimezoneOnsets {
 	t.Helper()
 	previous := sharedTimezoneOnsets
 	onsets := ical.NewTimezoneOnsets(budget)

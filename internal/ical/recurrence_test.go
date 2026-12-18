@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jw6ventures/calcard/internal/testutil/worktime"
 )
 
 func TestParseDateTime(t *testing.T) {
@@ -1331,11 +1333,12 @@ func TestUnreachableBySetPosIsAnsweredWithoutScanning(t *testing.T) {
 	for _, rule := range rules {
 		t.Run(rule, func(t *testing.T) {
 			raw := recurringTestComponent(rule)
+			limit := worktime.Limit(t, budget)
 
 			started := time.Now()
 			exceeds, valid := RecurrenceSetExceedsLimit(raw, MaxRecurrenceInstances)
-			if elapsed := time.Since(started); elapsed > budget {
-				t.Errorf("RecurrenceSetExceedsLimit took %v, want at most %v", elapsed, budget)
+			if elapsed := time.Since(started); elapsed > limit {
+				t.Errorf("RecurrenceSetExceedsLimit took %v, want at most %v", elapsed, limit)
 			}
 			if !valid {
 				t.Fatal("RecurrenceSetExceedsLimit() valid = false")
@@ -1344,13 +1347,19 @@ func TestUnreachableBySetPosIsAnsweredWithoutScanning(t *testing.T) {
 				t.Error("a rule that selects nothing was reported as exceeding the instance limit")
 			}
 
+			// An answer read off the rule draws no work from the pool; a scan of
+			// the periods would draw on it from its first candidate.
+			pool := NewRequestWork(nil, 0)
 			started = time.Now()
-			periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, rangeEnd, MaxRecurrenceInstances, nil, nil)
-			if elapsed := time.Since(started); elapsed > budget {
-				t.Errorf("RecurringBusyPeriods took %v, want at most %v", elapsed, budget)
+			periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, rangeEnd, MaxRecurrenceInstances, nil, pool)
+			if elapsed := time.Since(started); elapsed > limit {
+				t.Errorf("RecurringBusyPeriods took %v, want at most %v", elapsed, limit)
 			}
 			if err != nil {
 				t.Errorf("RecurringBusyPeriods() err = %v, want nil: the rule selects nothing, which is an answer", err)
+			}
+			if pool.Exhausted() {
+				t.Error("RecurringBusyPeriods drew work from the pool, want the answer read off the rule without scanning")
 			}
 			// RFC 5545 §3.8.5.3 keeps the DTSTART as the one instance of the set.
 			if len(periods) != 1 || !periods[0].Start.Equal(dtstart) {
@@ -1358,14 +1367,26 @@ func TestUnreachableBySetPosIsAnsweredWithoutScanning(t *testing.T) {
 			}
 		})
 	}
+
+	// The longest month holds 23 weekdays, so this ordinal is reachable and
+	// only a scan answers it: on an empty pool that scan is refused, which is
+	// what the guard above would report for an unreachable ordinal scanned.
+	t.Run("reachable control", func(t *testing.T) {
+		pool := NewRequestWork(nil, 0)
+		raw := recurringTestComponent("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;COUNT=999;BYSETPOS=23")
+		RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, rangeEnd, MaxRecurrenceInstances, nil, pool)
+		if !pool.Exhausted() {
+			t.Error("a reachable BYSETPOS left an empty pool unexhausted, so the guard above cannot tell a scan from an answer read off the rule")
+		}
+	})
 }
 
 // finishesWithin runs evaluate, which returns what it found wrong or "" for
 // nothing, and fails the test with that, or if evaluate takes longer than
-// budget, or does not return at all within the hard limit. evaluate runs on its
-// own goroutine, which may outlive the test, so it reports rather than calling
-// t. The budget is not asserted under the race detector, whose per-access cost
-// would decide it.
+// budget scaled to the machine by worktime.Limit, or does not return at all
+// within the hard limit. evaluate runs on its own goroutine, which may outlive
+// the test, so it reports rather than calling t. The budget is not asserted
+// under the race detector, whose per-access cost would decide it.
 func finishesWithin(t *testing.T, budget time.Duration, evaluate func() string) {
 	t.Helper()
 	const hardLimit = 10 * time.Second
@@ -1384,8 +1405,10 @@ func finishesWithin(t *testing.T, budget time.Duration, evaluate func() string) 
 		if got.problem != "" {
 			t.Error(got.problem)
 		}
-		if got.elapsed > budget && !raceDetectorEnabled {
-			t.Errorf("took %v, want at most %v", got.elapsed, budget)
+		if !raceDetectorEnabled {
+			if limit := worktime.Limit(t, budget); got.elapsed > limit {
+				t.Errorf("took %v, want at most %v", got.elapsed, limit)
+			}
 		}
 	case <-time.After(hardLimit):
 		t.Fatalf("did not return within %v", hardLimit)

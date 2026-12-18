@@ -17,6 +17,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/dav"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/worktime"
 )
 
 // denseZoneSeriesCalendar is a calendar of n weekly series, each in a zone of
@@ -74,8 +75,10 @@ func TestCalendarEventsJSONOverDenseZonesIsBoundedAsAWhole(t *testing.T) {
 	if incomplete == 0 || incomplete == n {
 		t.Errorf("%d of %d series marked incomplete, want the first few expanded and the rest marked", incomplete, n)
 	}
-	if elapsed > 8*time.Second && !raceDetectorEnabled {
-		t.Errorf("took %v, want the request's pool to end it within 8s", elapsed)
+	if !raceDetectorEnabled {
+		if limit := worktime.Limit(t, 8*time.Second); elapsed > limit {
+			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
+		}
 	}
 	t.Logf("%d of %d series incomplete after %v", incomplete, n, elapsed)
 }
