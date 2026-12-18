@@ -1076,9 +1076,16 @@ type importedEvent struct {
 	calendar int
 }
 
-// calendarTimezones maps each TZID one VCALENDAR defines to the VTIMEZONE
-// defining it.
-type calendarTimezones map[string][]string
+// calendarTimezones maps each spelling of a TZID one VCALENDAR defines to the
+// VTIMEZONE defining it.
+type calendarTimezones map[string]timezoneDefinition
+
+// timezoneDefinition is a VTIMEZONE and the decoded TZID it declares, which
+// identifies it across the spellings it is reachable by.
+type timezoneDefinition struct {
+	tzid  string
+	lines []string
+}
 
 // define records vtimezone unless it names no zone, which RFC 5545 §3.6.5 does
 // not allow and which therefore defines none, or its zone already has a
@@ -1092,9 +1099,15 @@ func (zones calendarTimezones) define(vtimezone []string) {
 	if len(read) != 1 || read[0].TZID == "" {
 		return
 	}
-	tzid := read[0].TZID
-	if _, defined := zones[tzid]; !defined {
-		zones[tzid] = vtimezone
+	definition := timezoneDefinition{tzid: read[0].TZID, lines: vtimezone}
+	for _, tzid := range read[0].Names() {
+		// A decoded TZID names its zone before another zone's written
+		// spelling does, as the DAV layer resolves them, whichever VTIMEZONE
+		// came first.
+		existing, defined := zones[tzid]
+		if !defined || (tzid == definition.tzid && existing.tzid != tzid) {
+			zones[tzid] = definition
+		}
 	}
 }
 
@@ -1107,13 +1120,19 @@ func groupTimezones(group []importedEvent, calendarZones []calendarTimezones) []
 	defined := make(map[string]struct{})
 	for _, event := range group {
 		for _, tzid := range timezoneReferences(event.lines) {
-			if _, ok := defined[tzid]; ok {
+			definition, ok := calendarZones[event.calendar][tzid]
+			if !ok {
 				continue
 			}
-			if definition, ok := calendarZones[event.calendar][tzid]; ok {
-				defined[tzid] = struct{}{}
-				definitions = append(definitions, definition)
+			// Dedupe by the declared TZID, not the reference's spelling: the
+			// DAV layer rejects a resource declaring one TZID twice, and
+			// resolves that TZID to the zone its decoded name reaches here,
+			// which another zone's written spelling may not.
+			if _, ok := defined[definition.tzid]; ok {
+				continue
 			}
+			defined[definition.tzid] = struct{}{}
+			definitions = append(definitions, calendarZones[event.calendar][definition.tzid].lines)
 		}
 	}
 	return definitions

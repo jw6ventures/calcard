@@ -1529,6 +1529,37 @@ func TestImportReadsAZonesTZIDAsTheDAVLayerDoes(t *testing.T) {
 	}
 }
 
+// One VTIMEZONE is reachable by its escaped written TZID and its decoded TZID;
+// a resource naming it both ways must still define it once, as the calendar
+// object validator rejects duplicate decoded TZIDs.
+func TestParseICSFileDefinesAZoneOnceAcrossTZIDSpellings(t *testing.T) {
+	head := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Foo\\, Bar\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+		"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+	tests := map[string]string{
+		"one event": "BEGIN:VEVENT\r\nUID:mixed@example.com\r\n" +
+			"DTSTART;TZID=\"Foo\\, Bar\":20260320T100000\r\nDTEND;TZID=\"Foo, Bar\":20260320T110000\r\nEND:VEVENT\r\n",
+		"override": "BEGIN:VEVENT\r\nUID:series@example.com\r\nRRULE:FREQ=DAILY;COUNT=3\r\n" +
+			"DTSTART;TZID=\"Foo\\, Bar\":20260320T100000\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:series@example.com\r\nRECURRENCE-ID;TZID=\"Foo, Bar\":20260321T100000\r\n" +
+			"DTSTART;TZID=\"Foo, Bar\":20260321T120000\r\nEND:VEVENT\r\n",
+	}
+	for name, events := range tests {
+		t.Run(name, func(t *testing.T) {
+			resources, _, err := ParseICSFile(head + events + "END:VCALENDAR\r\n")
+			if err != nil {
+				t.Fatalf("ParseICSFile() error = %v", err)
+			}
+			if len(resources) != 1 {
+				t.Fatalf("ParseICSFile() returned %d resources, want 1", len(resources))
+			}
+			if n := strings.Count(resources[0], "BEGIN:VTIMEZONE"); n != 1 {
+				t.Errorf("resource defines the zone %d times, want 1:\n%s", n, resources[0])
+			}
+		})
+	}
+}
+
 func mustBuildEvent(t *testing.T, uid, summary, dtstart, dtend string, allDay bool, location, description string, recurrence *RecurrenceOptions, opts *EventOptions) string {
 	t.Helper()
 	body, err := BuildEvent(uid, summary, dtstart, dtend, allDay, location, description, recurrence, opts)
@@ -1561,5 +1592,46 @@ func TestBuildEventComponentRefusesValuesOfTheWrongShape(t *testing.T) {
 		if lines, err := BuildEventComponent("uid", "x", tt.dtstart, tt.dtend, tt.allDay, "", "", nil, tt.recurrenceID, nil); err == nil {
 			t.Errorf("BuildEventComponent(%q, %q, %q, allDay=%v) = %q, want an error", tt.dtstart, tt.dtend, tt.recurrenceID, tt.allDay, lines)
 		}
+	}
+}
+
+func TestParseICSFileKeepsTimezoneWithEscapedTZID(t *testing.T) {
+	icsContent := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Foo\\, Bar\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:escaped@example.com\r\nSUMMARY:Escaped\r\nDTSTART;TZID=\"Foo\\, Bar\":20250115T140000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+	events, _, err := ParseICSFile(icsContent)
+	if err != nil {
+		t.Fatalf("ParseICSFile() error = %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected 1 resource, got %d", len(events))
+	}
+	if !strings.Contains(events[0], "BEGIN:VTIMEZONE") {
+		t.Fatalf("expected resource to keep VTIMEZONE for escaped TZID, got: %s", events[0])
+	}
+}
+
+// A TZID's decoded value names its VTIMEZONE before another zone's escaped
+// spelling does, as the DAV layer resolves it: the event must keep the zone
+// whose decoded TZID it names, so it is read at that zone's offset.
+func TestParseICSFilePrefersDecodedTZIDOverAnotherZonesAlias(t *testing.T) {
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Foo\\;Bar\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+		"TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Foo\\\\\\;Bar\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+		"TZOFFSETFROM:+0500\r\nTZOFFSETTO:+0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:conflict@example.com\r\nDTSTART;TZID=\"Foo\\;Bar\":20260320T100000\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	resources, _, err := ParseICSFile(ics)
+	if err != nil {
+		t.Fatalf("ParseICSFile() error = %v", err)
+	}
+	if len(resources) != 1 {
+		t.Fatalf("ParseICSFile() returned %d resources, want 1", len(resources))
+	}
+	// 10:00 at +0500 is 05:00Z; the +0100 zone would make it 09:00Z.
+	if !strings.Contains(resources[0], "TZOFFSETTO:+0500") || strings.Contains(resources[0], "TZOFFSETTO:+0100") {
+		t.Errorf("resource does not define the zone its event names (want +0500 only, 05:00Z):\n%s", resources[0])
 	}
 }

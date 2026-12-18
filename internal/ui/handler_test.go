@@ -6484,6 +6484,35 @@ func TestImportCalendarAppliesTheCalDAVValidator(t *testing.T) {
 	}
 }
 
+// Two zones whose TZIDs decode alike define no one zone the event's TZID
+// names, so the CalDAV validator refuses the calendar object, and an import
+// skips the event rather than store it under either zone.
+func TestImportCalendarSkipsAnEventNamingZonesOfOneDecodedTZID(t *testing.T) {
+	calRepo := &fakeCalendarRepo{calendars: map[int64]*store.Calendar{1: {ID: 1, UserID: 100, Name: "Work"}}}
+	eventRepo := &fakeEventRepoWithUpsert{fakeEventRepo: fakeEventRepo{events: make(map[string]*store.Event)}}
+	handler := NewHandler(&config.Config{}, &store.Store{Calendars: calRepo, Events: eventRepo}, nil, dav.ValidateCalendarObject, dav.EventInstances)
+
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Foo,Bar\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+		"TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Foo\\,Bar\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+		"TZOFFSETFROM:+0500\r\nTZOFFSETTO:+0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:shared@example.com\r\nDTSTART;TZID=\"Foo\\,Bar\":20260320T100000\r\n" +
+		"DTEND;TZID=\"Foo,Bar\":20260320T110000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	req := newICSImportRequest(t, "/calendars/1/import", "zones.ics", ics)
+	req = withRouteID(req, "1")
+	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 100, PrimaryEmail: "owner@example.com"}))
+	w := httptest.NewRecorder()
+	handler.ImportCalendar(w, req)
+
+	if location := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.Contains(location, "skipped+1+%28not+valid+or+not+events%29") {
+		t.Fatalf("ImportCalendar() status = %d location = %s", w.Code, location)
+	}
+	if len(eventRepo.events) != 0 {
+		t.Fatalf("stored %v, want nothing", eventRepo.events)
+	}
+}
+
 // An export describes the calendar it came from with properties RFC 7986 and
 // producers add to its VCALENDAR -- its name, colour, description, source and
 // refresh interval, and X-WR-* extensions -- which say nothing about any one
