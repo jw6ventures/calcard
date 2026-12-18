@@ -1024,14 +1024,14 @@ func normalizeVCardPayload(input UpsertInput, expectedUID, stored string) (strin
 		if err := vcard.CheckOctets(body); err != nil {
 			return "", "", fmt.Errorf("%w: %w", ErrBadRequest, err)
 		}
-		structure, err := vcard.Inspect(body, false)
+		structure, err := vcard.InspectSubmitted(body, false)
 		if err != nil && vcard.Version(body) == vcard.Version21 {
 			converted, convertErr := vcard.Convert21To30(body)
 			if convertErr != nil {
 				return "", "", fmt.Errorf("%w: vCard 2.1: %w", ErrBadRequest, convertErr)
 			}
 			body = converted
-			structure, err = vcard.Inspect(body, false)
+			structure, err = vcard.InspectSubmitted(body, false)
 		}
 		if err != nil {
 			return "", "", fmt.Errorf("%w: %w", ErrBadRequest, err)

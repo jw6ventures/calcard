@@ -32,6 +32,9 @@ func TestValidateRefusesLinesThatAreNotContentLines(t *testing.T) {
 			if !errors.Is(err, ErrMalformed) {
 				t.Fatalf("ValidateSubmitted() error = %v, want ErrMalformed", err)
 			}
+			if _, err := InspectSubmitted(card, true); !errors.Is(err, ErrMalformed) {
+				t.Fatalf("InspectSubmitted() error = %v, want ErrMalformed", err)
+			}
 			if err := Validate(card, true); err != nil {
 				t.Fatalf("Validate() of a stored card refused %q: %v", tt.line, err)
 			}

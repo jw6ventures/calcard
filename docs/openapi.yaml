@@ -1505,7 +1505,9 @@ components:
           description: Defaults to `structured` when omitted.
         rawVcard:
           type: string
-          description: Required when `inputMode` is `raw_vcard`.
+          description: |
+            Required when `inputMode` is `raw_vcard`. Held to the same
+            content-line grammar as a CardDAV PUT; see `RawVCard`.
         structured:
           $ref: "#/components/schemas/StructuredContactInput"
     StructuredContactInput:
@@ -1537,7 +1539,38 @@ components:
           type: string
     RawVCard:
       type: string
-      description: Raw vCard (VCARD) data.
+      description: |
+        Raw vCard (VCARD) data. A raw write is held to the same card rules as
+        a CardDAV PUT body: one VCARD with exactly one supported VERSION, at
+        most one UID, an FN, and every unfolded line of the form
+        `[group.]name[;params]:value`. Only the group and property names are
+        checked: each must be letters, digits, `-` or `_` (the underscore is
+        accepted as a compatibility extension to RFC 6350), white space around
+        a line is ignored, and parameter names and values are not checked
+        beyond the line's structure. A card containing other lines (for
+        example quoted-printable soft line breaks or a space before the colon)
+        is refused with 400, even when it is a legacy stored card returned
+        unchanged by this API. Structured edits of such a card still succeed
+        and preserve the lines they do not own.
+
+        Unlike a CardDAV PUT, which stores the submitted octets and refuses a
+        card without a UID, a raw write here is normalized before it is
+        stored:
+        - surrounding white space is trimmed and line endings become CRLF;
+        - a leading byte order mark, after any white space, does not stop
+          the card from being read, and a vCard 3.0 or 4.0 card keeps it as
+          part of the stored card, where a CardDAV PUT strips it;
+        - control characters other than CR, LF and tab are refused with 400,
+          where a CardDAV PUT refuses only invalid UTF-8 and NUL;
+        - a vCard 2.1 card, whose VERSION is not one of the supported 3.0
+          and 4.0, is always converted to vCard 3.0, and the converted card
+          is checked against the same rules again; it is refused with 400
+          when it cannot be converted or when the converted card still fails
+          them. Conversion rebuilds the card, so a leading byte order mark is
+          dropped from it;
+        - a card without a UID gets one: the contact's UID on update, or a
+          generated UID on create. On update a UID that differs from the
+          path's is refused with 400.
       example: |
         BEGIN:VCARD
         VERSION:3.0

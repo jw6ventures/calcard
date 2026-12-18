@@ -175,14 +175,21 @@ func isToken(s string) bool {
 // already stored may hold them, and it must still be readable, editable and
 // exportable; a card a client submits now is held to the grammar.
 func ValidateSubmitted(data string, requireUID bool) error {
+	_, err := InspectSubmitted(data, requireUID)
+	return err
+}
+
+// InspectSubmitted validates a card as ValidateSubmitted does and returns its
+// Structure.
+func InspectSubmitted(data string, requireUID bool) (Structure, error) {
 	s, err := Inspect(data, requireUID)
 	if err != nil {
-		return err
+		return Structure{}, err
 	}
 	if s.NonContentLines > 0 {
-		return malformed("VCARD contains a line that is not a content line")
+		return Structure{}, malformed("VCARD contains a line that is not a content line")
 	}
-	return nil
+	return s, nil
 }
 
 // Validate applies the rules every stored card is held to: one whole VCARD
