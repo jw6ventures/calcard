@@ -348,7 +348,7 @@ func TestPostgres_ConcurrentMkcalendarCreatesOneCollection(t *testing.T) {
 		switch {
 		case err == nil:
 			created++
-		case isPostgresUniqueViolation(err):
+		case errors.Is(err, ErrConflict):
 			refused++
 		default:
 			t.Fatalf("unexpected error from a competing MKCALENDAR: %v", err)
@@ -1522,11 +1522,6 @@ func TestPostgres_UpdateACLReadsAndWritesOnlyItsOwnPath(t *testing.T) {
 			t.Errorf("ACL at %s = %#v, want only the grant to %s", path, stored, want)
 		}
 	}
-}
-
-func isPostgresUniqueViolation(err error) bool {
-	var pqErr *pq.Error
-	return errors.As(err, &pqErr) && string(pqErr.Code) == "23505"
 }
 
 // runConcurrently releases n goroutines together and collects their errors in
