@@ -445,7 +445,7 @@ paths:
       summary: List address books
       responses:
         "200":
-          description: Address books owned by the authenticated user.
+          description: Address books the authenticated user owns or that are shared with them.
           content:
             application/json:
               schema:
@@ -1077,8 +1077,13 @@ components:
             $ref: "#/components/schemas/ErrorText"
     ServiceUnavailable:
       description: |
-        The database could not be reached to check the request's credentials,
-        so the request was not carried out. Retry after the interval given.
+        The database was unavailable while the request was being handled.
+        For a read, nothing was returned. For a write the outcome may be
+        indeterminate: the change may have committed before the connection
+        was lost. Do not blindly replay a create; reconcile first (for
+        example GET the contact or event by UID) or retry idempotently with
+        a stable UID and `If-Match` / `If-None-Match`. Retry after the
+        interval given.
       headers:
         Retry-After:
           description: Seconds to wait before retrying.
