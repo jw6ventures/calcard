@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"path"
 	"slices"
@@ -384,7 +385,22 @@ func (r *calendarRepo) Create(ctx context.Context, cal Calendar) (*Calendar, err
 		return nil, err
 	}
 	defer observeDB(ctx, "calendars.create")()
-	return createCalendarTx(ctx, r.pool.db, cal)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := acquireDAVPathLocks(ctx, tx, collectionNamingLockPaths(CollectionKindCalendar, cal.Name, cal.Slug)...); err != nil {
+		return nil, err
+	}
+	created, err := createCalendarTx(ctx, tx, cal)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
 func createCalendarTx(ctx context.Context, tx queryExecContext, cal Calendar) (*Calendar, error) {
@@ -410,69 +426,90 @@ func createCalendarTx(ctx context.Context, tx queryExecContext, cal Calendar) (*
 func (r *calendarRepo) Update(ctx context.Context, userID, id int64, name string, description, timezone, color *string) error {
 	const q = `UPDATE calendars SET name=$1, description=$2, timezone=$3, color=$4, updated_at=NOW() WHERE id=$5 AND user_id=$6`
 	defer observeDB(ctx, "calendars.update")()
-	res, err := r.pool.ExecContext(ctx, q, name, description, timezone, color, id, userID)
-	if err != nil {
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), name, q, name, description, timezone, color, id, userID)
 }
 
 func (r *calendarRepo) UpdateProperties(ctx context.Context, id int64, props CalendarProperties) error {
 	const q = `UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6`
 	defer observeDB(ctx, "calendars.update_properties")()
-	res, err := r.pool.ExecContext(ctx, q, props.Name, props.Description, props.DescriptionLang, props.Timezone, props.Color, id)
-	if err != nil {
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), props.Name, q, props.Name, props.Description, props.DescriptionLang, props.Timezone, props.Color, id)
 }
 
 func (r *calendarRepo) Rename(ctx context.Context, userID, id int64, name string) error {
 	const q = `UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`
 	defer observeDB(ctx, "calendars.rename")()
-	res, err := r.pool.ExecContext(ctx, q, name, id, userID)
-	if err != nil {
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), name, q, name, id, userID)
+}
+
+// renameCalendar runs query, a write giving the calendar at collectionPath
+// the name name, ErrNotFound when it writes no row. It holds the calendar's
+// path exclusively, and the new name's naming locks when the name changes
+// (renameNamingPathsTx), as a PROPPATCH of the name does, so the rename waits
+// for a write relying on a URL that names the calendar by its old name or
+// would name it by its new one (URLBinding).
+func renameCalendar(ctx context.Context, pool dbPool, collectionPath, name, query string, args ...any) error {
+	return runNamingLockedTx(ctx, pool.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		naming, read, err := renameNamingPathsTx(ctx, tx, CollectionKindCalendar, collectionPath, name)
+		if err != nil {
+			return err
+		}
+		if err := acquireDAVPathLocks(ctx, tx, append(naming, collectionPath)...); err != nil {
+			return err
+		}
+		if err := checkCollectionUnrenamedTx(ctx, tx, collectionPath, read); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (r *calendarRepo) Delete(ctx context.Context, userID, id int64) error {
 	const q = `DELETE FROM calendars WHERE id=$1 AND user_id=$2`
 	defer observeDB(ctx, "calendars.delete")()
-	res, err := r.pool.ExecContext(ctx, q, id, userID)
-	if err != nil {
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return deleteCollection(ctx, r.pool, calendarCollectionLockPath(id), q, id, userID)
+}
+
+// deleteCollection runs query, a delete of the collection at collectionPath,
+// ErrNotFound when it deletes no row. It holds the collection's path and its
+// naming locks exclusively (collectionNamingPathsTx), so the delete waits for
+// a write relying on a URL whose segment names the collection, or that it
+// keeps from naming another.
+func deleteCollection(ctx context.Context, pool dbPool, collectionPath, query string, args ...any) error {
+	return runNamingLockedTx(ctx, pool.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		naming, err := collectionNamingPathsTx(ctx, tx, collectionPath)
+		if err != nil {
+			return err
+		}
+		if err := acquireDAVPathLocks(ctx, tx, append(naming, collectionPath)...); err != nil {
+			return err
+		}
+		if err := checkCollectionNamingTx(ctx, tx, collectionPath, naming); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // eventRepo implements EventRepository.
@@ -538,7 +575,7 @@ ON CONFLICT (calendar_id, uid) DO UPDATE SET
 RETURNING id, calendar_id, uid, resource_name, raw_ical, etag, summary, description, location, dtstart, dtend, all_day, last_modified
 `
 	defer observeDB(ctx, "events.upsert")()
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +609,7 @@ RETURNING id, calendar_id, uid, resource_name, raw_ical, etag, summary, descript
 func (r *eventRepo) DeleteByUID(ctx context.Context, calendarID int64, uid string) error {
 	const q = `DELETE FROM events WHERE calendar_id=$1 AND uid=$2`
 	defer observeDB(ctx, "events.delete_by_uid")()
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -917,7 +954,7 @@ func (r *eventRepo) MaxLastModified(ctx context.Context, calendarID int64) (time
 func (r *eventRepo) MoveToCalendar(ctx context.Context, fromCalendarID, toCalendarID int64, uid, destResourceName string) error {
 	defer observeDB(ctx, "events.move_to_calendar")()
 
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -1095,8 +1132,23 @@ func isEventIdentityConflict(err error) bool {
 		pqErr.Constraint == "events_calendar_id_uid_key"
 }
 
+// addressBookColumns are the columns scanAddressBook reads, in its order.
+const addressBookColumns = `id, user_id, name, display_name, description, ctag, created_at, updated_at`
+
+// scanAddressBook reads one row of addressBookColumns through scan.
+func scanAddressBook(scan func(dest ...any) error) (AddressBook, error) {
+	var book AddressBook
+	var displayName, description sql.NullString
+	if err := scan(&book.ID, &book.UserID, &book.Name, &displayName, &description, &book.CTag, &book.CreatedAt, &book.UpdatedAt); err != nil {
+		return AddressBook{}, err
+	}
+	book.DisplayName = nullableString(displayName)
+	book.Description = nullableString(description)
+	return book, nil
+}
+
 func (r *addressBookRepo) ListByUser(ctx context.Context, userID int64) ([]AddressBook, error) {
-	const q = `SELECT id, user_id, name, description, ctag, created_at, updated_at FROM address_books WHERE user_id=$1 ORDER BY created_at`
+	const q = `SELECT ` + addressBookColumns + ` FROM address_books WHERE user_id=$1 ORDER BY created_at`
 	defer observeDB(ctx, "address_books.list_by_user")()
 	rows, err := r.pool.QueryContext(ctx, q, userID)
 	if err != nil {
@@ -1106,12 +1158,10 @@ func (r *addressBookRepo) ListByUser(ctx context.Context, userID int64) ([]Addre
 
 	var result []AddressBook
 	for rows.Next() {
-		var book AddressBook
-		var description sql.NullString
-		if err := rows.Scan(&book.ID, &book.UserID, &book.Name, &description, &book.CTag, &book.CreatedAt, &book.UpdatedAt); err != nil {
+		book, err := scanAddressBook(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		book.Description = nullableString(description)
 		result = append(result, book)
 	}
 	return result, rows.Err()
@@ -1119,7 +1169,7 @@ func (r *addressBookRepo) ListByUser(ctx context.Context, userID int64) ([]Addre
 
 func (r *addressBookRepo) ListAccessible(ctx context.Context, userID int64) ([]AddressBook, error) {
 	q := `
-SELECT b.id, b.user_id, b.name, b.description, b.ctag, b.created_at, b.updated_at
+SELECT b.id, b.user_id, b.name, b.display_name, b.description, b.ctag, b.created_at, b.updated_at
 FROM address_books b
 WHERE b.user_id=$1
    OR (
@@ -1137,7 +1187,7 @@ WHERE b.user_id=$1
            )
        )
    )
-ORDER BY (b.user_id<>$1), b.name`
+ORDER BY (b.user_id<>$1), COALESCE(b.display_name, b.name)`
 	defer observeDB(ctx, "address_books.list_accessible")()
 	rows, err := r.pool.QueryContext(ctx, q, userID)
 	if err != nil {
@@ -1146,99 +1196,88 @@ ORDER BY (b.user_id<>$1), b.name`
 	defer rows.Close()
 	var result []AddressBook
 	for rows.Next() {
-		var book AddressBook
-		var description sql.NullString
-		if err := rows.Scan(&book.ID, &book.UserID, &book.Name, &description, &book.CTag, &book.CreatedAt, &book.UpdatedAt); err != nil {
+		book, err := scanAddressBook(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		book.Description = nullableString(description)
 		result = append(result, book)
 	}
 	return result, rows.Err()
 }
 
 func (r *addressBookRepo) GetByID(ctx context.Context, id int64) (*AddressBook, error) {
-	const q = `SELECT id, user_id, name, description, ctag, created_at, updated_at FROM address_books WHERE id=$1`
+	const q = `SELECT ` + addressBookColumns + ` FROM address_books WHERE id=$1`
 	defer observeDB(ctx, "address_books.get_by_id")()
-	var book AddressBook
-	var description sql.NullString
-	if err := r.pool.QueryRowContext(ctx, q, id).Scan(&book.ID, &book.UserID, &book.Name, &description, &book.CTag, &book.CreatedAt, &book.UpdatedAt); err != nil {
+	book, err := scanAddressBook(r.pool.QueryRowContext(ctx, q, id).Scan)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	book.Description = nullableString(description)
 	return &book, nil
 }
 
+const createAddressBookQuery = `INSERT INTO address_books (user_id, name, display_name, description) VALUES ($1, $2, $3, $4) RETURNING ` + addressBookColumns
+
 func (r *addressBookRepo) Create(ctx context.Context, book AddressBook) (*AddressBook, error) {
-	const q = `INSERT INTO address_books (user_id, name, description) VALUES ($1, $2, $3) RETURNING id, user_id, name, description, ctag, created_at, updated_at`
 	if err := inReadSnapshot(ctx); err != nil {
 		return nil, err
 	}
 	defer observeDB(ctx, "address_books.create")()
-	row := r.pool.QueryRowContext(ctx, q, book.UserID, book.Name, book.Description)
-	var created AddressBook
-	var description sql.NullString
-	if err := row.Scan(&created.ID, &created.UserID, &created.Name, &description, &created.CTag, &created.CreatedAt, &created.UpdatedAt); err != nil {
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := lockAddressBookCreationTx(ctx, tx, book.UserID); err != nil {
+		return nil, err
+	}
+	created, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, book.UserID, book.Name, book.DisplayName, book.Description).Scan)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// lockAddressBookCreationTx takes, for a new address book of userID, the
+// user's pending path exclusively and its ancestors shared, as a DAV MKCOL of
+// one does through its pending path below it. A write relying on the state
+// the birthday calendar is generated from holds that path shared until it
+// commits (addressBooksStatePaths), so the book is not added under it. No
+// path is built from the book's name, which may spell one above or below.
+func lockAddressBookCreationTx(ctx context.Context, tx execContext, userID int64) error {
+	pending := strings.TrimSuffix(pendingAddressBookLockPathPrefix(userID), "/")
+	locks := davPathLockSet(nil, []string{pending})
+	for i := range locks {
+		locks[i].exclusive = locks[i].path == pending
+	}
+	return acquireDAVPathLockList(ctx, tx, locks)
+}
+
+// scanCreatedAddressBook reads the row createAddressBookQuery returns through
+// scan, mapping a name taken by another of the owner's books to ErrConflict.
+func scanCreatedAddressBook(scan func(dest ...any) error) (*AddressBook, error) {
+	created, err := scanAddressBook(scan)
+	if err != nil {
 		if isAddressBookNameConflict(err) {
 			return nil, ErrConflict
 		}
 		return nil, err
 	}
-	created.Description = nullableString(description)
 	return &created, nil
 }
 
-func (r *addressBookRepo) Update(ctx context.Context, userID, id int64, name string, description *string) error {
-	const q = `UPDATE address_books SET name=$1, description=$2, updated_at=NOW() WHERE id=$3 AND user_id=$4`
-	defer observeDB(ctx, "address_books.update")()
-	res, err := r.pool.ExecContext(ctx, q, name, description, id, userID)
-	if err != nil {
-		if isAddressBookNameConflict(err) {
-			return ErrConflict
-		}
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *addressBookRepo) UpdateProperties(ctx context.Context, id int64, name string, description *string) error {
-	const q = `UPDATE address_books SET name=$1, description=$2, updated_at=NOW() WHERE id=$3`
+// UpdateProperties sets the book's display name and description, as a
+// PROPPATCH does; the book keeps its name and so its URL.
+func (r *addressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
+	const q = `UPDATE address_books SET display_name=$1, description=$2, updated_at=NOW() WHERE id=$3`
 	defer observeDB(ctx, "address_books.update_properties")()
-	res, err := r.pool.ExecContext(ctx, q, name, description, id)
+	res, err := r.pool.ExecContext(ctx, q, displayName, description, id)
 	if err != nil {
-		if isAddressBookNameConflict(err) {
-			return ErrConflict
-		}
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *addressBookRepo) Rename(ctx context.Context, userID, id int64, name string) error {
-	const q = `UPDATE address_books SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`
-	defer observeDB(ctx, "address_books.rename")()
-	res, err := r.pool.ExecContext(ctx, q, name, id, userID)
-	if err != nil {
-		if isAddressBookNameConflict(err) {
-			return ErrConflict
-		}
 		return err
 	}
 	rows, err := res.RowsAffected()
@@ -1254,18 +1293,7 @@ func (r *addressBookRepo) Rename(ctx context.Context, userID, id int64, name str
 func (r *addressBookRepo) Delete(ctx context.Context, userID, id int64) error {
 	const q = `DELETE FROM address_books WHERE id=$1 AND user_id=$2`
 	defer observeDB(ctx, "address_books.delete")()
-	res, err := r.pool.ExecContext(ctx, q, id, userID)
-	if err != nil {
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return deleteCollection(ctx, r.pool, addressBookCollectionLockPath(id), q, id, userID)
 }
 
 // contactRepo implements ContactRepository.
@@ -1294,7 +1322,7 @@ ON CONFLICT (address_book_id, uid) DO UPDATE SET
 RETURNING id, address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified
 `
 	defer observeDB(ctx, "contacts.upsert")()
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -1319,7 +1347,7 @@ RETURNING id, address_book_id, uid, resource_name, raw_vcard, etag, display_name
 func (r *contactRepo) DeleteByUID(ctx context.Context, addressBookID int64, uid string) error {
 	const q = `DELETE FROM contacts WHERE address_book_id=$1 AND uid=$2`
 	defer observeDB(ctx, "contacts.delete_by_uid")()
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -1336,7 +1364,7 @@ func (r *contactRepo) DeleteByUID(ctx context.Context, addressBookID int64, uid 
 func (r *contactRepo) MoveToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName string) error {
 	defer observeDB(ctx, "contacts.move_to_address_book")()
 
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -1437,29 +1465,6 @@ func (r *contactRepo) GetByUID(ctx context.Context, addressBookID int64, uid str
 		return nil, err
 	}
 	return &c, nil
-}
-
-func (r *contactRepo) ListByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]Contact, error) {
-	if len(uids) == 0 {
-		return []Contact{}, nil
-	}
-	const q = `SELECT id, address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified FROM contacts WHERE address_book_id=$1 AND uid = ANY($2)`
-	defer observeDB(ctx, "contacts.list_by_uids")()
-	rows, err := r.pool.QueryContext(ctx, q, addressBookID, pq.Array(uids))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []Contact
-	for rows.Next() {
-		c, err := scanContact(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, c)
-	}
-	return result, rows.Err()
 }
 
 func (r *contactRepo) ListForBook(ctx context.Context, addressBookID int64) ([]Contact, error) {
@@ -1696,7 +1701,7 @@ func (r *contactRepo) GetByResourceName(ctx context.Context, addressBookID int64
 func (r *contactRepo) CopyToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName, newETag string) (*Contact, error) {
 	defer observeDB(ctx, "contacts.copy_to_address_book")()
 
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -2077,7 +2082,7 @@ func (r *lockRepo) Create(ctx context.Context, lock Lock) (*Lock, error) {
 	if err := validateLockDepth(lock.Depth); err != nil {
 		return nil, err
 	}
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -2094,7 +2099,11 @@ func (r *lockRepo) Create(ctx context.Context, lock Lock) (*Lock, error) {
 
 // createLockTx records lock after checking, under the DAV path locks of its
 // resource, that the target is still in the state the request was authorized
-// against and that no existing lock conflicts with it.
+// against and that no existing lock conflicts with it. Locks are active by
+// clock_timestamp(), not NOW(), which is when the transaction began, before
+// it waited for the path locks: a conflicting lock that expired during the
+// wait refuses nothing. A lock with no ExpiresAt expires TimeoutSeconds after
+// it is recorded, however long the wait was.
 func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*Lock, error) {
 	// Serialize concurrent lock creation for the resource and its parent path so
 	// parent/child lock requests observe each other before conflict checks run.
@@ -2102,7 +2111,7 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 		return nil, err
 	}
 	originalResourcePath := lock.ResourcePath
-	if err := canonicalizePendingCalendarLockTx(ctx, tx, &lock); err != nil {
+	if err := canonicalizePendingCollectionLockTx(ctx, tx, &lock); err != nil {
 		return nil, err
 	}
 	if lock.ExpectedTargetExists != nil && !*lock.ExpectedTargetExists && lock.ResourcePath != originalResourcePath {
@@ -2115,10 +2124,13 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 		if err := validateTargetStateTx(ctx, tx, lock.ExpectedCollection, lock.ExpectedCollectionID, lock.ExpectedResourceState); err != nil {
 			return nil, err
 		}
+		if err := validateMemberAbsentTx(ctx, tx, lock.ExpectedCollection, lock.ExpectedCollectionID, lock.ExpectedAbsentMember); err != nil {
+			return nil, err
+		}
 	}
 
 	// Check for conflicting locks on the resource itself.
-	const conflictQ = `SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > NOW()`
+	const conflictQ = `SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > clock_timestamp()`
 	rows, err := tx.QueryContext(ctx, conflictQ, lock.ResourcePath)
 	if err != nil {
 		return nil, err
@@ -2142,7 +2154,7 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 	// Check for depth-infinity ancestor locks that would conflict.
 	ancestors := lockAncestorPaths(lock.ResourcePath)
 	if len(ancestors) > 0 {
-		const ancestorQ = `SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > NOW()`
+		const ancestorQ = `SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > clock_timestamp()`
 		aRows, err := tx.QueryContext(ctx, ancestorQ, pq.Array(ancestors))
 		if err != nil {
 			return nil, err
@@ -2195,10 +2207,14 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 
 	const insertQ = `
 INSERT INTO locks (token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp() + $8::integer * interval '1 second'))
 RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at
 `
-	row := tx.QueryRowContext(ctx, insertQ, lock.Token, lock.ResourcePath, lock.UserID, lock.LockScope, lock.LockType, lock.Depth, lock.OwnerInfo, lock.TimeoutSeconds, lock.ExpiresAt)
+	var expiresAt *time.Time
+	if !lock.ExpiresAt.IsZero() {
+		expiresAt = &lock.ExpiresAt
+	}
+	row := tx.QueryRowContext(ctx, insertQ, lock.Token, lock.ResourcePath, lock.UserID, lock.LockScope, lock.LockType, lock.Depth, lock.OwnerInfo, lock.TimeoutSeconds, expiresAt)
 	var l Lock
 	if err := row.Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
 		return nil, err
@@ -2206,28 +2222,105 @@ RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner
 	return &l, nil
 }
 
-func canonicalizePendingCalendarLockTx(ctx context.Context, tx *sql.Tx, lock *Lock) error {
-	if lock == nil {
+// validateMemberAbsentTx fails with ErrResourceStateChanged once the
+// collection kind and collectionID name has a member called name: the
+// Request-URI the lock was decided for names that member from then on, not
+// the lock's resource. Writers of a member hold its collection's path lock
+// exclusively, as the lock's own path locks hold it (a target's parent is
+// taken exclusively), so a member created concurrently is either seen here
+// or created after the lock.
+func validateMemberAbsentTx(ctx context.Context, tx *sql.Tx, kind string, collectionID int64, name string) error {
+	if name == "" {
 		return nil
 	}
-	userID, slug, ok := pendingCalendarLockIdentity(lock.ResourcePath)
-	if !ok || userID != lock.UserID {
+	var query string
+	switch kind {
+	case CollectionKindCalendar:
+		query = `SELECT EXISTS (SELECT 1 FROM events WHERE calendar_id=$1 AND resource_name=$2)`
+	case CollectionKindAddressBook:
+		query = `SELECT EXISTS (SELECT 1 FROM contacts WHERE address_book_id=$1 AND resource_name=$2)`
+	default:
 		return nil
 	}
-	var calendarID int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM calendars WHERE user_id=$1 AND LOWER(slug)=LOWER($2)`, userID, slug).Scan(&calendarID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, query, collectionID, name).Scan(&exists); err != nil {
 		return err
 	}
-	lock.ResourcePath = path.Join("/dav/calendars", strconv.FormatInt(calendarID, 10))
+	if exists {
+		return ErrResourceStateChanged
+	}
 	return nil
 }
 
-func pendingCalendarLockIdentity(resourcePath string) (int64, string, bool) {
-	const prefix = "/dav/calendars/.pending/"
+// pendingLockCollection is a collection kind whose pending lock paths,
+// <pendingPrefix><user>/<segment>, hold the locks taken on a Request-URI that
+// named one of the user's collections before it existed. idQuery finds the
+// user's collections the segment names now, as the DAV layer resolves it.
+type pendingLockCollection struct {
+	pendingPrefix, canonicalPrefix, idQuery string
+}
+
+var pendingLockCollections = []pendingLockCollection{
+	{
+		pendingPrefix: "/dav/calendars/.pending/", canonicalPrefix: "/dav/calendars",
+		idQuery: `SELECT id FROM calendars WHERE user_id=$1 AND LOWER(slug)=LOWER($2) ORDER BY id LIMIT 2`,
+	},
+	{
+		pendingPrefix: "/dav/addressbooks/.pending/", canonicalPrefix: "/dav/addressbooks",
+		idQuery: `SELECT id FROM address_books WHERE user_id=$1 AND name=$2 ORDER BY id LIMIT 2`,
+	},
+}
+
+// canonicalizePendingCollectionLockTx moves lock, when it is on a pending path
+// of its owner's, to the canonical path of the collection the path's segment
+// names now. The caller holds the pending path, which the MKCOL or MKCALENDAR
+// creating that collection holds too while it moves the pending locks, so a
+// collection created while the lock waited is found here. A segment naming
+// more than one collection names no single one the lock could be on, and the
+// lock fails with ErrResourceStateChanged.
+func canonicalizePendingCollectionLockTx(ctx context.Context, tx *sql.Tx, lock *Lock) error {
+	if lock == nil {
+		return nil
+	}
+	for _, collection := range pendingLockCollections {
+		userID, segment, ok := pendingCollectionLockIdentity(collection.pendingPrefix, lock.ResourcePath)
+		if !ok {
+			continue
+		}
+		if userID != lock.UserID {
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, collection.idQuery, userID, segment)
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		switch len(ids) {
+		case 0:
+			return nil
+		case 1:
+			lock.ResourcePath = path.Join(collection.canonicalPrefix, strconv.FormatInt(ids[0], 10))
+			return nil
+		default:
+			return ErrResourceStateChanged
+		}
+	}
+	return nil
+}
+
+func pendingCollectionLockIdentity(prefix, resourcePath string) (int64, string, bool) {
 	cleanPath := path.Clean(resourcePath)
 	if !strings.HasPrefix(cleanPath, prefix) {
 		return 0, "", false
@@ -2300,7 +2393,16 @@ func davPathLockKey(resourcePath string) int64 {
 // against each other. Paths that share a key merge into one entry for the same
 // reason.
 func davPathLocks(resourcePaths ...string) []davPathLock {
-	byKey := make(map[int64]davPathLock, len(resourcePaths)*3)
+	return davPathLockSet(resourcePaths, nil)
+}
+
+// davPathLockSet is davPathLocks for the exclusive targets together with the
+// shared ones: paths a transaction only relies on, held shared with every
+// ancestor so no lock covering them can be removed until it ends (UNLOCK takes
+// the lock's own path exclusively), without excluding anything that merely
+// reads or writes beside them.
+func davPathLockSet(exclusiveTargets, sharedTargets []string) []davPathLock {
+	byKey := make(map[int64]davPathLock, (len(exclusiveTargets)+len(sharedTargets))*3)
 	add := func(lockPath string, exclusive bool) {
 		key := davPathLockKey(lockPath)
 		current, seen := byKey[key]
@@ -2312,11 +2414,18 @@ func davPathLocks(resourcePaths ...string) []davPathLock {
 		}
 		byKey[key] = davPathLock{key: key, path: lockPath, exclusive: exclusive}
 	}
-	for _, resourcePath := range resourcePaths {
+	for _, resourcePath := range exclusiveTargets {
 		target := path.Clean(resourcePath)
 		add(target, true)
 		for i, ancestor := range lockAncestorPaths(target) {
 			add(ancestor, i == 0 && !isDAVRootPath(ancestor))
+		}
+	}
+	for _, resourcePath := range sharedTargets {
+		target := path.Clean(resourcePath)
+		add(target, false)
+		for _, ancestor := range lockAncestorPaths(target) {
+			add(ancestor, false)
 		}
 	}
 
@@ -2339,18 +2448,68 @@ func isDAVRootPath(p string) bool {
 // transaction must pass every target to one call: two calls decide the
 // exclusive set independently and can order or upgrade them against each other.
 func acquireDAVPathLocks(ctx context.Context, tx execContext, resourcePaths ...string) error {
-	locks := davPathLocks(resourcePaths...)
+	return acquireDAVPathLockSet(ctx, tx, resourcePaths, nil)
+}
+
+// acquireDAVPathLockSet takes the advisory locks davPathLockSet assigns, under
+// the rule acquireDAVPathLocks states.
+func acquireDAVPathLockSet(ctx context.Context, tx execContext, exclusive, shared []string) error {
+	return acquireDAVPathLockList(ctx, tx, davPathLockSet(exclusive, shared))
+}
+
+// acquireDAVPathLockList takes locks, ordered by key as davPathLockSet orders
+// them, in one round trip.
+func acquireDAVPathLockList(ctx context.Context, tx execContext, locks []davPathLock) error {
 	if len(locks) == 0 {
 		return nil
 	}
-	keys := make([]int64, len(locks))
-	modes := make([]bool, len(locks))
+	keys, modes := davPathLockArrays(locks)
+	_, err := tx.ExecContext(ctx, davPathLockQuery, pq.Array(keys), pq.Array(modes))
+	return lockDeadlockAsStateChange(err)
+}
+
+// lockDeadlockAsStateChange is err, and ErrResourceStateChanged as well when
+// PostgreSQL broke a deadlock by failing the lock it waited for: the
+// transaction is to be run again against the state as it then stands, as the
+// write paths do for a state that changed under them, rather than answered as
+// a server failure.
+func lockDeadlockAsStateChange(err error) error {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "40P01" {
+		return fmt.Errorf("%w: %w", ErrResourceStateChanged, err)
+	}
+	return err
+}
+
+// davPathLockArrays are the parameters davPathLockQuery takes locks from.
+func davPathLockArrays(locks []davPathLock) (keys []int64, exclusive []bool) {
+	keys = make([]int64, len(locks))
+	exclusive = make([]bool, len(locks))
 	for i, lock := range locks {
 		keys[i] = lock.key
-		modes[i] = lock.exclusive
+		exclusive[i] = lock.exclusive
 	}
-	_, err := tx.ExecContext(ctx, davPathLockQuery, pq.Array(keys), pq.Array(modes))
-	return err
+	return keys, exclusive
+}
+
+// davPathAndIdentityLockQuery is davPathLockQuery followed, in the same round
+// trip, by the identity locks davObjectIdentityLockQuery takes. Append runs its
+// branches one after the other, so every path lock is held before the first
+// identity lock is requested: the order every member write takes them in.
+const davPathAndIdentityLockQuery = davPathLockQuery + `
+UNION ALL
+SELECT pg_advisory_xact_lock(hashtext(k)) FROM unnest($3::text[]) AS k`
+
+// acquireDAVPathAndIdentityLocks takes locks as acquireDAVPathLockList does
+// and then the identity locks davObjectIdentityLockKeys built, in one round
+// trip.
+func acquireDAVPathAndIdentityLocks(ctx context.Context, tx execContext, locks []davPathLock, identityKeys []string) error {
+	if len(identityKeys) == 0 {
+		return acquireDAVPathLockList(ctx, tx, locks)
+	}
+	keys, modes := davPathLockArrays(locks)
+	_, err := tx.ExecContext(ctx, davPathAndIdentityLockQuery, pq.Array(keys), pq.Array(modes), pq.Array(identityKeys))
+	return lockDeadlockAsStateChange(err)
 }
 
 // lockAncestorPaths returns all parent paths of p, excluding p itself.
@@ -2435,9 +2594,9 @@ const lockColumns = `id, token, resource_path, user_id, lock_scope, lock_type, d
 // a generic plan as well as a custom one; starts_with keeps the range exact.
 const (
 	lockPrefixQuery                   = `SELECT ` + lockColumns + ` FROM locks WHERE resource_path ~>=~ $1 AND resource_path ~<~ $2 AND starts_with(resource_path, $1) AND expires_at > NOW() ORDER BY created_at`
-	lockDescendantScopeQuery          = `SELECT lock_scope FROM locks WHERE resource_path ~>=~ $1 AND resource_path ~<~ $2 AND starts_with(resource_path, $1) AND expires_at > NOW()`
+	lockDescendantScopeQuery          = `SELECT lock_scope FROM locks WHERE resource_path ~>=~ $1 AND resource_path ~<~ $2 AND starts_with(resource_path, $1) AND expires_at > clock_timestamp()`
 	lockUnboundedPrefixQuery          = `SELECT ` + lockColumns + ` FROM locks WHERE starts_with(resource_path, $1) AND expires_at > NOW() ORDER BY created_at`
-	lockUnboundedDescendantScopeQuery = `SELECT lock_scope FROM locks WHERE starts_with(resource_path, $1) AND expires_at > NOW()`
+	lockUnboundedDescendantScopeQuery = `SELECT lock_scope FROM locks WHERE starts_with(resource_path, $1) AND expires_at > clock_timestamp()`
 )
 
 // lockPathPrefixRange returns the byte range [low, high) holding exactly the
@@ -2484,18 +2643,18 @@ func (r *lockRepo) MoveResourcePath(ctx context.Context, fromPath, toPath string
 	}
 	defer observeDB(ctx, "locks.move_resource_path")()
 
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	const deleteQ = `DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`
+	const deleteQ = `DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`
 	if _, err := tx.ExecContext(ctx, deleteQ, toPath); err != nil {
 		return err
 	}
 
-	const moveQ = `UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > NOW()`
+	const moveQ = `UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > clock_timestamp()`
 	if _, err := tx.ExecContext(ctx, moveQ, toPath, fromPath); err != nil {
 		return err
 	}
@@ -2510,11 +2669,80 @@ func (r *lockRepo) DeleteByResourcePath(ctx context.Context, resourcePath string
 	return err
 }
 
+// Delete removes the lock token names under the DAV path locks of the
+// resource it is on, taken as creating it took them. A write that checked the
+// lock in its own transaction holds one of them until it commits, its target
+// or an ancestor of it, so UNLOCK never reports a lock removed that such a
+// write then commits under. A lock already gone counts as deleted.
 func (r *lockRepo) Delete(ctx context.Context, token string) error {
-	const q = `DELETE FROM locks WHERE token=$1`
 	defer observeDB(ctx, "locks.delete")()
-	_, err := r.pool.ExecContext(ctx, q, token)
-	return err
+	if err := deleteLock(ctx, r.pool, token, "", nil); !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// txBeginner begins the transactions deleteLock runs in: a Store, which
+// observes them, or a repository's pool.
+type txBeginner interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+// deleteLock deletes the lock token names, once lockPreconditions hold, under
+// the path locks of the resource it is on, read again when it has moved to
+// another resource meanwhile. It fails with ErrNotFound when no lock has the
+// token. An UNLOCK names root, the resource it authorized the removal
+// against: it removes only an active lock, failing with ErrNotFound for one
+// that expired, and only while the lock is rooted there, failing with
+// ErrResourceStateChanged once it has moved. The repository's Delete names no
+// root and removes the lock wherever it is, expired or not.
+func deleteLock(ctx context.Context, pool txBeginner, token, root string, lockPreconditions []LockPrecondition) error {
+	for {
+		deleted, err := deleteLockUnderPathLocks(ctx, pool, token, root, lockPreconditions)
+		if err != nil || deleted {
+			return err
+		}
+	}
+}
+
+// deleteLockUnderPathLocks makes one deleteLock attempt, reporting false when
+// the lock moved to another resource, was removed or, for an UNLOCK, expired
+// after its path was read. Activity is read from clock_timestamp(): NOW() is
+// when the transaction began, before it waited for the path locks.
+func deleteLockUnderPathLocks(ctx context.Context, pool txBeginner, token, root string, lockPreconditions []LockPrecondition) (bool, error) {
+	tx, err := pool.BeginTx(ctx, pathLockedTxOptions())
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	lockQuery := `SELECT resource_path FROM locks WHERE token=$1`
+	deletion := `DELETE FROM locks WHERE token=$1 AND resource_path=$2`
+	if root != "" {
+		lockQuery += ` AND expires_at > clock_timestamp()`
+		deletion += ` AND expires_at > clock_timestamp()`
+	}
+	var resourcePath string
+	err = tx.QueryRowContext(ctx, lockQuery, token).Scan(&resourcePath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	if root != "" && resourcePath != root {
+		return false, ErrResourceStateChanged
+	}
+	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, resourcePath); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, deletion, token, resourcePath)
+	if err != nil {
+		return false, err
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (r *lockRepo) DeleteExpired(ctx context.Context) (int64, error) {
@@ -2531,17 +2759,73 @@ func (r *lockRepo) DeleteExpired(ctx context.Context) (int64, error) {
 	return rows, nil
 }
 
+// Refresh gives the active lock token names newTimeout and newExpiry or, when
+// newExpiry is zero, an expiry newTimeout seconds from PostgreSQL's clock as
+// it refreshes the lock.
 func (r *lockRepo) Refresh(ctx context.Context, token string, newTimeout int, newExpiry time.Time) (*Lock, error) {
-	const q = `UPDATE locks SET timeout_seconds=$1, expires_at=$2 WHERE token=$3 AND expires_at > NOW() RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at`
 	if err := inReadSnapshot(ctx); err != nil {
 		return nil, err
 	}
 	defer observeDB(ctx, "locks.refresh")()
-	var l Lock
-	if err := r.pool.QueryRowContext(ctx, q, newTimeout, newExpiry, token).Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+	var expiry *time.Time
+	if !newExpiry.IsZero() {
+		expiry = &newExpiry
+	}
+	return refreshLock(ctx, r.pool, token, "", newTimeout, expiry, nil)
+}
+
+// refreshLock gives the active lock token names newTimeout and newExpiry or,
+// when that is nil, an expiry newTimeout seconds from the moment it is
+// refreshed, once lockPreconditions hold, under the path locks of the
+// resource it is on, read again when it has moved to another resource
+// meanwhile. It fails with ErrNotFound when no active lock has the token. A
+// LOCK refresh names root, the resource it authorized the refresh against,
+// and fails with ErrResourceStateChanged once the lock has moved from there;
+// the repository's Refresh names no root and follows the lock.
+func refreshLock(ctx context.Context, pool txBeginner, token, root string, newTimeout int, newExpiry *time.Time, lockPreconditions []LockPrecondition) (*Lock, error) {
+	for {
+		refreshed, err := refreshLockUnderPathLocks(ctx, pool, token, root, newTimeout, newExpiry, lockPreconditions)
+		if err != nil || refreshed != nil {
+			return refreshed, err
 		}
+	}
+}
+
+// refreshLockUnderPathLocks makes one refreshLock attempt, returning no lock
+// and no error when the lock moved or expired after its path was read.
+// Activity and the new expiry are read from clock_timestamp(): NOW() is when
+// the transaction began, before it waited for the path locks, and would
+// revive a lock that expired during the wait.
+func refreshLockUnderPathLocks(ctx context.Context, pool txBeginner, token, root string, newTimeout int, newExpiry *time.Time, lockPreconditions []LockPrecondition) (*Lock, error) {
+	tx, err := pool.BeginTx(ctx, pathLockedTxOptions())
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var resourcePath string
+	err = tx.QueryRowContext(ctx, `SELECT resource_path FROM locks WHERE token=$1 AND expires_at > clock_timestamp()`, token).Scan(&resourcePath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if root != "" && resourcePath != root {
+		return nil, ErrResourceStateChanged
+	}
+	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, resourcePath); err != nil {
+		return nil, err
+	}
+	const q = `UPDATE locks SET timeout_seconds=$1, expires_at=COALESCE($2::timestamptz, clock_timestamp() + $1::integer * interval '1 second') WHERE token=$3 AND resource_path=$4 AND expires_at > clock_timestamp() RETURNING ` + lockColumns
+	var l Lock
+	err = tx.QueryRowContext(ctx, q, newTimeout, newExpiry, token, resourcePath).Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return &l, nil
@@ -2554,42 +2838,45 @@ type aclRepo struct {
 
 func (r *aclRepo) SetACL(ctx context.Context, resourcePath string, entries []ACLEntry) error {
 	defer observeDB(ctx, "acl.set_acl")()
+	return runNamingLockedTx(ctx, r.pool.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		if err := lockACLPathsTx(ctx, tx, resourcePath); err != nil {
+			return err
+		}
+		return setACLTx(ctx, tx, resourcePath, entries)
+	})
+}
 
-	tx, err := r.pool.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := lockACLPathsTx(ctx, tx, resourcePath); err != nil {
-		return err
-	}
-	if err := setACLTx(ctx, tx, resourcePath, entries); err != nil {
-		return err
-	}
-	return tx.Commit()
+// runNamingLockedTx runs body in a transaction begin starts with opts,
+// committed when body succeeds, as one attempt of retryRenamedCollection:
+// body takes collections' naming locks and fails with errCollectionRenamed
+// when it finds one renamed before they were held.
+func runNamingLockedTx(ctx context.Context, begin func(context.Context, *sql.TxOptions) (*sql.Tx, error), opts *sql.TxOptions, body func(*sql.Tx) error) error {
+	return retryRenamedCollection(func() error {
+		tx, err := begin(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := body(tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 // UpdateACL derives the resource's new ACL from its current one without the
 // read and the write being able to interleave with another writer's.
 func (r *aclRepo) UpdateACL(ctx context.Context, resourcePath string, mutate func([]ACLEntry) ([]ACLEntry, error)) error {
 	defer observeDB(ctx, "acl.update_acl")()
-
-	tx, err := r.pool.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Locking before the snapshot read is the whole point: mutate derives the new
-	// ACL from that read, so a hold that only starts at the write lets a caller
-	// write back a stale ACL.
-	if err := lockACLPathsTx(ctx, tx, resourcePath); err != nil {
-		return err
-	}
-	if err := updateACLTx(ctx, tx, resourcePath, mutate); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return runNamingLockedTx(ctx, r.pool.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		// Locking before the snapshot read is the whole point: mutate derives
+		// the new ACL from that read, so a hold that only starts at the write
+		// lets a caller write back a stale ACL.
+		if err := lockACLPathsTx(ctx, tx, resourcePath); err != nil {
+			return err
+		}
+		return updateACLTx(ctx, tx, resourcePath, mutate)
+	})
 }
 
 // updateACLTx replaces the ACL at resourcePath with mutate's result. The caller
@@ -2620,22 +2907,15 @@ func updateACLTx(ctx context.Context, tx *sql.Tx, resourcePath string, mutate fu
 // owner set on a resource directly.
 func (r *aclRepo) RevokePrincipalGrants(ctx context.Context, collectionPath, principalHref string, collectionPrivileges []string) error {
 	defer observeDB(ctx, "acl.revoke_principal_grants")()
-
-	tx, err := r.pool.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Holding the collection exclusively excludes every ACL write and member
-	// write beneath it too: each of those holds its collection exclusively.
-	if err := lockACLPathsTx(ctx, tx, collectionPath); err != nil {
-		return err
-	}
-	if err := revokePrincipalGrantsTx(ctx, tx, collectionPath, principalHref, collectionPrivileges); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return runNamingLockedTx(ctx, r.pool.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		// Holding the collection exclusively excludes every ACL write and
+		// member write beneath it too: each of those holds its collection
+		// exclusively.
+		if err := lockACLPathsTx(ctx, tx, collectionPath); err != nil {
+			return err
+		}
+		return revokePrincipalGrantsTx(ctx, tx, collectionPath, principalHref, collectionPrivileges)
+	})
 }
 
 // revokePrincipalGrantsTx is RevokePrincipalGrants within a transaction that
@@ -2741,9 +3021,21 @@ func principalHrefSpellings(principalHref string) []string {
 // lockACLPathsTx serializes an ACL transaction against the DAV path space. The
 // paths are targets, and so is the collection directly containing a member:
 // changing a member's ACL bumps that collection's CTag and sync token, and a
-// write guarded against the member's ACL holds the collection as well.
+// write guarded against the member's ACL holds the collection as well. It
+// holds a calendar's naming locks too (aclNamingPathsTx).
 func lockACLPathsTx(ctx context.Context, tx *sql.Tx, resourcePaths ...string) error {
-	return acquireDAVPathLocks(ctx, tx, resourcePaths...)
+	var naming []string
+	for _, resourcePath := range resourcePaths {
+		paths, err := aclNamingPathsTx(ctx, tx, resourcePath)
+		if err != nil {
+			return err
+		}
+		naming = append(naming, paths...)
+	}
+	if err := acquireDAVPathLocks(ctx, tx, append(slices.Clone(resourcePaths), naming...)...); err != nil {
+		return err
+	}
+	return checkACLNamingTx(ctx, tx, naming, resourcePaths...)
 }
 
 // setACLTx replaces the ACL stored at resourcePath. The caller holds the DAV
@@ -3007,7 +3299,7 @@ func (r *aclRepo) MoveResourcePath(ctx context.Context, fromPath, toPath string)
 	}
 	defer observeDB(ctx, "acl.move_resource_path")()
 
-	tx, err := r.pool.BeginTx(ctx, nil)
+	tx, err := r.pool.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -3040,7 +3332,7 @@ func (s *Store) EnsureDefaultCollections(ctx context.Context, userID int64) erro
 func (s *Store) ensureDefaultCalendar(ctx context.Context, userID int64) error {
 	defer observeDB(ctx, "calendars.ensure_default")()
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -3060,6 +3352,19 @@ func (s *Store) ensureDefaultCalendar(ctx context.Context, userID int64) error {
 		return tx.Commit()
 	}
 
+	// A calendar another request creates as the segment Default would name
+	// it, by the name Default or the slug default, holds that naming lock
+	// until it commits, so the user may have one by the time it is held.
+	defaultSlug := "default"
+	if err := acquireDAVPathLocks(ctx, tx, collectionNamingLockPaths(CollectionKindCalendar, "Default", &defaultSlug)...); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, checkQuery, userID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return tx.Commit()
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO calendars (user_id, name) VALUES ($1, 'Default')`, userID); err != nil {
 		return err
 	}
@@ -3070,7 +3375,7 @@ func (s *Store) ensureDefaultCalendar(ctx context.Context, userID int64) error {
 func (s *Store) ensureDefaultAddressBook(ctx context.Context, userID int64) error {
 	defer observeDB(ctx, "address_books.ensure_default")()
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -3089,6 +3394,17 @@ func (s *Store) ensureDefaultAddressBook(ctx context.Context, userID int64) erro
 		return tx.Commit()
 	}
 
+	// An address book another request creates holds the same path until it
+	// commits, so the user may have one by the time it is held.
+	if err := lockAddressBookCreationTx(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, checkQuery, userID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return tx.Commit()
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO address_books (user_id, name) VALUES ($1, 'Contacts')`, userID); err != nil {
 		return err
 	}

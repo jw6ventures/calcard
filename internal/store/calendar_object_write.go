@@ -170,7 +170,7 @@ func (s *Store) PutCalendarObject(ctx context.Context, write CalendarObjectWrite
 		return putCalendarObjectViaRepository(ctx, s.Events, write)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}

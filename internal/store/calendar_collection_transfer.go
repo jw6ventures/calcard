@@ -131,42 +131,62 @@ func (s *Store) TransferCalendarCollection(ctx context.Context, transfer Calenda
 		if err := validateACLGuardFallback(ctx, s.ACLEntries, transfer.ExpectedACL); err != nil {
 			return nil, err
 		}
+		if err := validateLockPreconditionsFallback(ctx, s.Locks, transfer.LockPreconditions); err != nil {
+			return nil, err
+		}
 		return s.CalendarCollections.TransferCalendarCollection(ctx, transfer)
 	}
 
-	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	// The source is held even by a COPY, which leaves it in place: the member
-	// set and the ACL the request was checked against must not change before
-	// the copy commits. A collection whose members are removed is held too, so
-	// no lock appears below it once its locks are checked.
-	removedRoots := calendarCollectionTransferRemovedRoots(transfer)
-	serialized := append([]string{calendarCollectionLockPath(transfer.SourceID)}, removedRoots...)
-	if err := validateLockPreconditionsTx(ctx, tx, transfer.LockPreconditions, serialized...); err != nil {
-		return nil, err
-	}
-	if err := validateLocksBelowTx(ctx, tx, removedRoots, transfer.LockPreconditions); err != nil {
-		return nil, err
-	}
-	if err := validateACLGuardTx(ctx, tx, transfer.ExpectedACL); err != nil {
-		return nil, err
-	}
-	for _, key := range calendarCollectionTransferLockKeys(transfer) {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
-			return nil, err
+	var result *CalendarCollectionTransferResult
+	err := runNamingLockedTx(ctx, s.BeginTx, DeadPropertyQuotaTxOptions(), func(tx *sql.Tx) error {
+		// The source is held even by a COPY, which leaves it in place: the
+		// member set and the ACL the request was checked against must not
+		// change before the copy commits. A collection whose members are
+		// removed is held too, so no lock appears below it once its locks are
+		// checked.
+		removedRoots := calendarCollectionTransferRemovedRoots(transfer)
+		serialized := append([]string{calendarCollectionLockPath(transfer.SourceID)}, removedRoots...)
+		// What the transfer creates and removes changes what a segment naming
+		// the source's, the destination's or the new collection's name names.
+		namedPaths := []string{calendarCollectionLockPath(transfer.SourceID)}
+		if transfer.Operation != CalendarCollectionDelete && transfer.ExpectedDestination.Exists {
+			namedPaths = append(namedPaths, transfer.DestinationStatePath)
 		}
-	}
-	result, err := transferCalendarCollectionTx(ctx, tx, transfer)
-	if err != nil {
-		return result, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return result, nil
+		var naming []string
+		for _, namedPath := range namedPaths {
+			paths, err := collectionNamingPathsTx(ctx, tx, namedPath)
+			if err != nil {
+				return err
+			}
+			naming = append(naming, paths...)
+		}
+		if transfer.Operation != CalendarCollectionDelete {
+			naming = append(naming, collectionSegmentLockPath(CollectionKindCalendar, strings.ToLower(transfer.DestinationSlug)))
+		}
+		if err := validateLockPreconditionsTx(ctx, tx, transfer.LockPreconditions, append(serialized, naming...)...); err != nil {
+			return err
+		}
+		for _, namedPath := range namedPaths {
+			if err := checkCollectionNamingTx(ctx, tx, namedPath, naming); err != nil {
+				return err
+			}
+		}
+		if err := validateLocksBelowTx(ctx, tx, removedRoots, transfer.LockPreconditions); err != nil {
+			return err
+		}
+		if err := validateACLGuardTx(ctx, tx, transfer.ExpectedACL); err != nil {
+			return err
+		}
+		for _, key := range calendarCollectionTransferLockKeys(transfer) {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
+				return err
+			}
+		}
+		var err error
+		result, err = transferCalendarCollectionTx(ctx, tx, transfer)
+		return err
+	})
+	return result, err
 }
 
 func transferCalendarCollectionTx(ctx context.Context, tx *sql.Tx, transfer CalendarCollectionTransfer) (*CalendarCollectionTransferResult, error) {
@@ -758,10 +778,14 @@ func calendarCollectionTransferRemovedRoots(transfer CalendarCollectionTransfer)
 // locksBelowQuery lists the tokens of the active locks whose paths fall in
 // any of the byte ranges [$1[i], $2[i]). The ~>=~ and ~<~ operators compare
 // bytewise, as the resource path pattern index orders, so each range is read
-// from that index.
+// from that index. Expiry is judged when the statement runs, after the
+// transaction holds its path locks, as activeLocksForPreconditionsTx judges
+// it: statement_timestamp() rather than NOW(), the transaction's start. It is
+// not clock_timestamp(), whose volatility would keep the planner from
+// reading the ranges through the index.
 const locksBelowQuery = `SELECT l.token FROM unnest($1::text[], $2::text[]) AS r(low, high)
 JOIN locks l ON l.resource_path ~>=~ r.low AND l.resource_path ~<~ r.high
-WHERE l.expires_at > NOW()`
+WHERE l.expires_at > statement_timestamp()`
 
 // locksBelowRanges turns each root into the byte range holding exactly the
 // paths below it: those starting with root + "/", which sort at or after it
@@ -788,7 +812,14 @@ func validateLocksBelowTx(ctx context.Context, tx *sql.Tx, roots []string, preco
 		return nil
 	}
 	submitted := make(map[string]struct{})
+	var previous []string
 	for _, precondition := range preconditions {
+		// The preconditions of one request share one Tokens slice, which a
+		// collection's thousands of members would otherwise each read again.
+		if sameTokenSlice(precondition.Tokens, previous) {
+			continue
+		}
+		previous = precondition.Tokens
 		for _, token := range precondition.Tokens {
 			submitted[token] = struct{}{}
 		}
@@ -860,7 +891,7 @@ SET resource_path = CASE
     WHEN resource_path=$1 THEN $2
     ELSE $2 || SUBSTRING(resource_path FROM LENGTH($1) + 1)
 END
-WHERE (resource_path=$1 OR resource_path LIKE $1 || '/%') AND expires_at > NOW()`, fromRoot, toRoot)
+WHERE (resource_path=$1 OR resource_path LIKE $1 || '/%') AND expires_at > clock_timestamp()`, fromRoot, toRoot)
 	return err
 }
 

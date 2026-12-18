@@ -2,6 +2,7 @@ package dav
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -10,7 +11,7 @@ import (
 // methods the target resource supports).
 func TestRFC4918_CollectionAllowOmitsGetAndHead(t *testing.T) {
 	for _, path := range []string{"/dav/calendars/1", "/dav/addressbooks/1"} {
-		allow := (&DavServer{}).allowHeaderForPath(path)
+		allow := strings.Join((&DavServer{}).allowedMethods(path), ", ")
 		for _, method := range []string{"GET", "HEAD"} {
 			if slices.Contains(headerTokens(allow), method) {
 				t.Errorf("Allow for %s = %q, lists %s", path, allow, method)
@@ -21,7 +22,7 @@ func TestRFC4918_CollectionAllowOmitsGetAndHead(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/dav/calendars/1/event.ics", "/dav/addressbooks/1/card.vcf"} {
-		allow := (&DavServer{}).allowHeaderForPath(path)
+		allow := strings.Join((&DavServer{}).allowedMethods(path), ", ")
 		if !slices.Contains(headerTokens(allow), "GET") || !slices.Contains(headerTokens(allow), "HEAD") {
 			t.Errorf("Allow for object %s = %q, must list GET and HEAD", path, allow)
 		}

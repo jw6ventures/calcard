@@ -28,21 +28,28 @@ func writeMultiStatus(w http.ResponseWriter, payload multistatus) {
 }
 
 func (h *DavServer) writeBoundedMultiStatus(w http.ResponseWriter, payload multistatus) {
-	maxResponses, maxBytes := h.multistatusLimits()
+	maxResponses, _ := h.multistatusLimits()
 	if len(payload.Response) > maxResponses {
 		writeInsufficientStorage(w)
 		return
 	}
+	h.writeBoundedXML(w, http.StatusMultiStatus, payload)
+}
 
+// writeBoundedXML answers status with payload encoded in full before the
+// status is committed, so a payload over the multistatus byte ceiling answers
+// 507 instead of a truncated document.
+func (h *DavServer) writeBoundedXML(w http.ResponseWriter, status int, payload any) {
+	_, maxBytes := h.multistatusLimits()
 	buf := &boundedXMLBuffer{limit: maxBytes}
 	if err := xml.NewEncoder(buf).Encode(payload); err != nil {
-		status := http.StatusInternalServerError
+		failure := http.StatusInternalServerError
 		if errors.Is(err, errMultistatusTooLarge) {
-			status = http.StatusInsufficientStorage
+			failure = http.StatusInsufficientStorage
 		}
-		http.Error(w, http.StatusText(status), status)
+		http.Error(w, http.StatusText(failure), failure)
 		return
 	}
-	startXML(w, http.StatusMultiStatus)
+	startXML(w, status)
 	_, _ = w.Write(buf.Bytes())
 }

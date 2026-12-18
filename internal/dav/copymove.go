@@ -183,7 +183,7 @@ func (h *DavServer) copy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		h.transferCalendarCollection(w, r, req, target.CollectionSegment, depth, store.CalendarCollectionCopy, maxResourceStateRetries)
+		h.transferCalendarCollection(w, r, req, target.CollectionSegment, depth, store.CalendarCollectionCopy, maxResourceStateRetries, nil)
 		return
 	}
 	h.dispatchCopyMove(w, r, req, "copy", h.copyCalendarEvent, h.copyContact)
@@ -200,7 +200,7 @@ func (h *DavServer) move(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		h.transferCalendarCollection(w, r, req, target.CollectionSegment, depthInfinity, store.CalendarCollectionMove, maxResourceStateRetries)
+		h.transferCalendarCollection(w, r, req, target.CollectionSegment, depthInfinity, store.CalendarCollectionMove, maxResourceStateRetries, nil)
 		return
 	}
 	h.dispatchCopyMove(w, r, req, "move", h.moveCalendarEvent, h.moveContact)
@@ -227,7 +227,8 @@ func (h *DavServer) copyCalendarEvent(w http.ResponseWriter, r *http.Request, re
 		http.Error(w, "source event not found", http.StatusNotFound)
 		return
 	}
-	if !h.requirePreconditions(w, r, eventValidators(src)) {
+	held, ok := h.requireWritePreconditions(w, r, eventValidators(src))
+	if !ok {
 		return
 	}
 	dest, ok := h.resolveCalendarDestination(w, r, req, src, copyOverwritePrivileges(req.destPath))
@@ -272,7 +273,7 @@ func (h *DavServer) copyCalendarEvent(w http.ResponseWriter, r *http.Request, re
 		writeServerFailure(w, err, "failed to resolve resource state paths")
 		return
 	}
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.destPath, path.Dir(req.destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
@@ -346,7 +347,8 @@ func (h *DavServer) copyContact(w http.ResponseWriter, r *http.Request, req copy
 		return
 	}
 
-	if !h.requirePreconditions(w, r, contactValidators(src)) {
+	held, ok := h.requireWritePreconditions(w, r, contactValidators(src))
+	if !ok {
 		return
 	}
 	dest, ok := h.resolveContactDestination(w, r, req, src, copyOverwritePrivileges(req.destPath))
@@ -398,7 +400,7 @@ func (h *DavServer) copyContact(w http.ResponseWriter, r *http.Request, req copy
 		ACL:         aclGuard,
 		Overwrite:   req.overwrite,
 	}
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.destPath, path.Dir(req.destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
@@ -481,7 +483,8 @@ func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, re
 	if !h.requireLocks(w, r, "source is locked", req.srcPath, sourceParent) {
 		return
 	}
-	if !h.requirePreconditions(w, r, eventValidators(src)) {
+	held, ok := h.requireWritePreconditions(w, r, eventValidators(src))
+	if !ok {
 		return
 	}
 
@@ -520,7 +523,7 @@ func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, re
 		writeServerFailure(w, err, "failed to resolve resource state paths")
 		return
 	}
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.srcPath, sourceParent, req.destPath, path.Dir(req.destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, req.srcPath, sourceParent, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}
@@ -700,7 +703,8 @@ func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copy
 		return
 	}
 
-	if !h.requirePreconditions(w, r, contactValidators(src)) {
+	held, ok := h.requireWritePreconditions(w, r, contactValidators(src))
+	if !ok {
 		return
 	}
 	dest, ok := h.resolveContactDestination(w, r, req, src, moveOverwritePrivileges(req.destPath))
@@ -747,7 +751,7 @@ func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copy
 		ACL:         aclGuard,
 		Overwrite:   req.overwrite,
 	}
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, req.srcPath, sourceParent, req.destPath, path.Dir(req.destPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, req.srcPath, sourceParent, req.destPath, path.Dir(req.destPath))
 	if !ok {
 		return
 	}

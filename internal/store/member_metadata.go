@@ -81,3 +81,14 @@ func (r *contactRepo) ListMetadataByResourceNames(ctx context.Context, addressBo
 	defer observeDB(ctx, "contacts.list_metadata_by_resource_names")()
 	return queryMembers(ctx, r.pool, q, scanContactMetadata, addressBookID, pq.Array(resourceNames))
 }
+
+// ListMetadataByUIDs reads the contacts holding the UIDs, without their
+// bodies.
+func (r *contactRepo) ListMetadataByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]Contact, error) {
+	if len(uids) == 0 {
+		return []Contact{}, nil
+	}
+	const q = `SELECT ` + contactMetadataColumns + ` FROM contacts WHERE address_book_id=$1 AND uid = ANY($2)`
+	defer observeDB(ctx, "contacts.list_metadata_by_uids")()
+	return queryMembers(ctx, r.pool, q, scanContactMetadata, addressBookID, pq.Array(uids))
+}

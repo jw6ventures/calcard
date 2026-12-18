@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +25,81 @@ import (
 // every path the statement must lock, mapped to whether it must be exclusive.
 // The statement has to take them in ascending lock-key order.
 func expectDAVPathLocks(mock sqlmock.Sqlmock, want map[string]bool) {
+	keys, modes := expectedDAVPathLockArrays(want)
+	mock.ExpectExec(regexp.QuoteMeta(davPathLockQuery)).
+		WithArgs(pq.Array(keys), pq.Array(modes)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
+// expectCalendarRenameLocks asserts the start of the transaction a write
+// giving the calendar at collectionPath, which carries no name yet, the name
+// name runs in: its names read, its path and the new name's naming lock taken
+// exclusively, the roots above it shared, and its names read again.
+func expectCalendarRenameLocks(mock sqlmock.Sqlmock, collectionPath, name string) {
+	table, id, _ := collectionOfPath(collectionPath)
+	mock.ExpectBegin()
+	expectCollectionNamingRead(mock, table, id, "")
+	expectDAVPathLocks(mock, map[string]bool{
+		"/dav": false, path.Dir(collectionPath): false, collectionPath: true,
+		collectionSegmentLockPath(CollectionKindCalendar, name): true,
+	})
+	expectCollectionNamingRead(mock, table, id, "")
+}
+
+// expectMemberACLRead asserts the read of whether a member a write moves or
+// removes, at one of paths, carries ACL entries, answered that none does.
+func expectMemberACLRead(mock sqlmock.Sqlmock, paths ...string) {
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM acl_entries WHERE resource_path = ANY($1))`)).
+		WithArgs(pq.Array(paths)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+}
+
+// expectCollectionNamingRead asserts the read of the name, and for a calendar
+// the slug, of the collection id in table that a write holding its naming
+// locks makes: the collection is named name, or is not there when name is
+// empty.
+func expectCollectionNamingRead(mock sqlmock.Sqlmock, table string, id int64, name string) {
+	query, columns := `SELECT name FROM address_books WHERE id=$1`, []string{"name"}
+	if table == "calendars" {
+		query, columns = `SELECT name, slug FROM calendars WHERE id=$1`, []string{"name", "slug"}
+	}
+	rows := sqlmock.NewRows(columns)
+	if name != "" {
+		values := []driver.Value{name}
+		if table == "calendars" {
+			values = append(values, nil)
+		}
+		rows.AddRow(values...)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(query)).WithArgs(id).WillReturnRows(rows)
+}
+
+// expectCollectionDeleteLocks asserts the start of the transaction a delete
+// of the collection id in table, named name, runs in: its path and naming
+// locks taken exclusively, read before and again after they are.
+func expectCollectionDeleteLocks(mock sqlmock.Sqlmock, table, kind, collectionPath string, id int64, name string) {
+	mock.ExpectBegin()
+	expectCollectionNamingRead(mock, table, id, name)
+	expectDAVPathLocks(mock, map[string]bool{
+		"/dav": false, path.Dir(collectionPath): false, collectionPath: true,
+		collectionSegmentLockPath(kind, name): true,
+	})
+	expectCollectionNamingRead(mock, table, id, name)
+}
+
+// expectDAVPathAndIdentityLocks asserts the single statement a member write
+// takes its path locks and then its identity locks in: want as
+// expectDAVPathLocks spells it, identityKeys in the order they must be taken.
+func expectDAVPathAndIdentityLocks(mock sqlmock.Sqlmock, want map[string]bool, identityKeys ...string) {
+	keys, modes := expectedDAVPathLockArrays(want)
+	mock.ExpectExec(regexp.QuoteMeta(davPathAndIdentityLockQuery)).
+		WithArgs(pq.Array(keys), pq.Array(modes), pq.Array(identityKeys)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
+// expectedDAVPathLockArrays are the keys and modes of want in ascending
+// lock-key order.
+func expectedDAVPathLockArrays(want map[string]bool) ([]int64, []bool) {
 	type lock struct {
 		key       int64
 		exclusive bool
@@ -38,9 +115,7 @@ func expectDAVPathLocks(mock sqlmock.Sqlmock, want map[string]bool) {
 		keys[i] = l.key
 		modes[i] = l.exclusive
 	}
-	mock.ExpectExec(regexp.QuoteMeta(davPathLockQuery)).
-		WithArgs(pq.Array(keys), pq.Array(modes)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	return keys, modes
 }
 
 // expectSourceEventRow expects the locked read of the event the transaction
@@ -73,10 +148,13 @@ func TestCalendarRepoCreateAndOwnerScopedMutations(t *testing.T) {
 	timezone := "America/Chicago"
 	color := "#00aa00"
 
+	mock.ExpectBegin()
+	expectDAVPathLocks(mock, map[string]bool{collectionSegmentLockPath(CollectionKindCalendar, "Primary"): true})
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO calendars (user_id, name, slug, description, description_lang, timezone, color, supported_components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at`)).
 		WithArgs(int64(4), "Primary", nil, &description, nil, &timezone, &color, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
 			AddRow(int64(10), int64(4), "Primary", nil, description, nil, timezone, color, nil, int64(3), now, now))
+	mock.ExpectCommit()
 
 	created, err := repo.Create(context.Background(), Calendar{
 		UserID:      4,
@@ -92,23 +170,29 @@ func TestCalendarRepoCreateAndOwnerScopedMutations(t *testing.T) {
 		t.Fatalf("Create() = %#v", created)
 	}
 
+	expectCalendarRenameLocks(mock, "/dav/calendars/10", "Renamed")
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, description=$2, timezone=$3, color=$4, updated_at=NOW() WHERE id=$5 AND user_id=$6`)).
 		WithArgs("Renamed", &description, &timezone, &color, int64(10), int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	if err := repo.Update(context.Background(), 4, 10, "Renamed", &description, &timezone, &color); err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
 
+	expectCalendarRenameLocks(mock, "/dav/calendars/99", "Renamed Again")
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`)).
 		WithArgs("Renamed Again", int64(99), int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
 	if err := repo.Rename(context.Background(), 4, 99, "Renamed Again"); err != ErrNotFound {
 		t.Fatalf("Rename() error = %v, want ErrNotFound", err)
 	}
 
+	expectCollectionDeleteLocks(mock, "calendars", CollectionKindCalendar, "/dav/calendars/99", 99, "Renamed Again")
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM calendars WHERE id=$1 AND user_id=$2`)).
 		WithArgs(int64(99), int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
 	if err := repo.Delete(context.Background(), 4, 99); err != ErrNotFound {
 		t.Fatalf("Delete() error = %v, want ErrNotFound", err)
 	}
@@ -622,16 +706,11 @@ func TestEventRepoAndAddressBookRepoReturnNilOrErrNotFound(t *testing.T) {
 		t.Fatalf("GetByUID() = %#v, want nil", ev)
 	}
 
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE address_books SET name=$1, description=$2, updated_at=NOW() WHERE id=$3 AND user_id=$4`)).
-		WithArgs("Contacts", (*string)(nil), int64(12), int64(4)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	if err := addressBookRepo.Update(context.Background(), 4, 12, "Contacts", nil); err != ErrNotFound {
-		t.Fatalf("Update() error = %v, want ErrNotFound", err)
-	}
-
+	expectCollectionDeleteLocks(mock, "address_books", CollectionKindAddressBook, "/dav/addressbooks/12", 12, "Contacts")
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM address_books WHERE id=$1 AND user_id=$2`)).
 		WithArgs(int64(12), int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
 	if err := addressBookRepo.Delete(context.Background(), 4, 12); err != ErrNotFound {
 		t.Fatalf("Delete() error = %v, want ErrNotFound", err)
 	}
@@ -743,23 +822,16 @@ func TestEventAndAddressBookListQueries(t *testing.T) {
 		t.Fatalf("ListRecentByUser() direct grant = %#v", recent)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, description, ctag, created_at, updated_at FROM address_books WHERE user_id=$1 ORDER BY created_at`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, display_name, description, ctag, created_at, updated_at FROM address_books WHERE user_id=$1 ORDER BY created_at`)).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "description", "ctag", "created_at", "updated_at"}).
-			AddRow(int64(1), int64(4), "Contacts", nil, int64(1), now, now))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "description", "ctag", "created_at", "updated_at"}).
+			AddRow(int64(1), int64(4), "Contacts", nil, nil, int64(1), now, now))
 	books, err := bookRepo.ListByUser(context.Background(), 4)
 	if err != nil {
 		t.Fatalf("ListByUser() error = %v", err)
 	}
 	if len(books) != 1 || books[0].Description != nil {
 		t.Fatalf("ListByUser() = %#v", books)
-	}
-
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE address_books SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`)).
-		WithArgs("Renamed", int64(1), int64(4)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	if err := bookRepo.Rename(context.Background(), 4, 1, "Renamed"); err != nil {
-		t.Fatalf("Rename() error = %v", err)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -870,12 +942,12 @@ RETURNING id, address_book_id, uid, resource_name, raw_vcard, etag, display_name
 		t.Fatalf("MoveToAddressBook() error = %v, want ErrNotFound", err)
 	}
 
-	contacts, err := repo.ListByUIDs(context.Background(), 5, []string{})
+	contacts, err := repo.ListMetadataByUIDs(context.Background(), 5, []string{})
 	if err != nil {
-		t.Fatalf("ListByUIDs() error = %v", err)
+		t.Fatalf("ListMetadataByUIDs() error = %v", err)
 	}
 	if len(contacts) != 0 {
-		t.Fatalf("ListByUIDs() = %#v, want empty", contacts)
+		t.Fatalf("ListMetadataByUIDs() = %#v, want empty", contacts)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -1138,6 +1210,7 @@ func TestStoreCreateCalendarAndStateRunsInSingleTransaction(t *testing.T) {
 	now := time.Now().UTC()
 
 	mock.ExpectBegin()
+	expectDAVPathLocks(mock, map[string]bool{collectionSegmentLockPath(CollectionKindCalendar, "Work"): true})
 	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
 		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
@@ -1146,10 +1219,10 @@ func TestStoreCreateCalendarAndStateRunsInSingleTransaction(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
 		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/calendars/12").
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > NOW()`)).
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/calendars/12", "/dav/calendars/work").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -1184,6 +1257,15 @@ func TestStoreCreateCalendarAndStateMapsSlugConflict(t *testing.T) {
 	st := New(db)
 	slug := "work"
 	mock.ExpectBegin()
+	expectDAVPathLocks(mock, map[string]bool{
+		collectionSegmentLockPath(CollectionKindCalendar, "Work"): true,
+		collectionSegmentLockPath(CollectionKindCalendar, "work"): true,
+	})
+	// The segment is free among the user's calendars when checked; a calendar
+	// committed after the check still loses to the slug's unique index.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM calendars WHERE user_id=$1 AND (LOWER(slug)=LOWER($2) OR LOWER(name)=LOWER($2)))`)).
+		WithArgs(int64(4), "work").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
 		WithArgs(int64(4), "Work", &slug, nil, nil, nil, nil, nil).
 		WillReturnError(&pq.Error{Code: "23505", Constraint: "calendars_slug_ci_unique"})
@@ -1227,11 +1309,12 @@ func TestStoreCreateCalendarAndStateRechecksLocksInsideTransaction(t *testing.T)
 		"/dav/calendars/.pending":        false,
 		"/dav/calendars/.pending/4":      true,
 		"/dav/calendars/.pending/4/work": true,
+		collectionSegmentLockPath(CollectionKindCalendar, "Work"): true,
 	})
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)).
 		WithArgs(pq.Array(lookupPaths)).
-		WillReturnRows(sqlmock.NewRows([]string{"token", "resource_path", "depth", "expires_at"}).
-			AddRow("opaquelocktoken:concurrent", pendingPath, "0", time.Now().Add(time.Hour)))
+		WillReturnRows(sqlmock.NewRows([]string{"token", "resource_path", "user_id", "depth", "expires_at"}).
+			AddRow("opaquelocktoken:concurrent", pendingPath, int64(0), "0", time.Now().Add(time.Hour)))
 	mock.ExpectRollback()
 
 	_, err = st.CreateCalendarAndState(
@@ -1250,7 +1333,7 @@ func TestStoreCreateCalendarAndStateRechecksLocksInsideTransaction(t *testing.T)
 	}
 }
 
-func TestLockPreconditionsSatisfied(t *testing.T) {
+func TestCheckLockPreconditions(t *testing.T) {
 	now := time.Now()
 	target := "/dav/calendars/.pending/4/work"
 	parent := "/dav/calendars"
@@ -1263,41 +1346,212 @@ func TestLockPreconditionsSatisfied(t *testing.T) {
 	tests := []struct {
 		name  string
 		locks []Lock
-		want  bool
+		want  error
 	}{
-		{name: "no locks", want: true},
+		{name: "no locks"},
 		{
 			name:  "matching target token",
 			locks: []Lock{{Token: "opaquelocktoken:allowed", ResourcePath: target, Depth: "0", ExpiresAt: now.Add(time.Hour)}},
-			want:  true,
 		},
 		{
 			name:  "missing target token",
 			locks: []Lock{{Token: "opaquelocktoken:other", ResourcePath: target, Depth: "0", ExpiresAt: now.Add(time.Hour)}},
-			want:  false,
+			want:  ErrLockConflict,
 		},
 		{
 			name:  "depth zero ancestor does not apply",
 			locks: []Lock{{Token: "opaquelocktoken:other", ResourcePath: parent, Depth: "0", ExpiresAt: now.Add(time.Hour)}},
-			want:  true,
 		},
 		{
 			name:  "depth infinity ancestor applies",
 			locks: []Lock{{Token: "opaquelocktoken:other", ResourcePath: parent, Depth: "infinity", ExpiresAt: now.Add(time.Hour)}},
-			want:  false,
+			want:  ErrLockConflict,
 		},
 		{
-			name:  "expired lock does not apply",
-			locks: []Lock{{Token: "opaquelocktoken:other", ResourcePath: target, Depth: "0", ExpiresAt: now.Add(-time.Hour)}},
-			want:  true,
+			// The reader (PostgreSQL) returned the lock as active; this
+			// process's clock running two seconds ahead of the database's puts
+			// a one-second lock's expiry in the past here, and it still binds.
+			name:  "lock read as active behind a skewed clock applies",
+			locks: []Lock{{Token: "opaquelocktoken:other", ResourcePath: target, Depth: "0", ExpiresAt: now.Add(-time.Second)}},
+			want:  ErrLockConflict,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := LockPreconditionsSatisfied([]LockPrecondition{precondition}, test.locks); got != test.want {
-				t.Fatalf("LockPreconditionsSatisfied() = %v, want %v", got, test.want)
+			if err := CheckLockPreconditions([]LockPrecondition{precondition}, test.locks); !errors.Is(err, test.want) {
+				t.Fatalf("CheckLockPreconditions() = %v, want %v", err, test.want)
 			}
 		})
+	}
+}
+
+// A token an If header held through must still name an active lock whose
+// scope includes the resource it was matched against when the write commits:
+// one on the resource itself at any depth, or one at depth infinity on an
+// ancestor. A token naming none fails the write
+// with ErrLockTokenWithdrawn, before any conflict with the locks that remain
+// is decided. The requirement only reads: another principal's lock on the
+// resource it names refuses nothing, even beside a write that is refused.
+func TestCheckLockPreconditionsRequiresHeldTokensToNameApplicableLocks(t *testing.T) {
+	const held = "opaquelocktoken:held"
+	target := "/dav/calendars/5/event"
+	collection := "/dav/calendars/5"
+	active := time.Now().Add(time.Hour)
+	requirement := NewLockTokenRequirement(target, []string{held})
+	foreign := Lock{Token: "opaquelocktoken:other", ResourcePath: target, Depth: "0", ExpiresAt: active}
+
+	tests := []struct {
+		name  string
+		locks []Lock
+		want  error
+	}{
+		{name: "on the target at depth 0", locks: []Lock{{Token: held, ResourcePath: target, Depth: "0", ExpiresAt: active}}},
+		{name: "on the target at depth infinity", locks: []Lock{{Token: held, ResourcePath: target, Depth: "infinity", ExpiresAt: active}}},
+		{name: "on the collection at depth infinity", locks: []Lock{{Token: held, ResourcePath: collection, Depth: "infinity", ExpiresAt: active}}},
+		{name: "beside another principal's lock", locks: []Lock{{Token: held, ResourcePath: target, Depth: "0", ExpiresAt: active}, foreign}},
+		{name: "on the collection at depth 0", locks: []Lock{{Token: held, ResourcePath: collection, Depth: "0", ExpiresAt: active}}, want: ErrLockTokenWithdrawn},
+		{name: "on a sibling", locks: []Lock{{Token: held, ResourcePath: collection + "/other", Depth: "infinity", ExpiresAt: active}}, want: ErrLockTokenWithdrawn},
+		{name: "read as active behind a skewed clock", locks: []Lock{{Token: held, ResourcePath: target, Depth: "0", ExpiresAt: time.Now().Add(-time.Second)}}},
+		{name: "unlocked", want: ErrLockTokenWithdrawn},
+		{name: "replaced by another lock", locks: []Lock{foreign}, want: ErrLockTokenWithdrawn},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := CheckLockPreconditions([]LockPrecondition{requirement}, test.locks)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("CheckLockPreconditions() = %v, want %v", err, test.want)
+			}
+		})
+	}
+	if !errors.Is(ErrLockTokenWithdrawn, ErrResourceStateChanged) {
+		t.Fatal("ErrLockTokenWithdrawn is not a resource state change")
+	}
+
+	write := NewLockPrecondition(collection + "/written")
+	withdrawn := []Lock{foreign, {Token: "opaquelocktoken:blocking", ResourcePath: write.ResourcePath, Depth: "0", ExpiresAt: active}}
+	if err := CheckLockPreconditions([]LockPrecondition{write, requirement}, withdrawn); !errors.Is(err, ErrLockTokenWithdrawn) {
+		t.Fatalf("CheckLockPreconditions() with a withdrawn token beside a refused write = %v, want ErrLockTokenWithdrawn", err)
+	}
+}
+
+// A token an If header list ruled out with Not must still name no active lock
+// whose scope includes the resource the list was matched against when the
+// write commits: a lock moved onto the resource, or onto a collection
+// containing it at depth infinity, makes the list false and fails the write
+// with ErrLockTokenWithdrawn.
+func TestCheckLockPreconditionsRequiresRuledOutTokensToNameNoApplicableLock(t *testing.T) {
+	const ruledOut = "opaquelocktoken:ruled-out"
+	target := "/dav/calendars/5/event"
+	collection := "/dav/calendars/5"
+	active := time.Now().Add(time.Hour)
+	requirement := NewLockTokenRequirement(target, nil)
+	requirement.ForbiddenTokens = []string{ruledOut}
+	for _, test := range []struct {
+		name  string
+		locks []Lock
+		want  error
+	}{
+		{name: "unlocked"},
+		{name: "on a sibling", locks: []Lock{{Token: ruledOut, ResourcePath: collection + "/other", Depth: "infinity", ExpiresAt: active}}},
+		{name: "on the collection at depth 0", locks: []Lock{{Token: ruledOut, ResourcePath: collection, Depth: "0", ExpiresAt: active}}},
+		{name: "on the target, read as active behind a skewed clock", locks: []Lock{{Token: ruledOut, ResourcePath: target, Depth: "0", ExpiresAt: time.Now().Add(-time.Second)}}, want: ErrLockTokenWithdrawn},
+		{name: "on the target", locks: []Lock{{Token: ruledOut, ResourcePath: target, Depth: "0", ExpiresAt: active}}, want: ErrLockTokenWithdrawn},
+		{name: "on the collection at depth infinity", locks: []Lock{{Token: ruledOut, ResourcePath: collection, Depth: "infinity", ExpiresAt: active}}, want: ErrLockTokenWithdrawn},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := CheckLockPreconditions([]LockPrecondition{requirement}, test.locks); !errors.Is(err, test.want) {
+				t.Fatalf("CheckLockPreconditions() = %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+// Where a list was matched against a resource whose other principals' locks
+// are concealed from the requester, only their own locks could have matched a
+// token it ruled out: their own lock moved onto the resource fails the write,
+// another principal's does not, so the write discloses nothing of it.
+func TestCheckLockPreconditionsRuledOutTokensOfOneOwner(t *testing.T) {
+	const ruledOut = "opaquelocktoken:ruled-out"
+	const requester int64 = 3
+	target := "/dav/calendars/5/event"
+	active := time.Now().Add(time.Hour)
+	requirement := NewLockTokenRequirement(target, nil)
+	requirement.ForbiddenTokens = []string{ruledOut}
+	requirement.ForbiddenOwner = requester
+	for _, test := range []struct {
+		name  string
+		owner int64
+		want  error
+	}{
+		{name: "the requester's own lock", owner: requester, want: ErrLockTokenWithdrawn},
+		{name: "another principal's lock", owner: requester + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			locks := []Lock{{Token: ruledOut, ResourcePath: target, UserID: test.owner, Depth: "0", ExpiresAt: active}}
+			if err := CheckLockPreconditions([]LockPrecondition{requirement}, locks); !errors.Is(err, test.want) {
+				t.Fatalf("CheckLockPreconditions() = %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+// A batch of writes, each with its own preconditions and its own copy of the
+// same submitted tokens, is checked against one index of the locks read for
+// it: the shared depth-infinity locks on their collection are weighed once for
+// the whole batch, not once per write.
+func TestLockIndexWeighsAncestorLocksOnceAcrossWrites(t *testing.T) {
+	const collection = "/dav/addressbooks/5"
+	active := time.Now().Add(time.Hour)
+	examined := func(n int) int {
+		locks := make([]Lock, 0, n)
+		for i := range n {
+			locks = append(locks, Lock{Token: fmt.Sprintf("opaquelocktoken:shared-%d", i), ResourcePath: collection, LockScope: "shared", Depth: "infinity", ExpiresAt: active})
+		}
+		index := newLockIndex(locks)
+		for i := range n {
+			write := NewLockPrecondition(fmt.Sprintf("%s/card-%d", collection, i))
+			write.Tokens = []string{locks[n-1].Token}
+			if err := index.check([]LockPrecondition{write}); err != nil {
+				t.Fatalf("check of card %d under %d shared locks = %v, want the submitted token to admit it", i, n, err)
+			}
+		}
+		return index.examined
+	}
+	small, large := examined(200), examined(800)
+	if large > 5*small {
+		t.Fatalf("examined %d locks for 200 cards under 200 shared locks and %d for 800 under 800; want linear growth", small, large)
+	}
+}
+
+// A collection write checks every member's locks, and a collection can carry
+// many shared depth-infinity locks that bind every member alike. Each
+// ancestor's locks are weighed once against the request's tokens, not once
+// per member: the locks the check examines grow with the members and the
+// locks together, not with their product.
+func TestCheckLockPreconditionsExaminesEachAncestorsLocksOnce(t *testing.T) {
+	const collection = "/dav/calendars/5"
+	active := time.Now().Add(time.Hour)
+	examined := func(n int) int {
+		locks := make([]Lock, 0, n)
+		for i := range n {
+			locks = append(locks, Lock{Token: fmt.Sprintf("opaquelocktoken:shared-%d", i), ResourcePath: collection, LockScope: "shared", Depth: "infinity", ExpiresAt: active})
+		}
+		submitted := []string{locks[n-1].Token}
+		preconditions := make([]LockPrecondition, 0, n)
+		for i := range n {
+			precondition := NewLockPrecondition(fmt.Sprintf("%s/member-%d", collection, i))
+			precondition.Tokens = submitted
+			preconditions = append(preconditions, precondition)
+		}
+		index := newLockIndex(locks)
+		if err := index.check(preconditions); err != nil {
+			t.Fatalf("check of %d members under %d shared locks = %v, want the submitted token to admit them", n, n, err)
+		}
+		return index.examined
+	}
+	small, large := examined(200), examined(800)
+	if large > 5*small {
+		t.Fatalf("examined %d locks for 200 members under 200 shared locks and %d for 800 under 800; want linear growth", small, large)
 	}
 }
 
@@ -1315,6 +1569,7 @@ func TestStoreCreateCalendarAndStateRollsBackDeadPropertiesWhenLockRebindFails(t
 	now := time.Now().UTC()
 
 	mock.ExpectBegin()
+	expectDAVPathLocks(mock, map[string]bool{collectionSegmentLockPath(CollectionKindCalendar, "Work"): true})
 	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
 		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
@@ -1323,7 +1578,7 @@ func TestStoreCreateCalendarAndStateRollsBackDeadPropertiesWhenLockRebindFails(t
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
 		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/calendars/12").
 		WillReturnError(errors.New("lock rebind failed"))
 	mock.ExpectRollback()
@@ -1357,11 +1612,13 @@ func TestStoreDeleteEventAndStateRunsInSingleTransaction(t *testing.T) {
 	eventColumns := []string{"id", "calendar_id", "uid", "resource_name", "raw_ical", "etag", "summary", "description", "location", "dtstart", "dtend", "all_day", "last_modified"}
 
 	mock.ExpectBegin()
+	expectMemberACLRead(mock, "/dav/calendars/7/renamed")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":             false,
 		"/dav/calendars":   false,
 		"/dav/calendars/7": true,
 	})
+	expectMemberACLRead(mock, "/dav/calendars/7/renamed")
 	expectDAVObjectIdentityLocks(mock, "calendar-object", 7, "renamed", "event-1")
 	expectCollectionRowLock(mock, "calendars", 7)
 	mock.ExpectQuery(`SELECT .* FROM events WHERE calendar_id=\$1 AND resource_name=\$2 FOR UPDATE`).
@@ -1400,6 +1657,7 @@ func TestStoreDeleteEventAndStateRechecksLocksInsideTransaction(t *testing.T) {
 	preconditions := []LockPrecondition{{ResourcePath: resourcePath, LookupPaths: lookupPaths}}
 
 	mock.ExpectBegin()
+	expectMemberACLRead(mock, resourcePath)
 	// The member's own path lock is left out: the delete holds its calendar
 	// exclusively, which every write to the member also takes.
 	expectDAVPathLocks(mock, map[string]bool{
@@ -1407,10 +1665,10 @@ func TestStoreDeleteEventAndStateRechecksLocksInsideTransaction(t *testing.T) {
 		"/dav/calendars":   false,
 		"/dav/calendars/7": true,
 	})
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)).
 		WithArgs(pq.Array(lookupPaths)).
-		WillReturnRows(sqlmock.NewRows([]string{"token", "resource_path", "depth", "expires_at"}).
-			AddRow("opaquelocktoken:concurrent", resourcePath, "0", time.Now().Add(time.Hour)))
+		WillReturnRows(sqlmock.NewRows([]string{"token", "resource_path", "user_id", "depth", "expires_at"}).
+			AddRow("opaquelocktoken:concurrent", resourcePath, int64(0), "0", time.Now().Add(time.Hour)))
 	mock.ExpectRollback()
 
 	err = st.DeleteEventAndState(context.Background(), 7, DAVResourceState{Exists: true, UID: "event", ResourceName: "event"}, resourcePath, preconditions)
@@ -1507,6 +1765,57 @@ func TestStoreDeleteContactAndStateDeletesACLState(t *testing.T) {
 	}
 }
 
+// A contact PUT takes its address book's path locks and then the contact's
+// identity locks in one statement, so the collection's critical section does
+// not spend a round trip on each. Splitting them or taking the identity locks
+// first fails here.
+func TestStorePutContactObjectTakesPathAndIdentityLocksInOneStatement(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	st := New(db)
+	now := time.Now().UTC()
+	contactColumns := []string{"id", "address_book_id", "uid", "resource_name", "raw_vcard", "etag", "display_name", "primary_email", "birthday", "last_modified"}
+	const raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:contact-1\r\nFN:Contact\r\nEND:VCARD\r\n"
+
+	mock.ExpectBegin()
+	expectDAVPathAndIdentityLocks(mock, map[string]bool{
+		"/dav":                false,
+		"/dav/addressbooks":   false,
+		"/dav/addressbooks/5": true,
+	}, "contact-object:5:name:contact.v1", "contact-object:5:uid:contact-1")
+	expectCollectionRowLock(mock, "address_books", 5)
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM contacts
+WHERE address_book_id=$1 AND (resource_name = ANY($2::text[]) OR uid = ANY($3::text[]))
+FOR UPDATE`)).
+		WithArgs(int64(5), pq.Array([]string{"contact.v1"}), pq.Array([]string{"contact-1"}), pq.Array([]string(nil))).
+		WillReturnRows(sqlmock.NewRows(contactColumns))
+	mock.ExpectQuery(`INSERT INTO contacts`).
+		WillReturnRows(sqlmock.NewRows(contactColumns).AddRow(int64(10), int64(5), "contact-1", "contact.v1", raw, "etag", "Contact", nil, nil, now))
+	mock.ExpectCommit()
+
+	result, err := st.PutContactObject(context.Background(), ContactObjectWrite{
+		AddressBookID: 5,
+		UID:           "contact-1",
+		ResourceName:  "contact.v1",
+		RawVCard:      raw,
+		ETag:          "etag",
+		StatePath:     "/dav/addressbooks/5/contact.v1",
+	})
+	if err != nil {
+		t.Fatalf("PutContactObject() error = %v", err)
+	}
+	if !result.Created {
+		t.Fatal("PutContactObject() did not report the contact created")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestLockRepoCreateSerializesAncestorAndDescendantPaths(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -1523,10 +1832,10 @@ func TestLockRepoCreateSerializesAncestorAndDescendantPaths(t *testing.T) {
 		"/dav/addressbooks":   false,
 		"/dav/addressbooks/5": true,
 	})
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > NOW()`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/addressbooks/5").
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > NOW()`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > clock_timestamp()`)).
 		WithArgs(sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
 	mock.ExpectQuery(regexp.QuoteMeta(lockDescendantScopeQuery)).
@@ -1534,7 +1843,7 @@ func TestLockRepoCreateSerializesAncestorAndDescendantPaths(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`
 INSERT INTO locks (token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp() + $8::integer * interval '1 second'))
 RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at
 `)).
 		WithArgs("opaquelocktoken:test", "/dav/addressbooks/5", int64(1), "exclusive", "write", "infinity", "", 3600, expiresAt).
@@ -1584,15 +1893,15 @@ func TestLockRepoCreateCanonicalizesPendingCalendarAfterSerialization(t *testing
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM calendars WHERE user_id=$1 AND LOWER(slug)=LOWER($2)`)).
 		WithArgs(int64(4), "work").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(12)))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > NOW()`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > clock_timestamp()`)).
 		WithArgs(canonicalPath).
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > NOW()`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > clock_timestamp()`)).
 		WithArgs(pq.Array([]string{"/dav/calendars", "/dav"})).
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`
 INSERT INTO locks (token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp() + $8::integer * interval '1 second'))
 RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at
 `)).
 		WithArgs("opaquelocktoken:late", canonicalPath, int64(4), "exclusive", "write", "0", "", 3600, expiresAt).
@@ -1631,10 +1940,10 @@ func TestLockRepoMoveResourcePath(t *testing.T) {
 	repo := &lockRepo{pool: dbPool{db: db}}
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`)).
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/addressbooks/5").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > NOW()`)).
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/addressbooks/5", "/dav/addressbooks/.pending/1/NewBook").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -1645,6 +1954,308 @@ func TestLockRepoMoveResourcePath(t *testing.T) {
 
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+// UNLOCK deletes a lock under the DAV path locks of the resource it is on,
+// taken as creating it took them: a write that checked the lock in its own
+// transaction holds one of them until it commits, so the lock cannot vanish
+// between that check and the commit. A depth-infinity lock on a collection
+// takes the collection exclusively, which conflicts with every write below it
+// whichever mode that write holds it in. A lock moved to another resource
+// before its path was locked is deleted under that resource's path locks.
+func TestLockRepoDeleteTakesTheLockedResourcesPathLocksFirst(t *testing.T) {
+	const token = "opaquelocktoken:test"
+	selectPath := regexp.QuoteMeta(`SELECT resource_path FROM locks WHERE token=$1`)
+	deleteLock := regexp.QuoteMeta(`DELETE FROM locks WHERE token=$1 AND resource_path=$2`)
+	expectLockAt := func(mock sqlmock.Sqlmock, resourcePath string) {
+		mock.ExpectQuery(selectPath).WithArgs(token).
+			WillReturnRows(sqlmock.NewRows([]string{"resource_path"}).AddRow(resourcePath))
+	}
+
+	tests := []struct {
+		name   string
+		expect func(sqlmock.Sqlmock)
+	}{
+		{
+			name: "collection lock",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5")
+				expectDAVPathLocks(mock, map[string]bool{"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true})
+				mock.ExpectExec(deleteLock).WithArgs(token, "/dav/calendars/5").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			},
+		},
+		{
+			name: "moved before its path was locked",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5/old")
+				expectDAVPathLocks(mock, map[string]bool{"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true, "/dav/calendars/5/old": true})
+				mock.ExpectExec(deleteLock).WithArgs(token, "/dav/calendars/5/old").WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectRollback()
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5/new")
+				expectDAVPathLocks(mock, map[string]bool{"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true, "/dav/calendars/5/new": true})
+				mock.ExpectExec(deleteLock).WithArgs(token, "/dav/calendars/5/new").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			},
+		},
+		{
+			name: "already gone",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectQuery(selectPath).WithArgs(token).WillReturnRows(sqlmock.NewRows([]string{"resource_path"}))
+				mock.ExpectRollback()
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New() error = %v", err)
+			}
+			defer db.Close()
+			test.expect(mock)
+
+			if err := (&lockRepo{pool: dbPool{db: db}}).Delete(context.Background(), token); err != nil {
+				t.Fatalf("Delete() error = %v", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("sql expectations: %v", err)
+			}
+		})
+	}
+}
+
+// An UNLOCK whose If header held through a lock token deletes the lock only
+// while that token still names a lock on the resource the header matched it
+// against, checked under the path locks the deletion takes in one pass: the
+// unlocked lock's own exclusively, the other resource's shared. A token gone
+// fails the UNLOCK with ErrLockTokenWithdrawn and deletes nothing.
+func TestStoreDeleteLockAndStateRequiresTheLockTokensItsIfHeaderHeldThrough(t *testing.T) {
+	const token, held = "opaquelocktoken:unlocked", "opaquelocktoken:held"
+	requirement := NewLockTokenRequirement("/dav/addressbooks/6/card", []string{held})
+	lockColumns := []string{"token", "resource_path", "user_id", "depth", "expires_at"}
+	for _, tc := range []struct {
+		name  string
+		locks *sqlmock.Rows
+		want  error
+	}{
+		{name: "held", locks: sqlmock.NewRows(lockColumns).AddRow(held, "/dav/addressbooks/6/card", int64(0), "0", time.Now().Add(time.Hour))},
+		{name: "withdrawn", locks: sqlmock.NewRows(lockColumns), want: ErrLockTokenWithdrawn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New() error = %v", err)
+			}
+			defer db.Close()
+			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta(`SELECT resource_path FROM locks WHERE token=$1 AND expires_at > clock_timestamp()`)).WithArgs(token).
+				WillReturnRows(sqlmock.NewRows([]string{"resource_path"}).AddRow("/dav/calendars/5"))
+			expectDAVPathLocks(mock, map[string]bool{
+				"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true,
+				"/dav/addressbooks": false, "/dav/addressbooks/6": false, "/dav/addressbooks/6/card": false,
+			})
+			mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)).
+				WithArgs(pq.Array(requirement.LookupPaths)).
+				WillReturnRows(tc.locks)
+			if tc.want == nil {
+				mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE token=$1 AND resource_path=$2 AND expires_at > clock_timestamp()`)).WithArgs(token, "/dav/calendars/5").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
+
+			if err := New(db).DeleteLockAndState(context.Background(), token, "/dav/calendars/5", []LockPrecondition{requirement}); !errors.Is(err, tc.want) {
+				t.Fatalf("DeleteLockAndState() error = %v, want %v", err, tc.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("sql expectations: %v", err)
+			}
+		})
+	}
+}
+
+// A LOCK refresh whose If header held through a lock token updates the lock
+// only while that token still names a lock on the resource the header matched
+// it against, checked under the path locks the refresh takes in one pass: the
+// refreshed lock's own exclusively, the other resource's shared. A token gone
+// fails the refresh with ErrLockTokenWithdrawn and changes no expiry. A lock
+// moved before its path was locked is refreshed under its new path's locks.
+func TestLockRefreshTakesThePathLocksAndRequiresTheLockTokensItsIfHeaderHeldThrough(t *testing.T) {
+	const token, held = "opaquelocktoken:refreshed", "opaquelocktoken:held"
+	requirement := NewLockTokenRequirement("/dav/addressbooks/6/card", []string{held})
+	expiry := time.Now().Add(2 * time.Hour)
+	selectPath := regexp.QuoteMeta(`SELECT resource_path FROM locks WHERE token=$1 AND expires_at > clock_timestamp()`)
+	update := regexp.QuoteMeta(`UPDATE locks SET timeout_seconds=$1, expires_at=COALESCE($2::timestamptz, clock_timestamp() + $1::integer * interval '1 second') WHERE token=$3 AND resource_path=$4 AND expires_at > clock_timestamp() RETURNING ` + lockColumns)
+	lockRead := regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)
+	lockColumnsRead := []string{"token", "resource_path", "user_id", "depth", "expires_at"}
+	expectLockAt := func(mock sqlmock.Sqlmock, resourcePath string) {
+		mock.ExpectQuery(selectPath).WithArgs(token).WillReturnRows(sqlmock.NewRows([]string{"resource_path"}).AddRow(resourcePath))
+	}
+	refreshedRow := func(resourcePath string) *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "owner_info", "timeout_seconds", "created_at", "expires_at"}).
+			AddRow(int64(1), token, resourcePath, int64(1), "shared", "write", "0", "", 7200, time.Now(), expiry)
+	}
+	withRequirement := map[string]bool{
+		"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true, "/dav/calendars/5/event": true,
+		"/dav/addressbooks": false, "/dav/addressbooks/6": false, "/dav/addressbooks/6/card": false,
+	}
+
+	tests := []struct {
+		name    string
+		expect  func(sqlmock.Sqlmock)
+		refresh func(*sql.DB) (*Lock, error)
+		want    error
+	}{
+		{
+			name: "held",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5/event")
+				expectDAVPathLocks(mock, withRequirement)
+				mock.ExpectQuery(lockRead).WithArgs(pq.Array(requirement.LookupPaths)).
+					WillReturnRows(sqlmock.NewRows(lockColumnsRead).AddRow(held, "/dav/addressbooks/6", int64(0), "infinity", expiry))
+				mock.ExpectQuery(update).WithArgs(7200, nil, token, "/dav/calendars/5/event").WillReturnRows(refreshedRow("/dav/calendars/5/event"))
+				mock.ExpectCommit()
+			},
+			refresh: func(db *sql.DB) (*Lock, error) {
+				return New(db).RefreshLockAndState(context.Background(), token, "/dav/calendars/5/event", 7200, []LockPrecondition{requirement})
+			},
+		},
+		{
+			name: "withdrawn",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5/event")
+				expectDAVPathLocks(mock, withRequirement)
+				mock.ExpectQuery(lockRead).WithArgs(pq.Array(requirement.LookupPaths)).WillReturnRows(sqlmock.NewRows(lockColumnsRead))
+				mock.ExpectRollback()
+			},
+			refresh: func(db *sql.DB) (*Lock, error) {
+				return New(db).RefreshLockAndState(context.Background(), token, "/dav/calendars/5/event", 7200, []LockPrecondition{requirement})
+			},
+			want: ErrLockTokenWithdrawn,
+		},
+		{
+			name: "moved before its path was locked",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5/old")
+				expectDAVPathLocks(mock, map[string]bool{"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true, "/dav/calendars/5/old": true})
+				mock.ExpectQuery(update).WithArgs(7200, expiry, token, "/dav/calendars/5/old").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				mock.ExpectRollback()
+				mock.ExpectBegin()
+				expectLockAt(mock, "/dav/calendars/5/new")
+				expectDAVPathLocks(mock, map[string]bool{"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true, "/dav/calendars/5/new": true})
+				mock.ExpectQuery(update).WithArgs(7200, expiry, token, "/dav/calendars/5/new").WillReturnRows(refreshedRow("/dav/calendars/5/new"))
+				mock.ExpectCommit()
+			},
+			refresh: func(db *sql.DB) (*Lock, error) {
+				return (&lockRepo{pool: dbPool{db: db}}).Refresh(context.Background(), token, 7200, expiry)
+			},
+		},
+		{
+			name: "gone",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectQuery(selectPath).WithArgs(token).WillReturnRows(sqlmock.NewRows([]string{"resource_path"}))
+				mock.ExpectRollback()
+			},
+			refresh: func(db *sql.DB) (*Lock, error) {
+				return (&lockRepo{pool: dbPool{db: db}}).Refresh(context.Background(), token, 7200, expiry)
+			},
+			want: ErrNotFound,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New() error = %v", err)
+			}
+			defer db.Close()
+			test.expect(mock)
+
+			refreshed, err := test.refresh(db)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("refresh error = %v, want %v", err, test.want)
+			}
+			if test.want == nil && (refreshed == nil || !refreshed.ExpiresAt.Equal(expiry)) {
+				t.Fatalf("refreshed lock = %#v, want it to expire at %v", refreshed, expiry)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("sql expectations: %v", err)
+			}
+		})
+	}
+}
+
+// MKCOL creates an address book in the transaction that rechecks its lock
+// preconditions, the lock tokens its If header held through included, and
+// that moves the locks on its pending path to the new book: a withdrawn token
+// creates nothing, a held one creates the book with its locks.
+func TestStoreCreateAddressBookAndStateRechecksLocksAndRebindsThem(t *testing.T) {
+	const token = "opaquelocktoken:pending"
+	pendingPath := "/dav/addressbooks/.pending/1/NewBook"
+	write := NewLockPrecondition(pendingPath)
+	write.Tokens = []string{token}
+	preconditions := []LockPrecondition{write, NewLockTokenRequirement(pendingPath, []string{token})}
+	lockColumns := []string{"token", "resource_path", "user_id", "depth", "expires_at"}
+	for _, tc := range []struct {
+		name  string
+		locks *sqlmock.Rows
+		want  error
+	}{
+		{name: "held", locks: sqlmock.NewRows(lockColumns).AddRow(token, pendingPath, int64(0), "0", time.Now().Add(time.Hour))},
+		{name: "withdrawn", locks: sqlmock.NewRows(lockColumns), want: ErrLockTokenWithdrawn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New() error = %v", err)
+			}
+			defer db.Close()
+			mock.ExpectBegin()
+			expectDAVPathLocks(mock, map[string]bool{
+				"/dav": false, "/dav/addressbooks": false, "/dav/addressbooks/.pending": false,
+				"/dav/addressbooks/.pending/1": true, pendingPath: true,
+			})
+			mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)).
+				WithArgs(pq.Array(write.LookupPaths)).
+				WillReturnRows(tc.locks)
+			if tc.want == nil {
+				now := time.Now()
+				mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM address_books WHERE user_id=$1 AND name=$2)`)).WithArgs(int64(1), "NewBook").
+					WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+				mock.ExpectQuery(regexp.QuoteMeta(createAddressBookQuery)).WithArgs(int64(1), "NewBook", nil, nil).
+					WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "description", "ctag", "created_at", "updated_at"}).
+						AddRow(int64(9), int64(1), "NewBook", nil, nil, int64(1), now, now))
+				mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).WithArgs("/dav/addressbooks/9").
+					WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectExec(regexp.QuoteMeta(`UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > clock_timestamp()`)).WithArgs("/dav/addressbooks/9", pendingPath).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
+
+			created, err := New(db).CreateAddressBookAndState(context.Background(), AddressBook{UserID: 1, Name: "NewBook"}, preconditions)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("CreateAddressBookAndState() error = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (created == nil || created.ID != 9) {
+				t.Fatalf("CreateAddressBookAndState() = %#v, want book 9", created)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("sql expectations: %v", err)
+			}
+		})
 	}
 }
 
@@ -1659,16 +2270,16 @@ func TestContactRepoListQueriesAndMoveRollbackOnFailure(t *testing.T) {
 	now := time.Now().UTC()
 	birthday := time.Date(1985, 7, 20, 0, 0, 0, 0, time.UTC)
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified FROM contacts WHERE address_book_id=$1 AND uid = ANY($2)`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, address_book_id, uid, resource_name, octet_length(raw_vcard), etag, last_modified FROM contacts WHERE address_book_id=$1 AND uid = ANY($2)`)).
 		WithArgs(int64(5), sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "address_book_id", "uid", "resource_name", "raw_vcard", "etag", "display_name", "primary_email", "birthday", "last_modified"}).
-			AddRow(int64(1), int64(5), "uid-1", "uid-1", "BEGIN:VCARD", "etag-1", "Jane Doe", "jane@example.com", birthday, now))
-	contacts, err := repo.ListByUIDs(context.Background(), 5, []string{"uid-1"})
+		WillReturnRows(sqlmock.NewRows([]string{"id", "address_book_id", "uid", "resource_name", "octet_length", "etag", "last_modified"}).
+			AddRow(int64(1), int64(5), "uid-1", "uid-1", 11, "etag-1", now))
+	contacts, err := repo.ListMetadataByUIDs(context.Background(), 5, []string{"uid-1"})
 	if err != nil {
-		t.Fatalf("ListByUIDs() error = %v", err)
+		t.Fatalf("ListMetadataByUIDs() error = %v", err)
 	}
-	if len(contacts) != 1 || contacts[0].Birthday == nil || !contacts[0].Birthday.Equal(birthday) {
-		t.Fatalf("ListByUIDs() = %#v", contacts)
+	if len(contacts) != 1 || contacts[0].BodySize != 11 || contacts[0].RawVCard != "" || contacts[0].ETag != "etag-1" {
+		t.Fatalf("ListMetadataByUIDs() = %#v", contacts)
 	}
 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified FROM contacts WHERE address_book_id=$1 ORDER BY last_modified DESC`)).
@@ -1814,11 +2425,14 @@ func TestACLRepoSetACLPreservesCreatedAtForUnchangedEntries(t *testing.T) {
 	createdAt := time.Date(2024, time.June, 1, 12, 0, 0, 0, time.UTC)
 
 	mock.ExpectBegin()
+	expectCollectionNamingRead(mock, "calendars", 1, "Work")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":             false,
 		"/dav/calendars":   false,
 		"/dav/calendars/1": true,
+		collectionSegmentLockPath(CollectionKindCalendar, "Work"): true,
 	})
+	expectCollectionNamingRead(mock, "calendars", 1, "Work")
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, resource_path, principal_href, is_grant, privilege, ace_order, created_at FROM acl_entries WHERE resource_path = $1 ORDER BY ace_order, id`)).
 		WithArgs(resourcePath).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "resource_path", "principal_href", "is_grant", "privilege", "ace_order", "created_at"}).
@@ -1864,12 +2478,14 @@ func TestACLRepoSetACLTouchesOnlyAffectedCalendarObjectSyncState(t *testing.T) {
 	resourcePath := "/dav/calendars/1/event-1"
 
 	mock.ExpectBegin()
+	expectCollectionNamingRead(mock, "calendars", 1, "")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":                     false,
 		"/dav/calendars":           false,
 		"/dav/calendars/1":         true,
 		"/dav/calendars/1/event-1": true,
 	})
+	expectCollectionNamingRead(mock, "calendars", 1, "")
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, resource_path, principal_href, is_grant, privilege, ace_order, created_at FROM acl_entries WHERE resource_path = $1 ORDER BY ace_order, id`)).
 		WithArgs(resourcePath).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "resource_path", "principal_href", "is_grant", "privilege", "ace_order", "created_at"}))
@@ -1915,10 +2531,10 @@ func TestLockRepoCreateRejectsDepthInfinityWhenDescendantLocked(t *testing.T) {
 		"/dav/addressbooks":   false,
 		"/dav/addressbooks/5": true,
 	})
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > NOW()`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = $1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/addressbooks/5").
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > NOW()`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > clock_timestamp()`)).
 		WithArgs(sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
 	mock.ExpectQuery(regexp.QuoteMeta(lockDescendantScopeQuery)).
@@ -1986,6 +2602,7 @@ func TestStoreMoveEventAndStateRunsInSingleTransaction(t *testing.T) {
 	st := New(db)
 
 	mock.ExpectBegin()
+	expectMemberACLRead(mock, "/dav/calendars/2/event", "/dav/calendars/3/moved")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":                   false,
 		"/dav/calendars":         false,
@@ -1994,6 +2611,7 @@ func TestStoreMoveEventAndStateRunsInSingleTransaction(t *testing.T) {
 		"/dav/calendars/2/event": true,
 		"/dav/calendars/3/moved": true,
 	})
+	expectMemberACLRead(mock, "/dav/calendars/2/event", "/dav/calendars/3/moved")
 	expectIdentityLocks(mock, "calendar-object:2:uid:event", "calendar-object:3:name:moved", "calendar-object:3:uid:event")
 	expectCollectionRowLock(mock, "calendars", 2)
 	expectCollectionRowLock(mock, "calendars", 3)
@@ -2044,6 +2662,7 @@ func TestStoreMoveEventAndStateRollsBackWhenStateRebindFails(t *testing.T) {
 	st := New(db)
 
 	mock.ExpectBegin()
+	expectMemberACLRead(mock, "/dav/calendars/2/event", "/dav/calendars/3/moved")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":                   false,
 		"/dav/calendars":         false,
@@ -2052,6 +2671,7 @@ func TestStoreMoveEventAndStateRollsBackWhenStateRebindFails(t *testing.T) {
 		"/dav/calendars/2/event": true,
 		"/dav/calendars/3/moved": true,
 	})
+	expectMemberACLRead(mock, "/dav/calendars/2/event", "/dav/calendars/3/moved")
 	expectIdentityLocks(mock, "calendar-object:2:uid:event", "calendar-object:3:name:moved", "calendar-object:3:uid:event")
 	expectCollectionRowLock(mock, "calendars", 2)
 	expectCollectionRowLock(mock, "calendars", 3)
@@ -2119,6 +2739,7 @@ func TestStoreUpdateAndMoveEventAndStateRunsInSingleTransaction(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
+	expectMemberACLRead(mock, "/dav/calendars/2/custom.ics", "/dav/calendars/3/custom.ics")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":                        false,
 		"/dav/calendars":              false,
@@ -2127,6 +2748,7 @@ func TestStoreUpdateAndMoveEventAndStateRunsInSingleTransaction(t *testing.T) {
 		"/dav/calendars/2/custom.ics": true,
 		"/dav/calendars/3/custom.ics": true,
 	})
+	expectMemberACLRead(mock, "/dav/calendars/2/custom.ics", "/dav/calendars/3/custom.ics")
 	expectIdentityLocks(mock, "calendar-object:2:name:custom.ics", "calendar-object:2:uid:event", "calendar-object:3:name:custom.ics", "calendar-object:3:uid:event")
 	expectCollectionRowLock(mock, "calendars", 2)
 	expectCollectionRowLock(mock, "calendars", 3)
@@ -2185,6 +2807,7 @@ func TestStoreUpdateAndMoveEventAndStateRollsBackOnDAVStateFailure(t *testing.T)
 	}
 
 	mock.ExpectBegin()
+	expectMemberACLRead(mock, "/dav/calendars/2/event", "/dav/calendars/3/event")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":                   false,
 		"/dav/calendars":         false,
@@ -2193,6 +2816,7 @@ func TestStoreUpdateAndMoveEventAndStateRollsBackOnDAVStateFailure(t *testing.T)
 		"/dav/calendars/2/event": true,
 		"/dav/calendars/3/event": true,
 	})
+	expectMemberACLRead(mock, "/dav/calendars/2/event", "/dav/calendars/3/event")
 	expectIdentityLocks(mock, "calendar-object:2:name:event", "calendar-object:2:uid:event", "calendar-object:3:name:event", "calendar-object:3:uid:event")
 	expectCollectionRowLock(mock, "calendars", 2)
 	expectCollectionRowLock(mock, "calendars", 3)
@@ -2352,14 +2976,16 @@ func expectIdentityLocks(mock sqlmock.Sqlmock, keys ...string) {
 	}
 }
 
+// expectDAVObjectIdentityLocks asserts the identity locks of one object, taken
+// in one statement in sorted order.
 func expectDAVObjectIdentityLocks(mock sqlmock.Sqlmock, kind string, collectionID int64, resourceName, uid string) {
-	for _, key := range []string{
+	keys := []string{
 		fmt.Sprintf("%s:%d:name:%s", kind, collectionID, resourceName),
 		fmt.Sprintf("%s:%d:uid:%s", kind, collectionID, uid),
-	} {
-		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock(hashtext($1))`)).
-			WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
 	}
+	slices.Sort(keys)
+	mock.ExpectExec(regexp.QuoteMeta(davObjectIdentityLockQuery)).
+		WithArgs(pq.Array(keys)).WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
 // latestSchemaVersion is the version of the newest migration and the one
@@ -2587,6 +3213,9 @@ func TestDeleteMissingDAVResourceState(t *testing.T) {
 			defer db.Close()
 			st := New(db)
 			mock.ExpectBegin()
+			if kind == "event" {
+				expectMemberACLRead(mock, "/dav/calendars/7/missing")
+			}
 			table, collection := "events", "calendar_id"
 			collectionTable, lockSet := "calendars", map[string]bool{
 				"/dav":             false,
@@ -2602,6 +3231,9 @@ func TestDeleteMissingDAVResourceState(t *testing.T) {
 				}
 			}
 			expectDAVPathLocks(mock, lockSet)
+			if kind == "event" {
+				expectMemberACLRead(mock, "/dav/calendars/7/missing")
+			}
 			expectCollectionRowLock(mock, collectionTable, 7)
 			mock.ExpectQuery("SELECT .* FROM "+table+" WHERE "+collection+`=\$1 AND resource_name=\$2 FOR UPDATE`).WithArgs(int64(7), "").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 			mock.ExpectRollback()
@@ -2772,4 +3404,22 @@ func expectCreatedEventStateCleared(mock sqlmock.Sqlmock, calendarID int64, uid,
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM dav_dead_properties WHERE resource_path=$1`)).
 		WithArgs(statePath).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
+// A path lock PostgreSQL refuses to break a deadlock leaves the transaction
+// to be run again, as a state that changed under it does: the error is
+// ErrResourceStateChanged, which the write paths answer by reading again,
+// and not a server failure.
+func TestDAVPathLockDeadlockIsAResourceStateChange(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+	mock.ExpectExec(regexp.QuoteMeta(davPathLockQuery)).WillReturnError(&pq.Error{Code: "40P01", Message: "deadlock detected"})
+	err = acquireDAVPathLocks(context.Background(), db, "/dav/calendars/5")
+	var pqErr *pq.Error
+	if !errors.Is(err, ErrResourceStateChanged) || !errors.As(err, &pqErr) {
+		t.Fatalf("acquireDAVPathLocks() error = %v, want ErrResourceStateChanged wrapping the deadlock", err)
+	}
 }

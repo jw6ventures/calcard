@@ -70,25 +70,27 @@ func (s *Store) RenameCalendarAndState(ctx context.Context, userID, calendarID i
 		}
 		return s.Calendars.Update(ctx, userID, calendarID, name, current.Description, current.Timezone, color)
 	}
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, calendarCollectionLockPath(calendarID)); err != nil {
-		return err
-	}
-	var result sql.Result
-	if setColor {
-		result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, color=$2, updated_at=NOW() WHERE id=$3 AND user_id=$4`, name, color, calendarID, userID)
-	} else {
-		result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`, name, calendarID, userID)
-	}
-	if err != nil {
-		return err
-	}
-	if err := requireAffectedRow(result); err != nil {
-		return err
-	}
-	return tx.Commit()
+	collection := calendarCollectionLockPath(calendarID)
+	return runNamingLockedTx(ctx, s.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		naming, read, err := renameNamingPathsTx(ctx, tx, CollectionKindCalendar, collection, name)
+		if err != nil {
+			return err
+		}
+		if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, append(naming, collection)...); err != nil {
+			return err
+		}
+		if err := checkCollectionUnrenamedTx(ctx, tx, collection, read); err != nil {
+			return err
+		}
+		var result sql.Result
+		if setColor {
+			result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, color=$2, updated_at=NOW() WHERE id=$3 AND user_id=$4`, name, color, calendarID, userID)
+		} else {
+			result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`, name, calendarID, userID)
+		}
+		if err != nil {
+			return err
+		}
+		return requireAffectedRow(result)
+	})
 }

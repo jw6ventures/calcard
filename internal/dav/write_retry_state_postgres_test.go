@@ -306,3 +306,51 @@ func TestPostgres_RetriedWriteRefusesAReboundCollection(t *testing.T) {
 		}
 	}
 }
+
+// A PUT whose No-tag-list held against the member its Request-URI named holds
+// only while the URL names it: a rename moving the URL's collection segment
+// to another collection while the body uploads leaves the conditions about a
+// member of that one. The write must not then replace the member of the
+// collection first resolved; it is retried, finds the segment rebound, and is
+// refused 409 as a retry is that finds its collection rebound.
+func TestPostgres_ConditionalPutRefusesACollectionReboundDuringTheUpload(t *testing.T) {
+	for _, domain := range retryDomains() {
+		t.Run(domain.name, func(t *testing.T) {
+			db := newDAVPostgresStore(t)
+			user, err := db.Users.UpsertOAuthUser(t.Context(), "writer", "writer@example.test", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := domain.create(t, db, user, "work")
+			other := domain.create(t, db, user, "home")
+			h := NewDavServer(Options{Store: db})
+			target := domain.prefix + "work/x" + domain.extension
+			header := map[string]string{"Content-Type": domain.contentType}
+			if rr := serveRetryRequest(h, user, http.MethodPut, target, domain.body("x", "Seed"), header); rr.Code != http.StatusCreated {
+				t.Fatalf("seed: %d %s", rr.Code, rr.Body.String())
+			}
+			seeded, _ := domain.member(t, db, original, "x")
+
+			h = NewDavServer(Options{Store: db})
+			body := &uploadHookBody{Reader: strings.NewReader(domain.body("x", "Mine")), hook: func() {
+				if err := domain.rebind(context.Background(), db, original, other, "work"); err != nil {
+					t.Error(err)
+				}
+			}}
+			req := httptest.NewRequest(http.MethodPut, target, body)
+			req.Header.Set("Content-Type", domain.contentType)
+			req.Header.Set("If", fmt.Sprintf(`(["%s"])`, seeded))
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), user)))
+			if rr.Code != http.StatusConflict {
+				t.Fatalf("PUT across a rebinding = %d, want 409: %s", rr.Code, rr.Body.String())
+			}
+			if etag, _ := domain.member(t, db, original, "x"); etag != seeded {
+				t.Fatalf("member of the collection the URL no longer names = %q, want it untouched (%q)", etag, seeded)
+			}
+			if etag, _ := domain.member(t, db, other, "x"); etag != "" {
+				t.Fatalf("PUT created the member in the collection the URL now names")
+			}
+		})
+	}
+}

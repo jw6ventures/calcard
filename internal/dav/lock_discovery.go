@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -27,13 +26,9 @@ func (h *DavServer) lockDiscoveryForPath(ctx context.Context, resourcePath strin
 	// it does not hold the lock.
 	user, _ := auth.UserFromContext(ctx)
 
-	now := time.Now()
 	activeLocks := make([]activeLock, 0, len(locks))
 	for i := range locks {
 		lock := locks[i]
-		if lock.ExpiresAt.Before(now) {
-			continue
-		}
 		if !sameLockRoot(lock.ResourcePath, resourcePath) && lock.Depth != depthInfinity {
 			continue
 		}

@@ -15,7 +15,8 @@ import (
 func TestPostgres_DeadPropertyReadsArePagedByRows(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
-	const path, ns, count = "/dav/calendars/1", "urn:example:", 600
+	const ns, count = "urn:example:", 600
+	path := uniqueDAVCollectionPath("/dav/calendars")
 	mutations := make([]DeadPropertyMutation, count)
 	for i := range mutations {
 		mutations[i] = DeadPropertyMutation{NamespaceURI: ns, LocalName: fmt.Sprintf("p%04d", i)}
@@ -79,7 +80,7 @@ func TestPostgres_DeadPropertyReadsArePagedByRows(t *testing.T) {
 func TestPostgres_DeadPropertyReadsChargeNames(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
-	const path = "/dav/calendars/1"
+	path := uniqueDAVCollectionPath("/dav/calendars")
 	ns := "urn:example:" + strings.Repeat("n", 900)
 	var mutations []DeadPropertyMutation
 	for _, local := range []string{"a", "b", "c"} {
@@ -132,7 +133,7 @@ func TestPostgres_DeadPropertyQuotas(t *testing.T) {
 	}
 
 	t.Run("count", func(t *testing.T) {
-		const path = "/dav/calendars/1"
+		path := uniqueDAVCollectionPath("/dav/calendars")
 		mutations := make([]DeadPropertyMutation, MaxDeadPropertiesPerResource)
 		for i := range mutations {
 			mutations[i] = set(fmt.Sprintf("p%04d", i), "")
@@ -159,7 +160,7 @@ func TestPostgres_DeadPropertyQuotas(t *testing.T) {
 	})
 
 	t.Run("name", func(t *testing.T) {
-		const path = "/dav/calendars/2"
+		path := uniqueDAVCollectionPath("/dav/calendars")
 		long := strings.Repeat("l", MaxDeadPropertyNameBytes-len(ns)+1)
 		if err := s.DeadProperties.Apply(ctx, path, []DeadPropertyMutation{set("ok", "v"), set(long, "")}); !errors.Is(err, ErrDeadPropertyQuota) {
 			t.Fatalf("name of %d octets = %v, want ErrDeadPropertyQuota", len(ns)+len(long), err)
@@ -173,7 +174,7 @@ func TestPostgres_DeadPropertyQuotas(t *testing.T) {
 	})
 
 	t.Run("bytes", func(t *testing.T) {
-		const path = "/dav/calendars/3"
+		path := uniqueDAVCollectionPath("/dav/calendars")
 		half := strings.Repeat("v", MaxDeadPropertyBytesPerResource/2)
 		if err := s.DeadProperties.Apply(ctx, path, []DeadPropertyMutation{set("a", half)}); err != nil {
 			t.Fatal(err)
@@ -190,7 +191,7 @@ func TestPostgres_DeadPropertyQuotas(t *testing.T) {
 	})
 
 	t.Run("stored before the quota", func(t *testing.T) {
-		const path = "/dav/calendars/4"
+		path := uniqueDAVCollectionPath("/dav/calendars")
 		if _, err := s.pool.ExecContext(ctx, `
 INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name)
 SELECT $1, $2, 'p' || lpad(n::text, 4, '0') FROM generate_series(0, $3::int) AS n`, path, ns, MaxDeadPropertiesPerResource); err != nil {

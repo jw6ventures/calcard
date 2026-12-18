@@ -293,3 +293,11 @@ func invalidateDAVRequestState(ctx context.Context) {
 		index.markStale()
 	}
 }
+
+// invalidateRequestLocks drops the locks the request has read, so its next
+// lock decision reads them from the store again.
+func invalidateRequestLocks(ctx context.Context) {
+	if index := lockBatchIndexFromContext(ctx); index != nil {
+		index.markStale()
+	}
+}

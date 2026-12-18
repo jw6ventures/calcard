@@ -176,7 +176,7 @@ func (h *DavServer) reportACLPrincipalPropSet(w http.ResponseWriter, r *http.Req
 		http.Error(w, "invalid acl-principal-prop-set body", http.StatusBadRequest)
 		return
 	}
-	expected, err := h.aclResourceExpectation(r.Context(), user, cleanPath)
+	expected, err := h.aclResourceExpectation(r.Context(), user, cleanPath, nil)
 	if err != nil {
 		writeResourceLookupFailure(w, err)
 		return

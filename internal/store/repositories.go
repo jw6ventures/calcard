@@ -79,9 +79,7 @@ type AddressBookRepository interface {
 	ListByUser(ctx context.Context, userID int64) ([]AddressBook, error)
 	ListAccessible(ctx context.Context, userID int64) ([]AddressBook, error)
 	Create(ctx context.Context, book AddressBook) (*AddressBook, error)
-	Update(ctx context.Context, userID, id int64, name string, description *string) error
-	UpdateProperties(ctx context.Context, id int64, name string, description *string) error
-	Rename(ctx context.Context, userID, id int64, name string) error
+	UpdateProperties(ctx context.Context, id int64, displayName, description *string) error
 	Delete(ctx context.Context, userID, id int64) error
 }
 
@@ -98,7 +96,9 @@ type ContactRepository interface {
 	ListMetadataForBookPageAfter(ctx context.Context, addressBookID, afterID int64, limit int) ([]Contact, error)
 	ListForBookFiltered(ctx context.Context, addressBookID int64, f ContactFilter) ([]Contact, error)
 	ListForBookPaginated(ctx context.Context, addressBookID int64, limit, offset int) (*PaginatedResult[Contact], error)
-	ListByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]Contact, error)
+	// ListMetadataByUIDs reads the contacts holding the UIDs, as
+	// ListMetadataForBookPageAfter reads them: without their bodies.
+	ListMetadataByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]Contact, error)
 	// ListChangesAfter reads up to limit changes of the address book's change
 	// stream following after, from one snapshot; tombstones are read only when
 	// removals is set. Members are read as ListMetadataForBookPageAfter reads
@@ -160,7 +160,10 @@ type SessionRepository interface {
 	DeleteExpired(ctx context.Context) (int64, error)
 }
 
-// LockRepository handles WebDAV lock storage.
+// LockRepository handles WebDAV lock storage. It judges lock expiry by its own
+// clock: its lookups return only the locks active by it, and a lock created
+// with a zero ExpiresAt, or refreshed with a zero newExpiry, expires its
+// timeout in seconds from it.
 type LockRepository interface {
 	Create(ctx context.Context, lock Lock) (*Lock, error)
 	GetByToken(ctx context.Context, token string) (*Lock, error)

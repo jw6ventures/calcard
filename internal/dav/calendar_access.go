@@ -3,7 +3,6 @@ package dav
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -306,53 +305,27 @@ func (h *DavServer) loadCalendar(ctx context.Context, user *store.User, id int64
 	return h.loadCalendarWithAnyPrivilege(ctx, user, id, collectionResourcePath(calendarPrefix, id))
 }
 
-// calendarSegmentBinding ranks how a non-numeric collection segment names a
-// calendar, strongest first.
-type calendarSegmentBinding int
-
-const (
-	bindingOwnSlug calendarSegmentBinding = iota
-	bindingOwnName
-	bindingSharedSlug
-	bindingSharedName
-	bindingNone
-)
-
-func segmentBinding(user *store.User, cal store.CalendarAccess, segment string) calendarSegmentBinding {
-	own := user != nil && cal.UserID == user.ID
-	switch {
-	case cal.Slug != nil && *cal.Slug == strings.ToLower(segment) && own:
-		return bindingOwnSlug
-	case cal.Name == segment && own:
-		return bindingOwnName
-	case cal.Slug != nil && *cal.Slug == strings.ToLower(segment):
-		return bindingSharedSlug
-	case cal.Name == segment:
-		return bindingSharedName
-	}
-	return bindingNone
-}
-
-// loadCalendarByName resolves a non-numeric collection segment. A slug is the
-// URL a client bound by MKCALENDAR (RFC 4791 §5.3.1), so it outranks any
-// display name, and the user's own calendars outrank those shared with them:
-// neither a later displayname nor someone else's share can take a URL away
-// from the calendar it names. Only two calendars bound equally strongly make
-// the segment ambiguous.
+// loadCalendarByName resolves a non-numeric collection segment by the
+// ranking store.BindCalendarSegment gives each calendar user can reach, which
+// the store resolves it by again for a write relying on it: neither a later
+// displayname nor someone else's share can take a URL away from the calendar
+// it names. Only two calendars bound equally strongly make the segment
+// ambiguous.
 func (h *DavServer) loadCalendarByName(ctx context.Context, user *store.User, name string) (*store.CalendarAccess, error) {
 	accessible, err := h.accessibleCalendars(ctx, user)
 	if err != nil {
 		return nil, err
 	}
 	var match *store.CalendarAccess
-	best, ambiguous := bindingNone, false
+	best, ambiguous := store.CalendarUnbound, false
 	for i := range accessible {
-		binding := segmentBinding(user, accessible[i], name)
+		own := user != nil && accessible[i].UserID == user.ID
+		binding := store.BindCalendarSegment(own, accessible[i].Slug, accessible[i].Name, name)
 		switch {
 		case binding < best:
 			candidate := accessible[i]
 			match, best, ambiguous = &candidate, binding, false
-		case binding == best && binding != bindingNone:
+		case binding == best && binding != store.CalendarUnbound:
 			ambiguous = true
 		}
 	}

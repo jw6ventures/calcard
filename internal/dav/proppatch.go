@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"strings"
+	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
+	"github.com/jw6ventures/calcard/internal/httpcond"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -50,20 +53,28 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 	if refusedMemberName(w, target) {
 		return
 	}
-	if !h.requireRequestPreconditions(w, r) {
-		return
-	}
 	// The privilege and the locks a PROPPATCH needs do not depend on its
 	// body, so they are checked before the body is read: a client that may
 	// not write is refused before it is invited (100 Continue) to send it,
 	// and before it holds any of the buffered-body budget. The update
 	// checks both again as it writes.
-	if err := h.authorizeProppatch(r.Context(), user, cleanPath, target); err != nil {
+	collectionID, err := h.authorizeProppatch(r.Context(), user, cleanPath, target)
+	if err != nil {
 		h.writeProppatchError(w, cleanPath, err)
 		return
 	}
 	if !h.requireLock(w, r, cleanPath) {
 		return
+	}
+	// RFC 9110 §13.2.1 evaluates the preconditions before the request
+	// content, so a request they fail is refused before its body is
+	// uploaded. Each attempt evaluates them again, against the state it
+	// writes over.
+	if preconditionsPresent(r) {
+		if err := h.checkProppatchPreconditions(r, user, cleanPath, target, collectionID); err != nil {
+			h.writeProppatchError(w, cleanPath, err)
+			return
+		}
 	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
@@ -75,38 +86,38 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid PROPPATCH body", http.StatusBadRequest)
 		return
 	}
-	// The checks above read the collection before the body was uploaded;
-	// another client may have changed it meanwhile -- renamed it, or bound
-	// its name to another collection. Each attempt re-reads it, rather than
-	// the request's cached copy, and builds the lock preconditions the
-	// transaction checks from that same reading, so the update neither
-	// writes back the properties held before nor checks the locks of a
-	// collection other than the one it writes.
-	invalidateDAVRequestState(r.Context())
-	h.proppatchWithRetry(w, r, user, cleanPath, target, &request, maxResourceStateRetries)
+	h.proppatchWithRetry(w, r, user, cleanPath, collectionID, &request, maxResourceStateRetries)
 }
 
 // proppatchWithRetry applies request once and, when the store reports the
 // state it read changed, re-reads and applies it again until retries are
 // spent.
-func (h *DavServer) proppatchWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, target davTarget, request *proppatchRequest, retries int) {
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, cleanPath)
-	if !ok {
+//
+// The checks before the upload read the collection and member before the
+// body arrived; another client may have changed them meanwhile, as it may
+// between an attempt's reading and the store's commit. Each attempt therefore
+// resolves the Request-URI afresh -- the member it names may now be another
+// one -- and from that one resolution authorizes the update, admits it past
+// the locks, evaluates the preconditions and builds the store's guard, so
+// the update is never authorized for one member and written over another.
+// The collection stays the one collectionID first resolved, as retriedMember
+// keeps it.
+func (h *DavServer) proppatchWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, collectionID int64, request *proppatchRequest, retries int) {
+	if err := h.invalidateRequestResolution(r); err != nil {
+		writeServerFailure(w, err, "failed to resolve resource")
 		return
 	}
+	target := parsedDAVTarget(r.Context(), cleanPath)
 	var responses []response
 	var err error
 	switch target.Domain {
 	case davPathCalendar:
-		responses, err = h.proppatchCalendar(r.Context(), user, cleanPath, target, request, lockPreconditions)
+		responses, err = h.proppatchCalendar(r, user, cleanPath, target, collectionID, request)
 	case davPathAddressBook:
-		responses, err = h.proppatchAddressBook(r.Context(), user, cleanPath, target, request, lockPreconditions)
+		responses, err = h.proppatchAddressBook(r, user, cleanPath, target, collectionID, request)
 	}
 	if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
-		// The member or its ACL changed after this attempt read them; the next
-		// one re-reads both instead of the request's cached copies.
-		invalidateDAVRequestState(r.Context())
-		h.proppatchWithRetry(w, r, user, cleanPath, target, request, retries-1)
+		h.proppatchWithRetry(w, r, user, cleanPath, collectionID, request, retries-1)
 		return
 	}
 	if err != nil {
@@ -121,6 +132,25 @@ func (h *DavServer) proppatchWithRetry(w http.ResponseWriter, r *http.Request, u
 	setCollectionContentLocation(w, r)
 	writeMultiStatus(w, newMultistatus(responses, ""))
 }
+
+// admitProppatch decides, before an attempt's preconditions are evaluated,
+// whether the locks on href let the update through, and returns the lock
+// preconditions the store checks again as it writes.
+func (h *DavServer) admitProppatch(r *http.Request, href string) ([]store.LockPrecondition, error) {
+	allowed, err := h.checkLocks(r, href)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, store.ErrLockConflict
+	}
+	return h.lockPreconditions(r, href)
+}
+
+// errProppatchCollectionRebound reports that the Request-URI's collection
+// segment names another collection than the one the request was first
+// authorized against; see retriedMember.
+var errProppatchCollectionRebound = errors.New("collection changed while writing; retry the request")
 
 // proppatchPaths is the canonical path of the resource href names and the
 // request path its privileges are decided at.
@@ -165,45 +195,141 @@ func (h *DavServer) writablePropertiesAddressBook(ctx context.Context, user *sto
 
 // authorizeProppatch checks, before a PROPPATCH body is read, that user holds
 // DAV:write-properties on the resource href names, as proppatchCalendar and
-// proppatchAddressBook check it again when they write. The birthday
-// calendar is let through: its refusal names the properties the body sets.
-func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, href string, target davTarget) error {
+// proppatchAddressBook check it again when they write, and returns the
+// collection href resolves to. The birthday calendar is let through: its
+// refusal names the properties the body sets.
+func (h *DavServer) authorizeProppatch(ctx context.Context, user *store.User, href string, target davTarget) (int64, error) {
 	switch target.Domain {
 	case davPathCalendar:
 		calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if calendarID == birthdayCalendarID {
-			return nil
+			return calendarID, nil
 		}
 		if !ok {
-			return store.ErrNotFound
+			return 0, store.ErrNotFound
 		}
 		_, requestPath, err := h.proppatchPaths(ctx, user, href)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := h.writablePropertiesCalendar(ctx, user, calendarID, requestPath); err != nil {
-			return err
+			return 0, err
 		}
+		return calendarID, nil
 	case davPathAddressBook:
 		bookID, ok, err := h.resolveAddressBookID(ctx, user, target.CollectionSegment)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !ok {
-			return store.ErrNotFound
+			return 0, store.ErrNotFound
 		}
 		_, requestPath, err := h.proppatchPaths(ctx, user, href)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := h.writablePropertiesAddressBook(ctx, user, bookID, requestPath); err != nil {
+			return 0, err
+		}
+		return bookID, nil
+	}
+	return 0, nil
+}
+
+// errProppatchPreconditionFailed reports that a PROPPATCH's preconditions do
+// not hold against the state an attempt read.
+var errProppatchPreconditionFailed = errors.New("precondition failed")
+
+// checkProppatchPreconditions evaluates r's preconditions before its body is
+// read, against the resource as an attempt to write it reads it. The
+// birthday calendar, whose properties no PROPPATCH changes, is read as for a
+// read of it.
+func (h *DavServer) checkProppatchPreconditions(r *http.Request, user *store.User, href string, target davTarget, collectionID int64) error {
+	ctx := r.Context()
+	if target.Domain == davPathAddressBook {
+		patch, err := h.loadAddressBookPatch(ctx, user, href, target, collectionID)
+		if err != nil {
 			return err
 		}
+		_, err = h.requireProppatchPreconditions(r, user, href, target, patch.bookID, patch.requestURI())
+		return err
 	}
-	return nil
+	patch, err := h.loadCalendarPatch(ctx, user, href, target, collectionID)
+	if err != nil {
+		return err
+	}
+	if patch.calendarID != birthdayCalendarID {
+		_, err = h.requireProppatchPreconditions(r, user, href, target, patch.calendarID, patch.requestURI())
+		return err
+	}
+	requestURI, err := h.readableValidators(ctx, user, href)
+	if err != nil {
+		return err
+	}
+	if !requestURI.Exists {
+		return store.ErrNotFound
+	}
+	_, err = h.proppatchPreconditionsHold(r, requestURI)
+	return err
+}
+
+// requireProppatchPreconditions evaluates r's preconditions against
+// requestURI, the state of the resource href names as one attempt read it:
+// the state the update is written from and the store's guard is built from.
+// Evaluated against any earlier reading, such as the one made before the
+// body was uploaded or by an attempt that lost a race, they could carry the
+// update over a change they never named.
+//
+// RFC 3744 grants DAV:write-properties apart from DAV:read, and a requester
+// who may change the properties without reading the resource evaluates them
+// against its concealed state (RFC 4918 §20.7): it exists, as an
+// unconditional PROPPATCH of it would tell them, but no entity tag or sync
+// token they name matches, nor the token of another principal's lock.
+//
+// It returns the If header list that held, whose lock tokens the attempt's
+// write has the store require.
+func (h *DavServer) requireProppatchPreconditions(r *http.Request, user *store.User, href string, target davTarget, collectionID int64, requestURI resourceValidators) (heldIfList, error) {
+	readable, err := h.canReadProppatchTarget(r.Context(), user, href, target, collectionID)
+	if err != nil {
+		return heldIfList{}, err
+	}
+	if !readable {
+		requestURI = requestURI.concealed()
+	}
+	return h.proppatchPreconditionsHold(r, requestURI)
+}
+
+func (h *DavServer) proppatchPreconditionsHold(r *http.Request, requestURI resourceValidators) (heldIfList, error) {
+	result, held, err := h.evaluatePreconditions(r, requestURI, true)
+	if err != nil {
+		return heldIfList{}, err
+	}
+	if result != httpcond.Proceed {
+		return heldIfList{}, errProppatchPreconditionFailed
+	}
+	return held, nil
+}
+
+// canReadProppatchTarget reports whether user may read the resource href
+// names in the collection collectionID, decided as readableValidators
+// decides it.
+func (h *DavServer) canReadProppatchTarget(ctx context.Context, user *store.User, href string, target davTarget, collectionID int64) (bool, error) {
+	if target.Resource {
+		return h.canReadObjectAt(ctx, user, href)
+	}
+	var err error
+	if target.Domain == davPathCalendar {
+		_, err = h.loadCalendarWithPrivilege(ctx, user, collectionID, href, "read")
+	} else {
+		_, err = h.loadAddressBookWithPrivilege(ctx, user, collectionID, href, "read")
+	}
+	if isPrivilegeRefusal(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // writeProppatchError answers a PROPPATCH that failed with err.
@@ -212,7 +338,11 @@ func (h *DavServer) writeProppatchError(w http.ResponseWriter, cleanPath string,
 		writeLocked(w)
 		return
 	}
-	if errors.Is(err, store.ErrResourceStateChanged) {
+	if errors.Is(err, errProppatchPreconditionFailed) {
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
+	if errors.Is(err, store.ErrResourceStateChanged) || errors.Is(err, errProppatchCollectionRebound) {
 		http.Error(w, "resource changed while writing; retry the request", http.StatusConflict)
 		return
 	}
@@ -255,8 +385,10 @@ func (s calendarPatchState) properties() store.CalendarProperties {
 	}
 }
 
+// addressBookPatchState is what a PROPPATCH sets of an address book: its
+// display name, never its name, which is the URL segment it answers at.
 type addressBookPatchState struct {
-	name        string
+	displayName *string
 	description *string
 }
 
@@ -328,51 +460,105 @@ func finishProppatch(ctx context.Context, href string, preflight proppatchPrefli
 	}
 }
 
-func (h *DavServer) proppatchCalendar(ctx context.Context, user *store.User, href string, target davTarget, request *proppatchRequest, lockPreconditions []store.LockPrecondition) ([]response, error) {
+// calendarPatch is what one PROPPATCH attempt on a calendar or its member
+// reads before it writes: the calendar, under DAV:write-properties, and the
+// member the Request-URI names. The update is written from it, the store's
+// guard is built from it, and the preconditions are evaluated against it.
+type calendarPatch struct {
+	calendarID    int64
+	canonicalPath string
+	aclGuard      *store.ACLGuard
+	cal           *store.CalendarAccess
+	event         *store.Event
+}
+
+// loadCalendarPatch reads the calendar patch of the resource href names; of
+// the birthday calendar, whose properties no PROPPATCH changes, only its ID.
+// href's collection must still be collectionID.
+func (h *DavServer) loadCalendarPatch(ctx context.Context, user *store.User, href string, target davTarget, collectionID int64) (calendarPatch, error) {
 	calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
 	if err != nil {
-		return nil, err
+		return calendarPatch{}, err
 	}
-	if !ok || calendarID == birthdayCalendarID {
-		if calendarID == birthdayCalendarID {
-			return forbiddenProppatchResponse(href, requestedProppatchPropertyNames(request)), nil
-		}
-		return nil, store.ErrNotFound
+	if !ok && calendarID != birthdayCalendarID {
+		return calendarPatch{}, store.ErrNotFound
+	}
+	if calendarID != collectionID {
+		return calendarPatch{}, errProppatchCollectionRebound
+	}
+	if calendarID == birthdayCalendarID {
+		return calendarPatch{calendarID: calendarID}, nil
 	}
 	canonicalPath, requestPath, err := h.proppatchPaths(ctx, user, href)
 	if err != nil {
-		return nil, err
+		return calendarPatch{}, err
 	}
 	aclGuard, err := h.aclGuard(ctx, user, requestPath)
 	if err != nil {
-		return nil, err
+		return calendarPatch{}, err
 	}
 	cal, err := h.writablePropertiesCalendar(ctx, user, calendarID, requestPath)
 	if err != nil {
+		return calendarPatch{}, err
+	}
+	patch := calendarPatch{calendarID: calendarID, canonicalPath: canonicalPath, aclGuard: aclGuard, cal: cal}
+	if target.Resource {
+		patch.event, err = h.store.Events.GetByResourceName(ctx, calendarID, target.ResourceName)
+		if err != nil {
+			return calendarPatch{}, err
+		}
+		if patch.event == nil {
+			return calendarPatch{}, store.ErrNotFound
+		}
+	}
+	return patch, nil
+}
+
+// requestURI is the state of the resource the Request-URI names as p read it.
+func (p calendarPatch) requestURI() resourceValidators {
+	if p.event != nil {
+		return eventValidators(p.event)
+	}
+	return collectionValidators(buildSyncToken(syncKindCalendar, p.cal.ID, p.cal.UpdatedAt))
+}
+
+func (h *DavServer) proppatchCalendar(r *http.Request, user *store.User, href string, target davTarget, collectionID int64, request *proppatchRequest) ([]response, error) {
+	ctx := r.Context()
+	patch, err := h.loadCalendarPatch(ctx, user, href, target, collectionID)
+	if err != nil {
 		return nil, err
 	}
-	var event *store.Event
-	if target.Resource {
-		event, err = h.store.Events.GetByResourceName(ctx, calendarID, target.ResourceName)
+	lockPreconditions, err := h.admitProppatch(r, href)
+	if err != nil {
+		return nil, err
+	}
+	if patch.calendarID == birthdayCalendarID {
+		return forbiddenProppatchResponse(href, requestedProppatchPropertyNames(request)), nil
+	}
+	if preconditionsPresent(r) {
+		held, err := h.requireProppatchPreconditions(r, user, href, target, patch.calendarID, patch.requestURI())
 		if err != nil {
 			return nil, err
 		}
-		if event == nil {
-			return nil, store.ErrNotFound
-		}
+		lockPreconditions = held.require(lockPreconditions)
 	}
 
+	cal := patch.cal
 	state := calendarPatchState{name: cal.Name, description: cal.Description, descriptionLang: cal.DescriptionLang, timezone: cal.Timezone, color: cal.Color}
 	preflight := preflightCalendarPatch(request, target.Resource, &state)
 	if len(preflight.failures) != 0 {
 		return failedProppatchResponse(href, preflight), nil
 	}
 	if target.Resource {
-		expected := store.EventDAVResourceState(event)
-		expected.ACL = aclGuard
-		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindCalendar, calendarID, expected, canonicalPath, preflight.dead, lockPreconditions)
+		// The store re-checks the modification date If-Unmodified-Since was
+		// evaluated against, which content and entity tag alone do not pin.
+		expected := store.EventDAVResourceState(patch.event)
+		expected.LastModified = patch.event.LastModified
+		expected.ACL = patch.aclGuard
+		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindCalendar, patch.calendarID, expected, patch.canonicalPath, preflight.dead, lockPreconditions)
 	} else {
-		err = h.store.PatchCalendarProperties(ctx, calendarID, state.properties(), canonicalPath, preflight.dead, lockPreconditions, aclGuard)
+		base := store.CalendarPatchBase{Properties: cal.Properties(), UpdatedAt: collectionStatePin(r, cal.UpdatedAt)}
+		err = h.store.PatchCalendarProperties(ctx, patch.calendarID, base, state.properties(), patch.canonicalPath, preflight.dead, lockPreconditions, patch.aclGuard)
 	}
 	return finishProppatch(ctx, href, preflight, err)
 }
@@ -434,50 +620,103 @@ func applyCalendarLivePatch(state *calendarPatchState, kind string, property pro
 	return 0
 }
 
-func (h *DavServer) proppatchAddressBook(ctx context.Context, user *store.User, href string, target davTarget, request *proppatchRequest, lockPreconditions []store.LockPrecondition) ([]response, error) {
+// addressBookPatch is calendarPatch for an address book or its member.
+type addressBookPatch struct {
+	bookID        int64
+	canonicalPath string
+	aclGuard      *store.ACLGuard
+	book          *store.AddressBook
+	contact       *store.Contact
+}
+
+func (h *DavServer) loadAddressBookPatch(ctx context.Context, user *store.User, href string, target davTarget, collectionID int64) (addressBookPatch, error) {
 	bookID, ok, err := h.resolveAddressBookID(ctx, user, target.CollectionSegment)
 	if err != nil {
-		return nil, err
+		return addressBookPatch{}, err
 	}
 	if !ok {
-		return nil, store.ErrNotFound
+		return addressBookPatch{}, store.ErrNotFound
+	}
+	if bookID != collectionID {
+		return addressBookPatch{}, errProppatchCollectionRebound
 	}
 	canonicalPath, requestPath, err := h.proppatchPaths(ctx, user, href)
 	if err != nil {
-		return nil, err
+		return addressBookPatch{}, err
 	}
 	aclGuard, err := h.aclGuard(ctx, user, requestPath)
 	if err != nil {
-		return nil, err
+		return addressBookPatch{}, err
 	}
 	book, err := h.writablePropertiesAddressBook(ctx, user, bookID, requestPath)
 	if err != nil {
+		return addressBookPatch{}, err
+	}
+	patch := addressBookPatch{bookID: bookID, canonicalPath: canonicalPath, aclGuard: aclGuard, book: book}
+	if target.Resource {
+		patch.contact, err = h.store.Contacts.GetByResourceName(ctx, bookID, target.ResourceName)
+		if err != nil {
+			return addressBookPatch{}, err
+		}
+		if patch.contact == nil {
+			return addressBookPatch{}, store.ErrNotFound
+		}
+	}
+	return patch, nil
+}
+
+func (p addressBookPatch) requestURI() resourceValidators {
+	if p.contact != nil {
+		return contactValidators(p.contact)
+	}
+	return collectionValidators(buildSyncToken(syncKindAddressBook, p.book.ID, p.book.UpdatedAt))
+}
+
+func (h *DavServer) proppatchAddressBook(r *http.Request, user *store.User, href string, target davTarget, collectionID int64, request *proppatchRequest) ([]response, error) {
+	ctx := r.Context()
+	patch, err := h.loadAddressBookPatch(ctx, user, href, target, collectionID)
+	if err != nil {
 		return nil, err
 	}
-	var contact *store.Contact
-	if target.Resource {
-		contact, err = h.store.Contacts.GetByResourceName(ctx, bookID, target.ResourceName)
+	lockPreconditions, err := h.admitProppatch(r, href)
+	if err != nil {
+		return nil, err
+	}
+	if preconditionsPresent(r) {
+		held, err := h.requireProppatchPreconditions(r, user, href, target, patch.bookID, patch.requestURI())
 		if err != nil {
 			return nil, err
 		}
-		if contact == nil {
-			return nil, store.ErrNotFound
-		}
+		lockPreconditions = held.require(lockPreconditions)
 	}
 
-	state := addressBookPatchState{name: book.Name, description: book.Description}
+	state := addressBookPatchState{displayName: patch.book.DisplayName, description: patch.book.Description}
 	preflight := preflightAddressBookPatch(request, target.Resource, &state)
 	if len(preflight.failures) != 0 {
 		return failedProppatchResponse(href, preflight), nil
 	}
 	if target.Resource {
-		expected := store.ContactDAVResourceState(contact)
-		expected.ACL = aclGuard
-		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindAddressBook, bookID, expected, canonicalPath, preflight.dead, lockPreconditions)
+		expected := store.ContactDAVResourceState(patch.contact)
+		expected.LastModified = patch.contact.LastModified
+		expected.ACL = patch.aclGuard
+		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindAddressBook, patch.bookID, expected, patch.canonicalPath, preflight.dead, lockPreconditions)
 	} else {
-		err = h.store.PatchAddressBookProperties(ctx, bookID, state.name, state.description, canonicalPath, preflight.dead, lockPreconditions, aclGuard)
+		base := store.AddressBookPatchBase{DisplayName: patch.book.DisplayName, Description: patch.book.Description, UpdatedAt: collectionStatePin(r, patch.book.UpdatedAt)}
+		err = h.store.PatchAddressBookProperties(ctx, patch.bookID, base, state.displayName, state.description, patch.canonicalPath, preflight.dead, lockPreconditions, patch.aclGuard)
 	}
 	return finishProppatch(ctx, href, preflight, err)
+}
+
+// collectionStatePin is the updated_at a collection PROPPATCH holds the
+// collection to: the one its sync token and modification date were read
+// from when r's preconditions were evaluated against them, and none
+// otherwise, so that member writes -- which move updated_at but no property
+// the patch writes back -- do not fail a PROPPATCH that relies on neither.
+func collectionStatePin(r *http.Request, updatedAt time.Time) *time.Time {
+	if !preconditionsPresent(r) {
+		return nil
+	}
+	return &updatedAt
 }
 
 func preflightAddressBookPatch(request *proppatchRequest, object bool, state *addressBookPatchState) proppatchPreflight {
@@ -504,10 +743,16 @@ func preflightAddressBookPatch(request *proppatchRequest, object bool, state *ad
 func applyAddressBookLivePatch(state *addressBookPatchState, kind string, property proppatchProperty, remove bool) int {
 	switch kind {
 	case "displayname":
-		if remove || property.HasElement || property.Text == "" {
+		// Removing the display name shows the book by its name, the URL
+		// segment it answers at, which it keeps.
+		switch {
+		case remove:
+			state.displayName = nil
+		case property.HasElement || strings.TrimSpace(property.Text) == "":
 			return http.StatusConflict
+		default:
+			state.displayName = stringPtr(property.Text)
 		}
-		state.name = property.Text
 	case "addressbook-description":
 		if property.HasElement {
 			return http.StatusConflict

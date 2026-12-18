@@ -108,6 +108,31 @@ type CalendarProperties struct {
 	Color           *string
 }
 
+// Properties is the calendar's mutable live-property set.
+func (c Calendar) Properties() CalendarProperties {
+	return CalendarProperties{Name: c.Name, Description: c.Description, DescriptionLang: c.DescriptionLang, Timezone: c.Timezone, Color: c.Color}
+}
+
+// CalendarPatchBase is the calendar state a property patch was derived from.
+// The patch writes its properties back only while Properties are still the
+// stored ones, so it never reverts a property write committed meanwhile; a
+// member write leaves them alone. UpdatedAt, when set, pins the whole
+// calendar as well, as a request whose preconditions were evaluated against
+// its sync token or modification date needs: any write moving it, a member's
+// included, fails the patch.
+type CalendarPatchBase struct {
+	Properties CalendarProperties
+	UpdatedAt  *time.Time
+}
+
+// AddressBookPatchBase is CalendarPatchBase for an address book's display
+// name and description.
+type AddressBookPatchBase struct {
+	DisplayName *string
+	Description *string
+	UpdatedAt   *time.Time
+}
+
 // CalendarPrivileges captures the effective collection privileges available to the current user.
 type CalendarPrivileges struct {
 	Read            bool `json:"read"`
@@ -263,15 +288,28 @@ func (f EventFilter) HasPredicate() bool {
 		f.Title != "" || f.Description != "" || f.Location != "" || f.Query != ""
 }
 
-// AddressBook belongs to a user for CardDAV.
+// AddressBook belongs to a user for CardDAV. Name is its identity: the URL
+// segment it answers at, unique per user. DisplayName is the label a client
+// gave it (DAV:displayname), stored apart from Name so that setting it never
+// moves the book; nil when none was given.
 type AddressBook struct {
 	ID          int64
 	UserID      int64
 	Name        string
+	DisplayName *string
 	Description *string
 	CTag        int64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+// Label is the name the book is shown by: its display name, or its name
+// when it has none.
+func (b AddressBook) Label() string {
+	if b.DisplayName != nil {
+		return *b.DisplayName
+	}
+	return b.Name
 }
 
 // MaxIdentifierOctets bounds a UID or resource name. Both are keys of unique
@@ -384,14 +422,135 @@ type Lock struct {
 	ExpectedCollection    string
 	ExpectedCollectionID  int64
 	ExpectedResourceState *DAVResourceState
+	// ExpectedAbsentMember is a member name that would take the Request-URI
+	// from the resource it resolved to: the URL's own name when it resolved
+	// to a legacy member stored under another, or its legacy name when it
+	// names an absent member. The URL names the lock's resource only while
+	// no member of ExpectedCollectionID has this name.
+	ExpectedAbsentMember string
 }
 
 // LockPrecondition captures one write target whose active locks must be
 // satisfied inside the same transaction that performs the write.
+//
+// RequiredTokens are lock tokens a request's If header held through (RFC 4918
+// §10.4): each must still name an active lock whose scope includes
+// ResourcePath, read through LookupPaths, or the write fails with
+// ErrLockTokenWithdrawn and writes nothing. They may name other principals'
+// locks: they never let a write through a lock, only keep one from committing
+// once a lock its header relied on is gone. ForbiddenTokens are the tokens
+// the list held through by ruling them out with Not: the write fails the same
+// way once one of them names such a lock, as one moved onto the resource does.
+// A nonzero ForbiddenOwner restricts that to the locks of that user, the only
+// ones the list could match on a resource whose other locks are concealed
+// from the requester.
+//
+// A ReadOnly precondition is about a resource the request relied on rather
+// than one it writes (NewLockTokenRequirement): the transaction holds its path
+// shared, against the exclusive path lock an UNLOCK of a lock covering it
+// takes, and the write-lock rules do not apply to it, so no lock on it refuses
+// the write.
+//
+// StatePin, when set, is the state of the resource at ResourcePath that the
+// If header list matched besides its lock tokens: the write fails with
+// ErrLockTokenWithdrawn once that state has changed, as it does when one of
+// RequiredTokens is withdrawn. The transaction's shared hold on the path, and
+// on the address books a derived state is pinned through, keeps any DAV write
+// to them, which holds its collection exclusively, from changing it before
+// the commit.
+//
+// Binding, when set, is how the URL the If header list was evaluated
+// against, its tag or the Request-URI, named the resource at ResourcePath:
+// the write fails the same way once that URL names another resource, or
+// none, unless both are concealed from the requester alike
+// (URLBinding.Concealed).
+//
+// Visibility, when set, is whether the requester could read the resource at
+// ResourcePath as the list was evaluated: the write fails the same way once
+// an ACL change committed since decides otherwise.
 type LockPrecondition struct {
-	ResourcePath string
-	LookupPaths  []string
-	Tokens       []string
+	ResourcePath    string
+	LookupPaths     []string
+	Tokens          []string
+	RequiredTokens  []string
+	ForbiddenTokens []string
+	ForbiddenOwner  int64
+	ReadOnly        bool
+	StatePin        *ResourceStatePin
+	Binding         *URLBinding
+	Visibility      *VisibilityPin
+}
+
+// URLBinding is how a URL named a calendar or address book, or a member of
+// one, for UserID. A collection segment that is not an ID names a collection
+// by slug or name, and a member segment can reach a member stored under a
+// legacy name while none has its own, so a collection renamed, another taking
+// the segment, or a member created under the URL's own name or removed from
+// it leaves the URL naming another resource than the one an If header list
+// was evaluated against.
+type URLBinding struct {
+	// Kind is CollectionKindCalendar or CollectionKindAddressBook.
+	Kind   string
+	UserID int64
+	// Segment is the URL's collection segment when it is not an ID, and
+	// CollectionID the collection it named, 0 for none. An empty Segment
+	// leaves the collection unchecked.
+	Segment      string
+	CollectionID int64
+	// MemberNames are the stored names the URL's member segment reaches, in
+	// the order they are tried, and Member the one it named: the first of them
+	// a member is stored under, or MemberFallback when none is. Empty when the
+	// URL names a collection or its member segment has no legacy reading.
+	MemberNames    []string
+	MemberFallback string
+	Member         string
+	// Concealed, when set, records that the requester could not read Member
+	// and that the list matched only entity tags of it, which no member
+	// concealed from them matches: for each other name of MemberNames and
+	// MemberFallback, a pin that they may not read what is stored under it
+	// either. The URL naming one of those still holds while its pin does: a
+	// change from one concealed member to another is state RFC 3744 §3.1 keeps
+	// from the requester, which the write must not reveal by failing. A name
+	// without a pin fails as for an unset Concealed.
+	Concealed map[string]*VisibilityPin
+}
+
+// ResourceStatePin is the state of a resource an If header list held through
+// besides its locks (RFC 4918 §10.4.4): a member's entity tag, or a
+// collection's sync token (RFC 6578 §5), pinned as the updated_at it is
+// spelled from. Which one applies follows from the canonical path pinned; the
+// zero value of either pins nothing.
+//
+// NotETags are the entity tags the list ruled out with Not, which the member
+// must still not carry: a stored entity tag is a digest of the stored octets,
+// so writing earlier octets again restores an earlier tag. A sync token ruled
+// out needs no pin, as a collection's updated_at only moves forward.
+//
+// AddressBooks pins instead the state a generated resource is derived from,
+// the birthday calendar or one of its members, which has none of its own.
+type ResourceStatePin struct {
+	ETag         string
+	UpdatedAt    time.Time
+	NotETags     []string
+	AddressBooks *AddressBooksState
+}
+
+// AddressBooksState is the state of every address book of a user, and the
+// UTC year, both of which the birthday calendar is generated from: a book's
+// ctag counts each insert, update and delete of its contacts, so the state
+// stays only while none of them changes, no book is added or removed, and the
+// year has not turned.
+type AddressBooksState struct {
+	UserID int64
+	Year   int
+	Books  []AddressBookVersion
+}
+
+// AddressBookVersion is one address book's state within AddressBooksState.
+type AddressBookVersion struct {
+	ID        int64
+	CTag      int64
+	UpdatedAt time.Time
 }
 
 // ACLEntry represents a single access control entry (RFC 3744).

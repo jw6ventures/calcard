@@ -34,7 +34,8 @@ func TestPutToACollectionIsMethodNotAllowed(t *testing.T) {
 			if rr.Code != http.StatusMethodNotAllowed {
 				t.Fatalf("PUT %s = %d, want 405; body: %s", tt.target, rr.Code, rr.Body.String())
 			}
-			if got, want := rr.Header().Get("Allow"), h.allowHeaderForPath(cleanDAVPath(tt.target)); got != want || got == "" {
+			options := serve(h, &store.User{ID: 1}, newDAVRequest(http.MethodOptions, tt.target, nil, nil))
+			if got, want := rr.Header().Get("Allow"), options.Header().Get("Allow"); got != want || got == "" {
 				t.Errorf("Allow = %q, want %q as OPTIONS answers", got, want)
 			}
 			if len(events.events) != 0 || len(contacts.contacts) != 0 {

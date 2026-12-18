@@ -28,34 +28,8 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 	if refusedMemberName(w, parsedDAVTarget(r.Context(), cleanPath)) {
 		return
 	}
-	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
-	if err != nil {
-		writeResolutionError(w, err, "failed to resolve path")
-		return
-	}
-	if isProtectedVirtualDAVRoot(canonicalPath) {
-		writeDAVError(w, http.StatusForbidden, conditionNoProtectedACEConflict)
-		return
-	}
-	expected, err := h.aclResourceExpectation(r.Context(), user, cleanPath)
-	if err != nil {
-		writeResourceLookupFailure(w, err)
-		return
-	}
-
-	refusal, err := h.aclWriteRefusal(r.Context(), user, cleanPath, canonicalPath, expected)
-	if err != nil {
-		writeServerFailure(w, err, "failed to evaluate ACL")
-		return
-	}
-	if refusal != nil {
-		_ = writePrivilegeRequirementError(w, refusal)
-		return
-	}
-	if !h.requireLock(w, r, cleanPath) {
-		return
-	}
-	if !h.requireRequestPreconditions(w, r) {
+	attempt, ok := h.authorizeACL(w, r, user, cleanPath, nil)
+	if !ok {
 		return
 	}
 
@@ -70,13 +44,77 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid ACL request", http.StatusBadRequest)
 		return
 	}
+	h.setACLWithRetry(w, r, user, cleanPath, req, attempt, maxResourceStateRetries)
+}
 
-	ownerPrincipal, err := h.ownerPrincipalForPath(r.Context(), user, canonicalPath)
+// aclAttempt is what an ACL request reads, before it writes, of the resource
+// the Request-URI names: its canonical path, the state the write is
+// authorized against, and the If header list its preconditions held through.
+type aclAttempt struct {
+	canonicalPath string
+	expected      store.ACLResourceExpectation
+	held          heldIfList
+}
+
+// authorizeACL reads the ACL request's attempt, checking DAV:write-acl, the
+// Request-URI's locks and the request's preconditions in that order, and
+// answers the request itself when one of them refuses it. A retry passes the
+// attempt it retries, whose collection the Request-URI must still name: see
+// retriedMember.
+func (h *DavServer) authorizeACL(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, previous *aclAttempt) (aclAttempt, bool) {
+	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
+	if err != nil {
+		writeResolutionError(w, err, "failed to resolve path")
+		return aclAttempt{}, false
+	}
+	if isProtectedVirtualDAVRoot(canonicalPath) {
+		writeDAVError(w, http.StatusForbidden, conditionNoProtectedACEConflict)
+		return aclAttempt{}, false
+	}
+	var previousExpected *store.ACLResourceExpectation
+	if previous != nil {
+		previousExpected = &previous.expected
+	}
+	expected, err := h.aclResourceExpectation(r.Context(), user, cleanPath, previousExpected)
+	if errors.Is(err, errACLCollectionChanged) {
+		http.Error(w, "collection changed while writing; retry the request", http.StatusConflict)
+		return aclAttempt{}, false
+	}
+	if err != nil {
+		writeResourceLookupFailure(w, err)
+		return aclAttempt{}, false
+	}
+
+	refusal, err := h.aclWriteRefusal(r.Context(), user, cleanPath, canonicalPath, expected)
+	if err != nil {
+		writeServerFailure(w, err, "failed to evaluate ACL")
+		return aclAttempt{}, false
+	}
+	if refusal != nil {
+		_ = writePrivilegeRequirementError(w, refusal)
+		return aclAttempt{}, false
+	}
+	if !h.requireLock(w, r, cleanPath) {
+		return aclAttempt{}, false
+	}
+	held, ok := h.requireRequestWritePreconditions(w, r)
+	return aclAttempt{canonicalPath: canonicalPath, expected: expected, held: held}, ok
+}
+
+// setACLWithRetry writes req's ACL over attempt. When a lock the If header
+// held through is withdrawn before the write commits, or the store refuses
+// the write as the state it was authorized against changing (a rename it
+// kept restarting for, or a lock wait broken as a deadlock), the request is
+// authorized and its preconditions evaluated again against the state as it
+// then stands, and written under the list that holds then, while retries
+// remain.
+func (h *DavServer) setACLWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, req aclRequest, attempt aclAttempt, retries int) {
+	ownerPrincipal, err := h.ownerPrincipalForPath(r.Context(), user, attempt.canonicalPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve resource owner")
 		return
 	}
-	entries, fault, err := h.aclRequestEntries(r, req, canonicalPath, ownerPrincipal)
+	entries, fault, err := h.aclRequestEntries(r, req, attempt.canonicalPath, ownerPrincipal)
 	if err != nil {
 		writeServerFailure(w, err, "failed to resolve principal")
 		return
@@ -86,11 +124,29 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, cleanPath)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, attempt.held, cleanPath)
 	if !ok {
 		return
 	}
-	if err := h.store.SetACLAndState(r.Context(), canonicalPath, entries, expected, lockPreconditions); err != nil {
+	err = h.store.SetACLAndState(r.Context(), attempt.canonicalPath, entries, attempt.expected, lockPreconditions)
+	retryable := errors.Is(err, store.ErrLockTokenWithdrawn) || errors.Is(err, store.ErrResourceStateChanged)
+	if retryable && retries > 0 {
+		if err := h.invalidateRequestResolution(r); err != nil {
+			writeServerFailure(w, err, "failed to resolve resource")
+			return
+		}
+		next, ok := h.authorizeACL(w, r, user, cleanPath, &attempt)
+		if !ok {
+			return
+		}
+		h.setACLWithRetry(w, r, user, cleanPath, req, next, retries-1)
+		return
+	}
+	if retryable {
+		http.Error(w, "the resource changed while setting the ACL; retry the request", http.StatusConflict)
+		return
+	}
+	if err != nil {
 		writeACLStoreError(w, err)
 		return
 	}
@@ -129,7 +185,7 @@ func writeACLStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrLockConflict):
 		writeLocked(w)
-	case errors.Is(err, store.ErrResourceStateChanged), errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound):
 		http.Error(w, "resource state changed", http.StatusPreconditionFailed)
 	default:
 		writeServerFailure(w, err, "failed to set ACL")
@@ -279,28 +335,45 @@ func (h *DavServer) isUnchangedProtectedOwnerACE(r *http.Request, a ace, ownerPr
 	return acl.NormalizePrincipalHref(principalHref) == acl.NormalizePrincipalHref(ownerPrincipal), nil
 }
 
-func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User, cleanPath string) (store.ACLResourceExpectation, error) {
+// errACLCollectionChanged reports that a retried ACL request's collection
+// segment now names a collection other than the one its first attempt
+// authorized.
+var errACLCollectionChanged = errors.New("ACL collection changed")
+
+// aclResourceExpectation reads the state an ACL write of cleanPath is
+// authorized against. A retry passes the expectation it retries: once the
+// collection segment names another collection it fails with
+// errACLCollectionChanged before reading that collection's member, so the
+// answer cannot reveal whether a member the user may not read exists.
+func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User, cleanPath string, previous *store.ACLResourceExpectation) (store.ACLResourceExpectation, error) {
 	target := parsedDAVTarget(ctx, cleanPath)
 	if !target.Valid || target.CollectionSegment == "" {
 		return store.ACLResourceExpectation{}, nil
 	}
 	switch target.Domain {
 	case davPathCalendar:
-		return h.calendarACLExpectation(ctx, user, cleanPath, target)
+		return h.calendarACLExpectation(ctx, user, cleanPath, target, previous)
 	case davPathAddressBook:
-		return h.addressBookACLExpectation(ctx, user, cleanPath, target)
+		return h.addressBookACLExpectation(ctx, user, cleanPath, target, previous)
 	default:
 		return store.ACLResourceExpectation{}, nil
 	}
 }
 
-func (h *DavServer) calendarACLExpectation(ctx context.Context, user *store.User, cleanPath string, target davTarget) (store.ACLResourceExpectation, error) {
+func collectionChanged(previous *store.ACLResourceExpectation, kind string, id int64) bool {
+	return previous != nil && (previous.CollectionKind != kind || previous.CollectionID != id)
+}
+
+func (h *DavServer) calendarACLExpectation(ctx context.Context, user *store.User, cleanPath string, target davTarget, previous *store.ACLResourceExpectation) (store.ACLResourceExpectation, error) {
 	calendarID, ok, err := h.resolveCalendarID(ctx, user, target.CollectionSegment)
 	if err != nil {
 		return store.ACLResourceExpectation{}, err
 	}
 	if !ok || calendarID == birthdayCalendarID {
 		return store.ACLResourceExpectation{}, store.ErrNotFound
+	}
+	if collectionChanged(previous, store.CollectionKindCalendar, calendarID) {
+		return store.ACLResourceExpectation{}, errACLCollectionChanged
 	}
 	_, err = h.getCalendar(ctx, calendarID)
 	if errors.Is(err, store.ErrNotFound) && h.store != nil && h.store.Calendars != nil && user != nil {
@@ -332,13 +405,16 @@ func (h *DavServer) calendarACLExpectation(ctx context.Context, user *store.User
 	return expected, nil
 }
 
-func (h *DavServer) addressBookACLExpectation(ctx context.Context, user *store.User, cleanPath string, target davTarget) (store.ACLResourceExpectation, error) {
+func (h *DavServer) addressBookACLExpectation(ctx context.Context, user *store.User, cleanPath string, target davTarget, previous *store.ACLResourceExpectation) (store.ACLResourceExpectation, error) {
 	addressBookID, ok, err := h.resolveAddressBookID(ctx, user, target.CollectionSegment)
 	if err != nil {
 		return store.ACLResourceExpectation{}, err
 	}
 	if !ok {
 		return store.ACLResourceExpectation{}, store.ErrNotFound
+	}
+	if collectionChanged(previous, store.CollectionKindAddressBook, addressBookID) {
+		return store.ACLResourceExpectation{}, errACLCollectionChanged
 	}
 	if _, err := h.getAddressBook(ctx, addressBookID); err != nil {
 		return store.ACLResourceExpectation{}, err

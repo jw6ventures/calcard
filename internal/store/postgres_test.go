@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path"
 	"regexp"
@@ -496,9 +497,9 @@ func TestSetACLAndStateTakesOneOrderedLockSet(t *testing.T) {
 			mock.ExpectBegin()
 			expectDAVPathLocks(mock, lockSet)
 			if len(tt.preconditions) != 0 {
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at`)).
+				mock.ExpectQuery(regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)).
 					WithArgs(pq.Array(tt.preconditions[0].LookupPaths)).
-					WillReturnRows(sqlmock.NewRows([]string{"token", "resource_path", "depth", "expires_at"}))
+					WillReturnRows(sqlmock.NewRows([]string{"token", "resource_path", "user_id", "depth", "expires_at"}))
 			}
 			if tt.acl != nil {
 				mock.ExpectQuery(regexp.QuoteMeta(`SELECT resource_path, principal_href, is_grant, privilege, ace_order FROM acl_entries WHERE resource_path = ANY($1)`)).
@@ -555,11 +556,13 @@ func TestRevokePrincipalGrantsTouchesMembersInOneBatch(t *testing.T) {
 	principals := pq.Array([]string{"/dav/principals/9/", "/dav/principals/9"})
 	privileges := pq.Array([]string{"read"})
 	mock.ExpectBegin()
+	expectCollectionNamingRead(mock, "calendars", 4, "")
 	expectDAVPathLocks(mock, map[string]bool{
 		"/dav":             false,
 		"/dav/calendars":   false,
 		"/dav/calendars/4": true,
 	})
+	expectCollectionNamingRead(mock, "calendars", 4, "")
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT DISTINCT resource_path FROM acl_entries WHERE`)).
 		WithArgs(principals, collectionPath, `/dav/calendars/4/%`, privileges).
 		WillReturnRows(sqlmock.NewRows([]string{"resource_path"}).
@@ -637,16 +640,16 @@ func TestLockPreconditionsBindOnlyTheLockedPath(t *testing.T) {
 	} {
 		lock := Lock{Token: "opaquelocktoken:sibling", ResourcePath: tt.sibling, Depth: "0", ExpiresAt: time.Now().Add(time.Hour)}
 		onTarget := LockPrecondition{ResourcePath: tt.target, LookupPaths: []string{tt.target, tt.sibling}}
-		if !LockPreconditionsSatisfied([]LockPrecondition{onTarget}, []Lock{lock}) {
-			t.Errorf("a depth-0 lock on %s binds a write to %s", tt.sibling, tt.target)
+		if err := CheckLockPreconditions([]LockPrecondition{onTarget}, []Lock{lock}); err != nil {
+			t.Errorf("a depth-0 lock on %s binds a write to %s: %v", tt.sibling, tt.target, err)
 		}
 		onSibling := LockPrecondition{ResourcePath: tt.sibling, LookupPaths: []string{tt.sibling}}
-		if LockPreconditionsSatisfied([]LockPrecondition{onSibling}, []Lock{lock}) {
-			t.Errorf("a depth-0 lock on %s did not bind a write to it without its token", tt.sibling)
+		if err := CheckLockPreconditions([]LockPrecondition{onSibling}, []Lock{lock}); !errors.Is(err, ErrLockConflict) {
+			t.Errorf("a depth-0 lock on %s did not bind a write to it without its token: %v", tt.sibling, err)
 		}
 		onSibling.Tokens = []string{lock.Token}
-		if !LockPreconditionsSatisfied([]LockPrecondition{onSibling}, []Lock{lock}) {
-			t.Errorf("the token of the lock on %s did not satisfy a write to it", tt.sibling)
+		if err := CheckLockPreconditions([]LockPrecondition{onSibling}, []Lock{lock}); err != nil {
+			t.Errorf("the token of the lock on %s did not satisfy a write to it: %v", tt.sibling, err)
 		}
 	}
 }

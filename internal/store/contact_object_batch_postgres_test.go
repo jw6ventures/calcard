@@ -104,6 +104,104 @@ func TestPostgres_PutContactObjectsStoresEveryCardAsASingleWriteDoes(t *testing.
 	}
 }
 
+// A write meets what the writes before it in the batch stored, as it would
+// written after them on its own: a card the batch created can be replaced by a
+// later write that expects it, and a later create of its name is refused as a
+// changed state.
+func TestPostgres_PutContactObjectsDecidesEachWriteAfterTheOnesBeforeIt(t *testing.T) {
+	f := newContactBatchFixture(t)
+	created := f.write("a")
+	replacement := f.write("a")
+	replacement.RawVCard = strings.Replace(replacement.RawVCard, "FN:a", "FN:Replaced", 1)
+	replacement.ETag = "etag-replaced"
+	replacement.ExpectedState = DAVResourceState{Exists: true, UID: "a", ResourceName: "a", ETag: created.ETag, RawData: created.RawVCard}
+	sameName := f.write("b")
+	sameName.ResourceName = "a"
+	sameName.StatePath = f.memberPath("a")
+
+	outcomes, err := f.s.PutContactObjects(t.Context(), []ContactObjectWrite{created, replacement, sameName})
+	if err != nil {
+		t.Fatalf("PutContactObjects: %v", err)
+	}
+	if outcomes[0].Err != nil || outcomes[0].Result == nil || !outcomes[0].Result.Created {
+		t.Errorf("first write = %+v, want it created", outcomes[0])
+	}
+	if outcomes[1].Err != nil || outcomes[1].Result == nil || outcomes[1].Result.Created || outcomes[1].Result.Contact.ETag != replacement.ETag {
+		t.Errorf("replacement = %+v, want the card the batch created replaced", outcomes[1])
+	}
+	if !errors.Is(outcomes[2].Err, ErrResourceStateChanged) {
+		t.Errorf("create of a name the batch took error = %v, want ErrResourceStateChanged", outcomes[2].Err)
+	}
+	stored, err := f.s.Contacts.GetByUID(t.Context(), f.bookID, "a")
+	if err != nil || stored == nil || stored.ETag != replacement.ETag {
+		t.Errorf("stored contact = %+v, %v, want the replacement", stored, err)
+	}
+}
+
+// A batch stores the columns a card's properties fill as a single write of the
+// card does: its name, email and birthday, a birthday without a year among
+// them, and none of them for a card without the property.
+func TestPostgres_PutContactObjectsStoresTheCardColumnsASingleWriteDoes(t *testing.T) {
+	f := newContactBatchFixture(t)
+	single, err := f.s.AddressBooks.Create(t.Context(), AddressBook{UserID: f.userID, Name: "Single"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := map[string]string{
+		"dated":    "EMAIL:dated@example.test\r\nBDAY:1985-04-12\r\n",
+		"yearless": "BDAY:--0412\r\n",
+		"plain":    "",
+	}
+	var writes []ContactObjectWrite
+	for uid, lines := range properties {
+		write := f.write(uid)
+		write.RawVCard = strings.Replace(write.RawVCard, "END:VCARD", lines+"END:VCARD", 1)
+		writes = append(writes, write)
+		alone := write
+		alone.AddressBookID = single.ID
+		alone.StatePath = MemberStatePath(addressBookCollectionLockPath(single.ID), uid)
+		alone.LockPreconditions = nil
+		if _, err := f.s.PutContactObject(t.Context(), alone); err != nil {
+			t.Fatalf("PutContactObject(%q): %v", uid, err)
+		}
+	}
+	outcomes, err := f.s.PutContactObjects(t.Context(), writes)
+	if err != nil {
+		t.Fatalf("PutContactObjects: %v", err)
+	}
+	for i, outcome := range outcomes {
+		if outcome.Err != nil {
+			t.Fatalf("outcome %d error = %v", i, outcome.Err)
+		}
+	}
+	for uid := range properties {
+		batched, err := f.s.Contacts.GetByUID(t.Context(), f.bookID, uid)
+		if err != nil || batched == nil {
+			t.Fatalf("batched contact %q = %v, %v", uid, batched, err)
+		}
+		alone, err := f.s.Contacts.GetByUID(t.Context(), single.ID, uid)
+		if err != nil || alone == nil {
+			t.Fatalf("contact %q written alone = %v, %v", uid, alone, err)
+		}
+		if !equalPointee(batched.DisplayName, alone.DisplayName) || !equalPointee(batched.PrimaryEmail, alone.PrimaryEmail) || !equalPointee(batched.Birthday, alone.Birthday) {
+			t.Errorf("contact %q batched holds name %v, email %v, birthday %v; written alone %v, %v, %v", uid,
+				deref(batched.DisplayName), deref(batched.PrimaryEmail), deref(batched.Birthday),
+				deref(alone.DisplayName), deref(alone.PrimaryEmail), deref(alone.Birthday))
+		}
+	}
+}
+
+func equalPointee[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func deref[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // A card PostgreSQL cannot store costs that card and not the batch around it:
 // the cards before and after it commit.
 func TestPostgres_PutContactObjectsKeepsTheCardsAroundOneItRefuses(t *testing.T) {
@@ -132,6 +230,366 @@ func TestPostgres_PutContactObjectsKeepsTheCardsAroundOneItRefuses(t *testing.T)
 	}
 	if f.stored(t, oversized) {
 		t.Error("the refused card was stored")
+	}
+}
+
+// A created contact starts with no ACL entries or dead properties of its own,
+// as a created calendar object does, whether written alone, in a batch of
+// creates, or in a batch that also replaces a contact: state left at its path
+// by a resource no longer stored there is not the new contact's. A lock taken
+// on the unmapped name is the lock-null resource the write maps, and stays. A
+// replaced contact keeps the ACL entries and dead properties it has.
+func TestPostgres_CreatedContactClearsLeftoverStateButKeepsItsLock(t *testing.T) {
+	f := newContactBatchFixture(t)
+	ctx := t.Context()
+	pool := f.s.Contacts.(*contactRepo).pool
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pool.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	seedState := func(name string) {
+		exec(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege) VALUES ($1, '/dav/principals/99/', true, 'write')`, f.memberPath(name))
+		exec(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml) VALUES ($1, 'urn:x', 'left', 'over')`, f.memberPath(name))
+	}
+	state := func(name string) (entries, properties, locks int) {
+		t.Helper()
+		if err := pool.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM acl_entries WHERE resource_path = $1),
+       (SELECT count(*) FROM dav_dead_properties WHERE resource_path = $1),
+       (SELECT count(*) FROM locks WHERE resource_path = $1)`, f.memberPath(name)).Scan(&entries, &properties, &locks); err != nil {
+			t.Fatalf("read state of %q: %v", name, err)
+		}
+		return entries, properties, locks
+	}
+	unlocked := func(uid string) ContactObjectWrite {
+		write := f.write(uid)
+		write.LockPreconditions = nil
+		return write
+	}
+
+	replaced := unlocked("replaced")
+	if _, err := f.s.PutContactObject(ctx, replaced); err != nil {
+		t.Fatal(err)
+	}
+	replacement := unlocked("replaced")
+	replacement.RawVCard = strings.Replace(replacement.RawVCard, "FN:replaced", "FN:Replacement", 1)
+	replacement.ETag = "etag-replacement"
+	replacement.ExpectedState = DAVResourceState{Exists: true, UID: "replaced", ResourceName: "replaced", ETag: replaced.ETag, RawData: replaced.RawVCard}
+	seedState("replaced")
+
+	created := []string{"single", "batched-a", "batched-b", "mixed-a", "mixed-b"}
+	for _, name := range created {
+		seedState(name)
+		exec(`INSERT INTO locks (token, resource_path, user_id, depth, expires_at) VALUES ($1, $2, $3, '0', NOW() + INTERVAL '1 hour')`,
+			"opaquelocktoken:"+name, f.memberPath(name), f.userID)
+	}
+
+	if _, err := f.s.PutContactObject(ctx, unlocked("single")); err != nil {
+		t.Fatalf("PutContactObject: %v", err)
+	}
+	for _, batch := range [][]ContactObjectWrite{
+		{unlocked("batched-a"), unlocked("batched-b")},
+		{unlocked("mixed-a"), replacement, unlocked("mixed-b")},
+	} {
+		outcomes, err := f.s.PutContactObjects(ctx, batch)
+		if err != nil {
+			t.Fatalf("PutContactObjects: %v", err)
+		}
+		for i, outcome := range outcomes {
+			if outcome.Err != nil {
+				t.Fatalf("write %q error = %v", batch[i].UID, outcome.Err)
+			}
+		}
+	}
+
+	for _, name := range created {
+		if !f.stored(t, name) {
+			t.Errorf("%s: not created", name)
+		}
+		entries, properties, locks := state(name)
+		if entries != 0 || properties != 0 {
+			t.Errorf("%s: the created contact kept %d ACL entries and %d dead properties left at its path", name, entries, properties)
+		}
+		if locks != 1 {
+			t.Errorf("%s: the created contact's lock-null lock is gone (%d locks)", name, locks)
+		}
+	}
+	if entries, properties, _ := state("replaced"); entries != 1 || properties != 1 {
+		t.Errorf("the replaced contact kept %d ACL entries and %d dead properties, want its 1 and 1", entries, properties)
+	}
+	if stored, err := f.s.Contacts.GetByUID(ctx, f.bookID, "replaced"); err != nil || stored == nil || stored.ETag != replacement.ETag {
+		t.Errorf("replaced contact = %+v, %v, want the replacement", stored, err)
+	}
+}
+
+// A card whose write relies on the state of a resource, as an If header that
+// matched an entity tag does, is refused with ErrLockTokenWithdrawn once that
+// state has changed, as a single write of it is; the cards around it, and one
+// relying on a state that holds, are stored.
+func TestPostgres_PutContactObjectsRefusesACardWhosePinnedStateChanged(t *testing.T) {
+	f := newContactBatchFixture(t)
+	ctx := t.Context()
+	if _, err := f.s.PutContactObject(ctx, f.write("pinned")); err != nil {
+		t.Fatal(err)
+	}
+	pinning := func(uid, etag string) ContactObjectWrite {
+		write := f.write(uid)
+		write.LockPreconditions = append(write.LockPreconditions,
+			LockPrecondition{ResourcePath: f.memberPath("pinned"), ReadOnly: true, StatePin: &ResourceStatePin{ETag: etag}})
+		return write
+	}
+	stale := pinning("stale", "etag-before")
+	if _, err := f.s.PutContactObject(ctx, stale); !errors.Is(err, ErrLockTokenWithdrawn) {
+		t.Fatalf("single write relying on a changed state error = %v, want ErrLockTokenWithdrawn", err)
+	}
+
+	outcomes, err := f.s.PutContactObjects(ctx, []ContactObjectWrite{f.write("before"), stale, pinning("holding", "etag-pinned"), f.write("after")})
+	if err != nil {
+		t.Fatalf("PutContactObjects: %v", err)
+	}
+	if !errors.Is(outcomes[1].Err, ErrLockTokenWithdrawn) {
+		t.Errorf("card relying on a changed state error = %v, want ErrLockTokenWithdrawn", outcomes[1].Err)
+	}
+	for _, i := range []int{0, 2, 3} {
+		if outcomes[i].Err != nil || outcomes[i].Result == nil {
+			t.Errorf("outcome %d = %+v, want stored", i, outcomes[i])
+		}
+	}
+	if f.stored(t, "stale") {
+		t.Error("the card relying on a changed state was stored")
+	}
+}
+
+// A write that relies on the state of a resource meets that state as the
+// writes before it in the batch left it, as a single write made after them
+// would: a pin on an entity tag an earlier write replaced, or on the book's
+// version an earlier write moved, refuses it with ErrLockTokenWithdrawn, and a
+// guard on ACL entries an earlier create cleared refuses it with
+// ErrResourceStateChanged, whether or not the two could be created together.
+// The writes before it are stored. A pin that a later create would break
+// still holds for the write ahead of that create, which is not stored behind
+// it.
+func TestPostgres_PutContactObjectsChecksEachWritesStateAfterTheWritesBeforeIt(t *testing.T) {
+	pinned := func(f contactBatchFixture, uid, resourcePath string, pin ResourceStatePin) ContactObjectWrite {
+		write := f.write(uid)
+		write.LockPreconditions = append(write.LockPreconditions, LockPrecondition{ResourcePath: resourcePath, ReadOnly: true, StatePin: &pin})
+		return write
+	}
+	for name, tc := range map[string]struct {
+		batch func(t *testing.T, f contactBatchFixture) []ContactObjectWrite
+		// refused is the write refused with want, -1 for none.
+		refused int
+		want    error
+	}{
+		"entity tag an earlier write replaced": {
+			batch: func(t *testing.T, f contactBatchFixture) []ContactObjectWrite {
+				original := f.write("a")
+				if _, err := f.s.PutContactObject(t.Context(), original); err != nil {
+					t.Fatal(err)
+				}
+				replacement := f.write("a")
+				replacement.RawVCard = strings.Replace(replacement.RawVCard, "FN:a", "FN:Replaced", 1)
+				replacement.ETag = "etag-replaced"
+				replacement.ExpectedState = DAVResourceState{Exists: true, UID: "a", ResourceName: "a", ETag: original.ETag, RawData: original.RawVCard}
+				return []ContactObjectWrite{replacement, pinned(f, "b", f.memberPath("a"), ResourceStatePin{ETag: original.ETag})}
+			},
+			refused: 1,
+			want:    ErrLockTokenWithdrawn,
+		},
+		"book version an earlier write moved": {
+			batch: func(t *testing.T, f contactBatchFixture) []ContactObjectWrite {
+				book, err := f.s.AddressBooks.GetByID(t.Context(), f.bookID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []ContactObjectWrite{f.write("x"), f.write("y"), pinned(f, "z", addressBookCollectionLockPath(f.bookID), ResourceStatePin{UpdatedAt: book.UpdatedAt})}
+			},
+			refused: 2,
+			want:    ErrLockTokenWithdrawn,
+		},
+		"ACL entries an earlier create cleared": {
+			batch: func(t *testing.T, f contactBatchFixture) []ContactObjectWrite {
+				ctx := t.Context()
+				path := f.memberPath("c")
+				if err := f.s.ACLEntries.SetACL(ctx, path, []ACLEntry{{PrincipalHref: "/dav/principals/99/", IsGrant: true, Privilege: "read"}}); err != nil {
+					t.Fatal(err)
+				}
+				entries, err := f.s.ACLEntries.ListByResources(ctx, []string{path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				created := f.write("c")
+				update := f.write("c")
+				update.RawVCard = strings.Replace(update.RawVCard, "FN:c", "FN:Updated", 1)
+				update.ETag = "etag-updated"
+				update.ExpectedState = DAVResourceState{Exists: true, UID: "c", ResourceName: "c", ETag: created.ETag, RawData: created.RawVCard, ACL: NewACLGuard([]string{path}, entries)}
+				return []ContactObjectWrite{created, update}
+			},
+			refused: 1,
+			want:    ErrResourceStateChanged,
+		},
+		"ACL entries an earlier create of another contact cleared": {
+			batch: func(t *testing.T, f contactBatchFixture) []ContactObjectWrite {
+				ctx := t.Context()
+				path := f.memberPath("a")
+				if err := f.s.ACLEntries.SetACL(ctx, path, []ACLEntry{{PrincipalHref: "/dav/principals/99/", IsGrant: true, Privilege: "read"}}); err != nil {
+					t.Fatal(err)
+				}
+				entries, err := f.s.ACLEntries.ListByResources(ctx, []string{path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				guarded := f.write("b")
+				guarded.ExpectedState.ACL = NewACLGuard([]string{path}, entries)
+				return []ContactObjectWrite{f.write("a"), guarded, f.write("c")}
+			},
+			refused: 1,
+			want:    ErrResourceStateChanged,
+		},
+		"a pin a later create breaks": {
+			batch: func(t *testing.T, f contactBatchFixture) []ContactObjectWrite {
+				return []ContactObjectWrite{pinned(f, "p", f.memberPath("q"), ResourceStatePin{NotETags: []string{"etag-q"}}), f.write("q"), f.write("r")}
+			},
+			refused: -1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newContactBatchFixture(t)
+			batch := tc.batch(t, f)
+			outcomes, err := f.s.PutContactObjects(t.Context(), batch)
+			if err != nil {
+				t.Fatalf("PutContactObjects: %v", err)
+			}
+			for i, outcome := range outcomes {
+				if i == tc.refused {
+					if !errors.Is(outcome.Err, tc.want) {
+						t.Errorf("write %d error = %v, want %v", i, outcome.Err, tc.want)
+					}
+					continue
+				}
+				if outcome.Err != nil || outcome.Result == nil {
+					t.Errorf("write %d = %+v, want stored", i, outcome)
+				}
+			}
+			for i, write := range batch {
+				stored, err := f.s.Contacts.GetByUID(t.Context(), f.bookID, write.UID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if holds := stored != nil && stored.ETag == write.ETag; holds != (i != tc.refused) {
+					t.Errorf("contact %q = %+v, want write %d stored: %t", write.UID, stored, i, i != tc.refused)
+				}
+			}
+		})
+	}
+}
+
+// A write decided on a contact's metadata, without its body, pins the body by
+// the contact's ETag, ID and modification date: it replaces the contact while
+// they hold, and is refused as a changed state once another write has replaced
+// the contact, even one that kept its entity tag.
+func TestPostgres_PutContactObjectsReplacesAContactDecidedWithoutItsBody(t *testing.T) {
+	f := newContactBatchFixture(t)
+	ctx := t.Context()
+	large := f.write("large")
+	large.RawVCard = strings.Replace(large.RawVCard, "END:VCARD", "NOTE:"+strings.Repeat("x", 1<<20)+"\r\nEND:VCARD", 1)
+	for _, write := range []ContactObjectWrite{large, f.write("changed")} {
+		if _, err := f.s.PutContactObject(ctx, write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read, err := f.s.Contacts.ListMetadataByUIDs(ctx, f.bookID, []string{"large", "changed"})
+	if err != nil || len(read) != 2 {
+		t.Fatalf("ListMetadataByUIDs = %+v, %v", read, err)
+	}
+	decided := map[string]DAVResourceState{}
+	for i := range read {
+		state := ContactDAVResourceState(&read[i])
+		if !state.BodyUnread || state.RawData != "" {
+			t.Fatalf("state of %q read without its body = %+v, want it BodyUnread", read[i].UID, state)
+		}
+		decided[read[i].UID] = state
+	}
+	stored, err := f.s.Contacts.GetByUID(ctx, f.bookID, "changed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrent := f.write("changed")
+	concurrent.RawVCard = strings.Replace(concurrent.RawVCard, "FN:changed", "FN:Concurrent", 1)
+	concurrent.ExpectedState = ContactDAVResourceState(stored)
+	if _, err := f.s.PutContactObject(ctx, concurrent); err != nil {
+		t.Fatal(err)
+	}
+
+	replace := func(uid string) ContactObjectWrite {
+		write := f.write(uid)
+		write.RawVCard = strings.Replace(write.RawVCard, "FN:"+uid, "FN:Small", 1)
+		write.ETag = "etag-small-" + uid
+		write.ExpectedState = decided[uid]
+		return write
+	}
+	outcomes, err := f.s.PutContactObjects(ctx, []ContactObjectWrite{replace("large"), replace("changed")})
+	if err != nil {
+		t.Fatalf("PutContactObjects: %v", err)
+	}
+	if outcomes[0].Err != nil || outcomes[0].Result == nil || outcomes[0].Result.Contact.ETag != "etag-small-large" {
+		t.Errorf("replacement of a contact unchanged since its read = %+v, want it stored", outcomes[0])
+	}
+	if !errors.Is(outcomes[1].Err, ErrResourceStateChanged) {
+		t.Errorf("replacement of a contact changed since its read error = %v, want ErrResourceStateChanged", outcomes[1].Err)
+	}
+	if kept, err := f.s.Contacts.GetByUID(ctx, f.bookID, "changed"); err != nil || kept == nil || !strings.Contains(kept.RawVCard, "FN:Concurrent") {
+		t.Errorf("contact changed since its read = %+v, %v, want the concurrent write kept", kept, err)
+	}
+}
+
+// The rows a batch locks carry a stored body only under the name of a write
+// whose expected state compares it: a write pinning its contact without the
+// body, or meeting a contact by its UID alone, fetches none.
+func TestPostgres_ContactBatchRowsReadOnlyTheBodiesAWriteCompares(t *testing.T) {
+	f := newContactBatchFixture(t)
+	ctx := t.Context()
+	note := "NOTE:" + strings.Repeat("x", 256<<10) + "\r\nEND:VCARD"
+	bodies := map[string]string{}
+	for _, uid := range []string{"pinned", "compared", "held"} {
+		write := f.write(uid)
+		write.RawVCard = strings.Replace(write.RawVCard, "END:VCARD", note, 1)
+		if _, err := f.s.PutContactObject(ctx, write); err != nil {
+			t.Fatal(err)
+		}
+		bodies[uid] = write.RawVCard
+	}
+	read, err := f.s.Contacts.ListMetadataByUIDs(ctx, f.bookID, []string{"pinned"})
+	if err != nil || len(read) != 1 {
+		t.Fatalf("ListMetadataByUIDs = %+v, %v", read, err)
+	}
+	writes := []ContactObjectWrite{
+		{AddressBookID: f.bookID, UID: "pinned", ResourceName: "pinned", ExpectedState: ContactDAVResourceState(&read[0])},
+		{AddressBookID: f.bookID, UID: "compared", ResourceName: "compared",
+			ExpectedState: DAVResourceState{Exists: true, UID: "compared", ResourceName: "compared", ETag: "etag-compared", RawData: bodies["compared"]}},
+		{AddressBookID: f.bookID, UID: "held", ResourceName: "elsewhere"},
+	}
+	tx, err := f.s.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	rows, err := lockContactBatchRowsTx(ctx, tx, f.bookID, writes)
+	if err != nil {
+		t.Fatalf("lockContactBatchRowsTx: %v", err)
+	}
+	for name, row := range map[string]*Contact{"pinned": rows.byName["pinned"], "compared": rows.byName["compared"], "held": rows.byUIDs["held"]} {
+		if row == nil {
+			t.Fatalf("row of %q not locked", name)
+		}
+		want := ""
+		if name == "compared" {
+			want = bodies[name]
+		}
+		if row.RawVCard != want {
+			t.Errorf("row of %q carries %d octets of body, want %d", name, len(row.RawVCard), len(want))
+		}
 	}
 }
 

@@ -19,8 +19,16 @@ type fixedLocks struct {
 	locks []store.Lock
 }
 
+// ListByResources returns the locks still active, as the repository does by
+// the database's clock: callers no longer judge expiry themselves.
 func (f *fixedLocks) ListByResources(context.Context, []string) ([]store.Lock, error) {
-	return f.locks, nil
+	var active []store.Lock
+	for _, lock := range f.locks {
+		if lock.ExpiresAt.After(time.Now()) {
+			active = append(active, lock)
+		}
+	}
+	return active, nil
 }
 
 func (f *fixedLocks) DeleteByResourcePath(context.Context, string) error { return nil }

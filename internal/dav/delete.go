@@ -13,7 +13,7 @@ import (
 
 // delete answers DELETE (RFC 4918 §9.6) of a calendar collection or a member.
 func (h *DavServer) delete(w http.ResponseWriter, r *http.Request) {
-	h.deleteWithRetry(w, r, maxResourceStateRetries)
+	h.deleteWithRetry(w, r, maxResourceStateRetries, nil)
 }
 
 // memberRemoval decides a DELETE of the member at memberPath in the collection
@@ -130,7 +130,10 @@ func (h *DavServer) addressBookMemberRemoval(ctx context.Context, user *store.Us
 		})
 }
 
-func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retries int) {
+// deleteWithRetry answers a DELETE. A retry passes bound, the collection its
+// first attempt resolved, which the Request-URI must still name: see
+// retriedMember.
+func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retries int, bound *int64) {
 	h.logger().Trace("Delete", "DELETE %s", r.URL.Path)
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
@@ -140,13 +143,16 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 
 	cleanPath := path.Clean(r.URL.Path)
 	if target := parsedDAVTarget(r.Context(), cleanPath); target.isCalendarCollection() {
-		h.deleteCalendarCollection(w, r, user, target.CollectionSegment, cleanPath)
+		h.deleteCalendarCollection(w, r, user, target.CollectionSegment, cleanPath, retries, bound)
 		return
 	}
 	if calendarID, uid, matched, err := h.parseCalendarResourcePath(r.Context(), user, cleanPath); err != nil {
 		writeResolutionError(w, err, "failed to load calendar")
 		return
 	} else if matched {
+		if collectionRebound(w, bound, calendarID) {
+			return
+		}
 		h.deleteCalendarObject(w, r, user, calendarID, uid, cleanPath, retries)
 		return
 	}
@@ -154,10 +160,24 @@ func (h *DavServer) deleteWithRetry(w http.ResponseWriter, r *http.Request, retr
 		writeResolutionError(w, err, "failed to load address book")
 		return
 	} else if matched {
+		if collectionRebound(w, bound, addressBookID) {
+			return
+		}
 		h.deleteContact(w, r, user, addressBookID, resourceName, cleanPath, retries)
 		return
 	}
 	http.Error(w, "unsupported path", http.StatusBadRequest)
+}
+
+// collectionRebound answers 409 and reports true when a retry's Request-URI
+// now resolves to collectionID rather than bound, the collection its first
+// attempt resolved.
+func collectionRebound(w http.ResponseWriter, bound *int64, collectionID int64) bool {
+	if bound == nil || *bound == collectionID {
+		return false
+	}
+	http.Error(w, "collection changed while writing; retry the request", http.StatusConflict)
+	return true
 }
 
 // deleteCalendarObject answers a DELETE of the calendar object stored as uid
@@ -266,7 +286,8 @@ func (h *DavServer) requireMemberDelete(w http.ResponseWriter, r *http.Request, 
 	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
 		return nil, "", false
 	}
-	if !h.requirePreconditions(w, r, validators) {
+	held, ok := h.requireWritePreconditions(w, r, validators)
+	if !ok {
 		return nil, "", false
 	}
 	canonicalPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
@@ -274,7 +295,7 @@ func (h *DavServer) requireMemberDelete(w http.ResponseWriter, r *http.Request, 
 		writeServerFailure(w, err, "failed to resolve resource state")
 		return nil, "", false
 	}
-	lockPreconditions, ok = h.requireLockPreconditions(w, r, lockPaths...)
+	lockPreconditions, ok = h.requireLockPreconditions(w, r, held, lockPaths...)
 	return lockPreconditions, canonicalPath, ok
 }
 
@@ -297,20 +318,23 @@ func (h *DavServer) writeMemberDeleteResult(w http.ResponseWriter, r *http.Reque
 			writeServerFailure(w, err, "failed to resolve resource")
 			return
 		}
-		h.deleteWithRetry(w, r, retries-1)
+		h.deleteWithRetry(w, r, retries-1, &collectionID)
 	default:
 		h.logger().Error("Delete", "failed to delete %s %q from %s %d: %v", memberKind, uid, collectionKind, collectionID, err)
 		writeServerFailure(w, err, "failed to delete")
 	}
 }
 
-func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, cleanPath string) {
+func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Request, user *store.User, sourceSegment, cleanPath string, retries int, bound *int64) {
 	sourceID, resolved, err := h.resolveCalendarID(r.Context(), user, sourceSegment)
 	if err == nil && !resolved {
 		err = store.ErrNotFound
 	}
 	if err != nil {
 		writeResolutionError(w, err, "failed to resolve calendar")
+		return
+	}
+	if collectionRebound(w, bound, sourceID) {
 		return
 	}
 	sourceCalendar, err := h.getCalendar(r.Context(), sourceID)
@@ -352,10 +376,11 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
 		return
 	}
-	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt))) {
+	held, ok := h.requireWritePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt)))
+	if !ok {
 		return
 	}
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, lockPaths...)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, lockPaths...)
 	if !ok {
 		return
 	}
@@ -371,6 +396,14 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrLockTokenWithdrawn) && retries > 0:
+			// A lock the If header held through is gone; the request is
+			// evaluated again against the collection and locks as they stand.
+			if err := h.invalidateRequestResolution(r); err != nil {
+				writeServerFailure(w, err, "failed to resolve resource")
+				return
+			}
+			h.deleteWithRetry(w, r, retries-1, &sourceID)
 		case errors.Is(err, store.ErrResourceStateChanged):
 			http.Error(w, "calendar changed while deleting", http.StatusConflict)
 		case errors.Is(err, store.ErrLockConflict):

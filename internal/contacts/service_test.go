@@ -38,10 +38,10 @@ func (f *fakeAB) ListByUser(_ context.Context, userID int64) ([]store.AddressBoo
 func (f *fakeAB) Create(context.Context, store.AddressBook) (*store.AddressBook, error) {
 	return nil, nil
 }
-func (f *fakeAB) Update(context.Context, int64, int64, string, *string) error    { return nil }
-func (f *fakeAB) UpdateProperties(context.Context, int64, string, *string) error { return nil }
-func (f *fakeAB) Rename(context.Context, int64, int64, string) error             { return nil }
-func (f *fakeAB) Delete(context.Context, int64, int64) error                     { return nil }
+func (f *fakeAB) Update(context.Context, int64, int64, string, *string) error     { return nil }
+func (f *fakeAB) UpdateProperties(context.Context, int64, *string, *string) error { return nil }
+func (f *fakeAB) Rename(context.Context, int64, int64, string) error              { return nil }
+func (f *fakeAB) Delete(context.Context, int64, int64) error                      { return nil }
 
 type fakeContacts struct{ items map[string]store.Contact } // key bookID:uid
 
@@ -229,8 +229,17 @@ func (f *fakeContacts) ListForBookFiltered(ctx context.Context, bookID int64, _ 
 func (f *fakeContacts) ListForBookPaginated(context.Context, int64, int, int) (*store.PaginatedResult[store.Contact], error) {
 	return nil, nil
 }
-func (f *fakeContacts) ListByUIDs(context.Context, int64, []string) ([]store.Contact, error) {
-	return nil, nil
+
+// ListMetadataByUIDs reads the contacts holding the UIDs without their
+// bodies, as the store does.
+func (f *fakeContacts) ListMetadataByUIDs(_ context.Context, bookID int64, uids []string) ([]store.Contact, error) {
+	var found []store.Contact
+	for _, uid := range uids {
+		if c, ok := f.items[ckey(bookID, uid)]; ok && !slices.ContainsFunc(found, func(held store.Contact) bool { return held.UID == uid }) {
+			found = append(found, c)
+		}
+	}
+	return contactsWithoutBodies(found), nil
 }
 func (f *fakeContacts) ListChangesAfter(ctx context.Context, collectionID int64, after store.SyncCursor, removals bool, limit int) (store.SyncChanges[store.Contact], error) {
 	return store.SyncChanges[store.Contact]{Last: after}, nil

@@ -328,8 +328,8 @@ func TestMkcolAppliesExtendedBodyProperties(t *testing.T) {
 	if book == nil {
 		t.Fatal("expected address book to be created")
 	}
-	if book.Name != "Renamed From Body" {
-		t.Fatalf("expected displayname from body to be used, got %q", book.Name)
+	if book.Name != "tmp" || book.Label() != "Renamed From Body" {
+		t.Fatalf("expected the book named by its Request-URI segment and labelled by the body, got %q labelled %q", book.Name, book.Label())
 	}
 	if book.Description == nil || *book.Description != "Personal contacts" {
 		t.Fatalf("expected address book description from body, got %#v", book.Description)
@@ -579,7 +579,9 @@ func TestMkcalendarReturnsInternalServerErrorWhenLockRebindFails(t *testing.T) {
 	}
 }
 
-func TestMkcolRejectsNumericDisplayNameFromBody(t *testing.T) {
+// A numeric DAV:displayname is only a label: the book is named by its
+// Request-URI's segment, so the by-ID namespace never gets a named book.
+func TestMkcolKeepsANumericDisplayNameOutOfTheByIDNamespace(t *testing.T) {
 	bookRepo := &fakeAddressBookRepo{}
 	h := &DavServer{store: &store.Store{AddressBooks: bookRepo}}
 
@@ -597,11 +599,11 @@ func TestMkcolRejectsNumericDisplayNameFromBody(t *testing.T) {
 
 	h.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("expected MKCOL to reject numeric displayname, got %d: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("MKCOL = %d, want 201: %s", rr.Code, rr.Body.String())
 	}
-	if len(bookRepo.books) != 0 {
-		t.Fatalf("expected no address book to be created, got %#v", bookRepo.books)
+	if book := bookRepo.books[1]; book == nil || book.Name != "tmp" || book.Label() != "123" {
+		t.Fatalf("books = %#v, want tmp labelled 123", bookRepo.books)
 	}
 }
 
@@ -711,5 +713,18 @@ func TestMkcalendarIgnoresAnotherUsersPendingLockForSameCollectionName(t *testin
 	}
 	if len(calendars) != 1 || calendars[0].Name != "Shared" {
 		t.Fatalf("expected second user to get an independent Shared calendar, got %#v", calendars)
+	}
+}
+
+// A MKCALENDAR whose Request-URI two accessible calendars bind equally
+// strongly cannot resolve to one collection: the client can remove the
+// ambiguity and resubmit, so it is the 409 every other method answers for
+// that segment, not a server failure.
+func TestMkcalendarOnAnAmbiguousSegmentIsAConflict(t *testing.T) {
+	h, user := segmentResolutionServer()
+	h.store.Locks = &fakeLockRepo{locks: map[string]*store.Lock{}}
+	rr := serveDirectAs(h, user, "MKCALENDAR", "/dav/calendars/team", "", "")
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("MKCALENDAR /dav/calendars/team = %d, want 409: %s", rr.Code, rr.Body.String())
 	}
 }

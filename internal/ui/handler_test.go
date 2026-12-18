@@ -4290,15 +4290,7 @@ func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook
 	return nil, nil
 }
 
-func (f *fakeAddressBookRepo) Update(ctx context.Context, userID, id int64, name string, description *string) error {
-	return nil
-}
-
-func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, name string, description *string) error {
-	return nil
-}
-
-func (f *fakeAddressBookRepo) Rename(ctx context.Context, userID, id int64, name string) error {
+func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
 	return nil
 }
 
@@ -4452,7 +4444,7 @@ func (f *fakeContactRepo) ListForBookPaginated(ctx context.Context, addressBookI
 	}, nil
 }
 
-func (f *fakeContactRepo) ListByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]store.Contact, error) {
+func (f *fakeContactRepo) ListMetadataByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]store.Contact, error) {
 	return nil, nil
 }
 

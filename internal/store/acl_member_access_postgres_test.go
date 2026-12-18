@@ -11,16 +11,17 @@ import (
 func TestPostgres_ListByPrincipalsReadsEveryNamedPrincipal(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
+	calendar, book := uniqueDAVCollectionPath("/dav/calendars"), uniqueDAVCollectionPath("/dav/addressbooks")
 	for _, set := range []struct {
 		path    string
 		entries []ACLEntry
 	}{
-		{"/dav/calendars/1", []ACLEntry{
+		{calendar, []ACLEntry{
 			{PrincipalHref: "/dav/principals/2", IsGrant: true, Privilege: "read"},
 			{PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "read"},
 			{PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "write", Position: 1},
 		}},
-		{"/dav/addressbooks/1", []ACLEntry{{PrincipalHref: "DAV:all", IsGrant: true, Privilege: "read"}}},
+		{book, []ACLEntry{{PrincipalHref: "DAV:all", IsGrant: true, Privilege: "read"}}},
 	} {
 		if err := s.ACLEntries.SetACL(ctx, set.path, set.entries); err != nil {
 			t.Fatal(err)
@@ -35,9 +36,9 @@ func TestPostgres_ListByPrincipalsReadsEveryNamedPrincipal(t *testing.T) {
 		listed = append(listed, fmt.Sprintf("%s %s %t %s", entry.ResourcePath, entry.PrincipalHref, entry.IsGrant, entry.Privilege))
 	}
 	want := []string{
-		"/dav/addressbooks/1 DAV:all true read",
-		"/dav/calendars/1 /dav/principals/2 true read",
-		"/dav/calendars/1 /dav/principals/2/ false write",
+		book + " DAV:all true read",
+		calendar + " /dav/principals/2 true read",
+		calendar + " /dav/principals/2/ false write",
 	}
 	if fmt.Sprint(listed) != fmt.Sprint(want) {
 		t.Fatalf("ListByPrincipals() = %q, want %q", listed, want)

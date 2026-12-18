@@ -94,12 +94,13 @@ func TestAllowHeaderMatchesWhatTheResourceServes(t *testing.T) {
 		"/dav/", "/dav/principals/", "/dav/principals/1/",
 		"/dav/calendars/", "/dav/calendars/1/", "/dav/calendars/1/event.ics",
 		"/dav/calendars/-1/", "/dav/calendars/-1/birthday.ics",
-		"/dav/addressbooks/", "/dav/addressbooks/5/", "/dav/addressbooks/5/alice.vcf",
+		"/dav/addressbooks/", "/dav/addressbooks/5/", "/dav/addressbooks/Contacts/", "/dav/addressbooks/5/alice.vcf",
 	}
 	for _, target := range targets {
 		t.Run(target, func(t *testing.T) {
 			options := httptest.NewRecorder()
-			allowProbeServer().ServeHTTP(options, httptest.NewRequest(http.MethodOptions, target, nil))
+			req := httptest.NewRequest(http.MethodOptions, target, nil)
+			allowProbeServer().ServeHTTP(options, req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 			advertised := headerTokens(options.Header().Get("Allow"))
 
 			for _, method := range allowProbeMethods {

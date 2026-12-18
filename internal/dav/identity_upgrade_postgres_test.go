@@ -437,7 +437,9 @@ func TestPostgres_UpgradeGivesEachMemberItsOwnACL(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			f.migrate(pgtest.RepoPath(t, "migrations"), "v1.2.0")
+			// Through the newest migration, whose schema the store's queries
+			// are written against; only v1.2.0.sql touches the ACL.
+			f.migrate(pgtest.RepoPath(t, "migrations"), "v1.3.0")
 
 			database := store.New(f.pool)
 			h := NewDavServer(Options{Store: database})

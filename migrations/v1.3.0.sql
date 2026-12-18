@@ -14,4 +14,9 @@ BEGIN
     END IF;
 END $$;
 
+-- The label a client gives an address book (DAV:displayname), stored apart
+-- from name, the URL segment the book answers at, so setting it never moves
+-- the book. Existing books keep none and are shown by their name.
+ALTER TABLE address_books ADD COLUMN IF NOT EXISTS display_name TEXT;
+
 UPDATE application SET value = 'v1.3.0' WHERE key = 'version';

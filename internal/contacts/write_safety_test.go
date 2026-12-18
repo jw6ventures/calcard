@@ -3,9 +3,12 @@ package contacts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"runtime"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/lib/pq"
 
@@ -615,4 +618,115 @@ func TestMoveAndDeleteContactHonourTheContactsOwnACL(t *testing.T) {
 	if c, _ := svc.store.Contacts.GetByUID(ctx, 1, "c1"); c == nil {
 		t.Fatal("the contact was removed from the book")
 	}
+}
+
+// retainedLookups records each window of contacts an import looks up and
+// counts, at each lookup, how many earlier windows are still reachable. The
+// contacts of a window share one marker allocated for it, which any copy of
+// them shares too, so a window counts as reachable while the importer keeps
+// any of its contacts, however it holds them.
+type retainedLookups struct {
+	store.ContactRepository
+	windows []weak.Pointer[string]
+	maxLive int
+}
+
+func (l *retainedLookups) ListMetadataByUIDs(ctx context.Context, bookID int64, uids []string) ([]store.Contact, error) {
+	runtime.GC()
+	live := 0
+	for _, window := range l.windows {
+		if window.Value() != nil {
+			live++
+		}
+	}
+	l.maxLive = max(l.maxLive, live)
+	found, err := l.ContactRepository.ListMetadataByUIDs(ctx, bookID, uids)
+	if len(found) > 0 {
+		marker := new(string)
+		*marker = fmt.Sprintf("window %d", len(l.windows))
+		for i := range found {
+			found[i].DisplayName = marker
+		}
+		l.windows = append(l.windows, weak.Make(marker))
+	}
+	return found, err
+}
+
+// Rejected cards never fill a write batch, so the contacts looked up for them
+// must not be kept until one is stored: a file of invalid cards naming the
+// contacts of a large book would otherwise hold the whole book in memory.
+func TestImportDoesNotRetainLookupsOfRejectedCards(t *testing.T) {
+	svc, _ := newTestService()
+	fake := svc.store.Contacts.(*fakeContacts)
+	note := strings.Repeat("x", 32<<10)
+	var file strings.Builder
+	const cards = 5*importBatchSize + 1
+	for i := range cards {
+		uid := fmt.Sprintf("big-%03d", i)
+		fake.items[ckey(1, uid)] = store.Contact{AddressBookID: 1, UID: uid, ResourceName: uid, ETag: "e", RawVCard: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:Big\r\nNOTE:" + note + "\r\nEND:VCARD\r\n"}
+		file.WriteString("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nEND:VCARD\r\n")
+	}
+	lookups := &retainedLookups{ContactRepository: fake}
+	svc.store.Contacts = lookups
+
+	result, err := svc.ImportVCards(context.Background(), owner, 1, file.String())
+	if err != nil || result.Imported != 0 || len(result.Skipped) != cards {
+		t.Fatalf("ImportVCards = %d imported, %d skipped, %v; want every card skipped", result.Imported, len(result.Skipped), err)
+	}
+	if len(lookups.windows) != 6 {
+		t.Errorf("the cards were decided from %d lookups, want one a batch", len(lookups.windows))
+	}
+	if lookups.maxLive != 0 {
+		t.Errorf("%d windows of looked-up contacts outlived the cards they were looked up for, want none", lookups.maxLive)
+	}
+}
+
+// heapLookups records, at each lookup, the live heap past base.
+type heapLookups struct {
+	store.ContactRepository
+	base, last uint64
+}
+
+func (l *heapLookups) ListMetadataByUIDs(ctx context.Context, bookID int64, uids []string) ([]store.Contact, error) {
+	l.last = liveHeap() - min(l.base, liveHeap())
+	return l.ContactRepository.ListMetadataByUIDs(ctx, bookID, uids)
+}
+
+func liveHeap() uint64 {
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+// An import holds the cards of the file it has yet to reach and those of the
+// window it looks up, not a copy of every card it has passed, and its result
+// holds the UIDs of the cards it skipped, not the cards.
+func TestImportDoesNotRetainTheCardsItHasPassed(t *testing.T) {
+	svc, _ := newTestService()
+	lookups := &heapLookups{ContactRepository: svc.store.Contacts}
+	svc.store.Contacts = lookups
+	const cards = 10 * importBatchSize
+	const cardSize = 32 << 10
+	file := func() string {
+		note := strings.Repeat("x", cardSize)
+		var file strings.Builder
+		for i := range cards {
+			fmt.Fprintf(&file, "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:big-%03d\r\nNOTE:%s\r\nEND:VCARD\r\n", i, note)
+		}
+		return file.String()
+	}
+	lookups.base = liveHeap()
+	result, err := svc.ImportVCards(context.Background(), owner, 1, file())
+	if err != nil || len(result.Skipped) != cards {
+		t.Fatalf("ImportVCards = %d imported, %d skipped, %v; want every card skipped", result.Imported, len(result.Skipped), err)
+	}
+	const fileSize = cards * cardSize
+	if lookups.last > fileSize/2 {
+		t.Errorf("the import held %d bytes at its last lookup, want well under the %d bytes of the file", lookups.last, fileSize)
+	}
+	if held := liveHeap() - min(lookups.base, liveHeap()); held > fileSize/8 {
+		t.Errorf("the result held %d bytes, want well under the %d bytes of the file", held, fileSize)
+	}
+	runtime.KeepAlive(result)
 }

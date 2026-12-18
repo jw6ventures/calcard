@@ -1167,20 +1167,17 @@ type lockCheckingCalendarCollectionBackend struct {
 }
 
 func (b *lockCheckingCalendarCollectionBackend) TransferCalendarCollection(_ context.Context, transfer store.CalendarCollectionTransfer) (*store.CalendarCollectionTransferResult, error) {
-	locks := make([]store.Lock, 0, len(b.locks.locks))
-	for _, lock := range b.locks.locks {
-		locks = append(locks, *lock)
-	}
-	if !store.LockPreconditionsSatisfied(transfer.LockPreconditions, locks) {
-		return nil, store.ErrLockConflict
+	if err := store.CheckLockPreconditions(transfer.LockPreconditions, b.locks.activeLocks(func(*store.Lock) bool { return true })); err != nil {
+		return nil, err
 	}
 	return &store.CalendarCollectionTransferResult{}, nil
 }
 
 // A collection DELETE checks every member's locks against the If header's
-// tokens and has the store check them again, in work linear in the members
-// and the tokens together: neither the check nor the preconditions it hands
-// the store go through the header's tokens once per member.
+// tokens and has the store check them again, in work linear in the members,
+// the tokens and the collection's locks together: neither the check nor the
+// preconditions it hands the store go through the header's tokens, or the
+// collection's shared locks, once per member.
 func TestCollectionDeleteLockChecksScaleLinearlyWithMembersAndTokens(t *testing.T) {
 	const token = "opaquelocktoken:collection"
 	owner := &store.User{ID: 1}
@@ -1191,9 +1188,16 @@ func TestCollectionDeleteLockChecksScaleLinearlyWithMembersAndTokens(t *testing.
 			events.events["5:"+name] = &store.Event{ID: int64(i + 1), CalendarID: 5, UID: name, ResourceName: name, RawICAL: buildCalendarObject(buildVEvent(name)), ETag: name}
 		}
 		locks := &fakeLockRepo{locks: map[string]*store.Lock{token: {
-			Token: token, ResourcePath: "/dav/calendars/5", UserID: owner.ID, LockScope: "exclusive", LockType: "write",
+			Token: token, ResourcePath: "/dav/calendars/5", UserID: owner.ID, LockScope: "shared", LockType: "write",
 			Depth: "infinity", ExpiresAt: time.Now().Add(time.Hour),
 		}}}
+		for i := range n {
+			shared := fmt.Sprintf("opaquelocktoken:shared-%d", i)
+			locks.locks[shared] = &store.Lock{
+				Token: shared, ResourcePath: "/dav/calendars/5", UserID: int64(i + 2), LockScope: "shared", LockType: "write",
+				Depth: "infinity", ExpiresAt: time.Now().Add(time.Hour),
+			}
+		}
 		h := NewDavServer(Options{Store: &store.Store{
 			Calendars:           &fakeCalendarRepo{calendars: map[int64]*store.Calendar{5: {ID: 5, UserID: owner.ID, Name: "Owner"}}},
 			Events:              events,
@@ -1217,6 +1221,42 @@ func TestCollectionDeleteLockChecksScaleLinearlyWithMembersAndTokens(t *testing.
 			}
 		}
 	})
+}
+
+// A write to many members of a collection that carries many shared
+// depth-infinity locks weighs each of the collection's locks once, not once
+// per member: the locks examined grow with the members and the locks
+// together, not with their product.
+func TestWriteLockChecksExamineEachAncestorsLocksOnce(t *testing.T) {
+	owner := &store.User{ID: 1}
+	examined := func(n int) int {
+		locks := make([]store.Lock, 0, n)
+		for i := range n {
+			userID := int64(i + 2)
+			if i == n-1 {
+				userID = owner.ID
+			}
+			locks = append(locks, store.Lock{
+				Token: fmt.Sprintf("opaquelocktoken:shared-%d", i), ResourcePath: "/dav/calendars/5", UserID: userID,
+				LockScope: "shared", LockType: "write", Depth: depthInfinity, ExpiresAt: time.Now().Add(time.Hour),
+			})
+		}
+		req := httptest.NewRequest(http.MethodDelete, "/dav/calendars/5/", nil)
+		req.Header.Set("If", "(<"+locks[n-1].Token+">)")
+		req = req.WithContext(auth.WithUser(req.Context(), owner))
+		decider := (&DavServer{}).newWriteLockDecider(req, locks)
+		for i := range n {
+			member := fmt.Sprintf("/dav/calendars/5/member-%d", i)
+			if !decider.allows(resolvedLockTarget{canonicalPath: member, lookupPaths: lockLookupPaths(member)}) {
+				t.Fatalf("member %d of %d refused although the requester submits their own shared lock", i, n)
+			}
+		}
+		return decider.examined
+	}
+	small, large := examined(200), examined(800)
+	if large > 5*small {
+		t.Fatalf("examined %d locks for 200 members under 200 shared locks and %d for 800 under 800; want linear growth", small, large)
+	}
 }
 
 // RFC 4918 §9.10.2 refreshes a lock by a LOCK without a body sent to any
@@ -1619,4 +1659,60 @@ func TestProppatchIsAuthorizedAndLockCheckedBeforeItsBody(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestProppatchIgnoresFailingIfMatchWhenUnconditionallyRefused pins RFC 9110
+// section 13.2.1: a request that would fail without its conditional headers
+// is answered with that failure, not 412.
+func TestProppatchIgnoresFailingIfMatchWhenUnconditionallyRefused(t *testing.T) {
+	const ownerToken = "opaquelocktoken:owner"
+	reader := &store.User{ID: 2}
+	editor := &store.User{ID: 3}
+	for _, d := range objectWriteDomains {
+		for _, requestURI := range []string{d.collectionPath + "/", d.collectionPath + "/event" + d.extension} {
+			proppatch := func(uri string, user *store.User) *http.Request {
+				req := httptest.NewRequest("PROPPATCH", uri, panickingBody{})
+				req.ContentLength = 100
+				req.Header.Set("If-Match", `"nope"`)
+				return req.WithContext(auth.WithUser(req.Context(), user))
+			}
+			t.Run(requestURI+"/without write-properties", func(t *testing.T) {
+				grants := []store.ACLEntry{{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"}}
+				rr := httptest.NewRecorder()
+				objectWriteServer(&fakeLockRepo{}, grants).ServeHTTP(rr, proppatch(requestURI, reader))
+				if rr.Code != http.StatusForbidden {
+					t.Fatalf("status = %d, want 403: %s", rr.Code, rr.Body.String())
+				}
+			})
+			t.Run(requestURI+"/locked without a token", func(t *testing.T) {
+				grants := []store.ACLEntry{
+					{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "read"},
+					{ResourcePath: d.collectionPath, PrincipalHref: "/dav/principals/3/", IsGrant: true, Privilege: "write-properties"},
+				}
+				locks := &fakeLockRepo{locks: map[string]*store.Lock{ownerToken: {
+					Token: ownerToken, ResourcePath: strings.TrimSuffix(strings.TrimSuffix(requestURI, d.extension), "/"), UserID: 1,
+					LockScope: "exclusive", LockType: "write", Depth: "0", ExpiresAt: time.Now().Add(time.Hour),
+				}}}
+				rr := httptest.NewRecorder()
+				objectWriteServer(locks, grants).ServeHTTP(rr, proppatch(requestURI, editor))
+				if rr.Code != http.StatusLocked {
+					t.Fatalf("status = %d, want 423: %s", rr.Code, rr.Body.String())
+				}
+			})
+		}
+		t.Run(d.collectionPath+"/missing member", func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			objectWriteServer(&fakeLockRepo{}, nil).ServeHTTP(rr, proppatch404(d.collectionPath+"/missing"+d.extension))
+			if rr.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+func proppatch404(uri string) *http.Request {
+	req := httptest.NewRequest("PROPPATCH", uri, panickingBody{})
+	req.ContentLength = 100
+	req.Header.Set("If-Match", `"nope"`)
+	return req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 }

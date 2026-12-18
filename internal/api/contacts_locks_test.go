@@ -19,9 +19,14 @@ type activeLocks struct {
 	locks []store.Lock
 }
 
+// ListByResources returns the locks at paths still active, as the repository
+// does by the database's clock: callers no longer judge expiry themselves.
 func (a *activeLocks) ListByResources(_ context.Context, paths []string) ([]store.Lock, error) {
 	var found []store.Lock
 	for _, lock := range a.locks {
+		if !lock.ExpiresAt.After(time.Now()) {
+			continue
+		}
 		for _, resourcePath := range paths {
 			if lock.ResourcePath == resourcePath {
 				found = append(found, lock)

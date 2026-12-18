@@ -191,7 +191,7 @@ func (h *DavServer) refuseCollectionGet(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	w.Header().Set("Allow", collectionAllowHeader(h.allowHeaderForPath(cleanPath)))
+	w.Header().Set("Allow", collectionAllowHeader(h.resourceAllowHeader(r.Context(), cleanPath)))
 	http.Error(w, "a collection has no representation to GET", http.StatusMethodNotAllowed)
 }
 

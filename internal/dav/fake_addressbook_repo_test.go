@@ -19,9 +19,9 @@ type fakeAddressBookRepo struct {
 	listByUserFailures int
 }
 
-func (f *fakeAddressBookRepo) hasDuplicateName(userID, excludeID int64, name string) bool {
-	for id, book := range f.books {
-		if id == excludeID || book.UserID != userID {
+func (f *fakeAddressBookRepo) hasDuplicateName(userID int64, name string) bool {
+	for _, book := range f.books {
+		if book.UserID != userID {
 			continue
 		}
 		if strings.EqualFold(book.Name, name) {
@@ -68,7 +68,7 @@ func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook
 	if f.books == nil {
 		f.books = map[int64]*store.AddressBook{}
 	}
-	if f.hasDuplicateName(book.UserID, 0, book.Name) {
+	if f.hasDuplicateName(book.UserID, book.Name) {
 		return nil, store.ErrConflict
 	}
 	book.ID = int64(len(f.books) + 1)
@@ -77,49 +77,13 @@ func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook
 	return &copy, nil
 }
 
-func (f *fakeAddressBookRepo) Update(ctx context.Context, userID, id int64, name string, description *string) error {
+func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
 	book, ok := f.books[id]
 	if !ok {
 		return store.ErrNotFound
 	}
-	if book.UserID != userID {
-		return store.ErrNotFound
-	}
-	if f.hasDuplicateName(userID, id, name) {
-		return store.ErrConflict
-	}
-	book.Name = name
-	if description != nil {
-		book.Description = description
-	}
-	return nil
-}
-
-func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, name string, description *string) error {
-	book, ok := f.books[id]
-	if !ok {
-		return store.ErrNotFound
-	}
-	if f.hasDuplicateName(book.UserID, id, name) {
-		return store.ErrConflict
-	}
-	book.Name = name
+	book.DisplayName = displayName
 	book.Description = description
-	return nil
-}
-
-func (f *fakeAddressBookRepo) Rename(ctx context.Context, userID, id int64, name string) error {
-	book, ok := f.books[id]
-	if !ok {
-		return store.ErrNotFound
-	}
-	if book.UserID != userID {
-		return store.ErrNotFound
-	}
-	if f.hasDuplicateName(userID, id, name) {
-		return store.ErrConflict
-	}
-	book.Name = name
 	return nil
 }
 

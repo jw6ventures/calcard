@@ -32,42 +32,110 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nested address book collections not allowed", http.StatusForbidden)
 		return
 	}
-	// Only once the Request-URI is known to name an address book location does
-	// the address book home become the collection this MKCOL binds into, and so
-	// the resource whose DAV:bind privilege RFC 3744 Appendix B requires.
-	if err := h.requireACLPrivilege(r.Context(), user, addressBookPrefix, "bind"); err != nil {
-		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, addressBookPrefix, "bind"))
-		return
-	}
-	if !h.requireLocks(w, r, resourceLockedMessage, cleanPath, path.Dir(cleanPath)) {
-		return
-	}
-	if !h.requireRequestPreconditions(w, r) {
-		return
-	}
-	pendingLockPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
-	if err != nil {
-		writeServerFailure(w, err, "failed to resolve collection path")
-		return
-	}
 	name := strings.TrimSpace(parts[len(parts)-1])
 	if name == "" {
 		http.Error(w, "collection name required", http.StatusBadRequest)
 		return
 	}
-	if isNumericName(name) {
-		http.Error(w, "collection name must be non-numeric", http.StatusBadRequest)
+	// A segment that trims to "." or ".." would clean away into its parent's
+	// path, so it can name no address book.
+	if isDotSegment(name) {
+		http.Error(w, "invalid collection name", http.StatusBadRequest)
 		return
 	}
-	name, description, ok := readMkcolRequest(w, r, name)
+	if isNumericName(name) {
+		// A numeric segment names the address book with that ID. One the user
+		// can see is mapped, refused 405 once the request is authorized; any
+		// other answers as a missing one, so no other user's book is disclosed:
+		// a name no address book may take.
+		mapped, err := h.addressBookPathMapped(r.Context(), user, cleanPath)
+		if err != nil {
+			writeServerFailure(w, err, "failed to resolve collection path")
+			return
+		}
+		if !mapped {
+			http.Error(w, "collection name must be non-numeric", http.StatusBadRequest)
+			return
+		}
+	}
+	attempt, ok := h.authorizeMkcol(w, r, user, cleanPath)
 	if !ok {
 		return
 	}
-	if isNumericName(name) {
-		http.Error(w, "collection name must be non-numeric", http.StatusBadRequest)
+	displayName, description, ok := h.readMkcolRequest(w, r)
+	if !ok {
 		return
 	}
-	h.createAddressBook(w, r, user, name, description, pendingLockPath)
+	h.createAddressBook(w, r, user, cleanPath, store.AddressBook{UserID: user.ID, Name: name, DisplayName: displayName, Description: description}, attempt, maxResourceStateRetries)
+}
+
+// collectionCreation is what a MKCOL or MKCALENDAR reads before it creates
+// the collection: the pending path the locks on its Request-URI are stored
+// at, and the If header list its preconditions held through.
+type collectionCreation struct {
+	pendingLockPath string
+	held            heldIfList
+}
+
+// authorizeMkcol checks DAV:bind on the address book home, the locks and the
+// request's preconditions in that order, answering the request itself when
+// one of them refuses it.
+func (h *DavServer) authorizeMkcol(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string) (collectionCreation, bool) {
+	// Only once the Request-URI is known to name an address book location does
+	// the address book home become the collection this MKCOL binds into, and so
+	// the resource whose DAV:bind privilege RFC 3744 Appendix B requires.
+	if err := h.requireACLPrivilege(r.Context(), user, addressBookPrefix, "bind"); err != nil {
+		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, addressBookPrefix, "bind"))
+		return collectionCreation{}, false
+	}
+	return h.authorizeCollectionCreation(w, r, user, cleanPath, func(w http.ResponseWriter) { h.writeMkcolTargetMapped(w, cleanPath) })
+}
+
+// writeMkcolTargetMapped answers a MKCOL whose Request-URI, cleanPath,
+// already names an address book: RFC 4918 §9.3.1 makes that 405, which RFC
+// 9110 §15.5.6 has carry the Allow header OPTIONS answers there.
+func (h *DavServer) writeMkcolTargetMapped(w http.ResponseWriter, cleanPath string) {
+	w.Header().Set("Allow", strings.Join(h.mappedAddressBookAllowedMethods(cleanPath), ", "))
+	http.Error(w, "address book already exists", http.StatusMethodNotAllowed)
+}
+
+// writeMkcalendarTargetMapped answers a MKCALENDAR whose Request-URI is
+// already mapped as RFC 4791 §5.3.1.1 does: the user can remove what is there
+// and resubmit, so §1.3 gives 409.
+func writeMkcalendarTargetMapped(w http.ResponseWriter) {
+	writeDAVError(w, http.StatusConflict, conditionResourceMustBeNull)
+}
+
+// authorizeCollectionCreation resolves the pending lock path of cleanPath,
+// answering a Request-URI already mapped to a collection with mapped, and
+// then checks the locks on cleanPath and its parent and the request's
+// preconditions. That the method cannot be applied to a mapped URL is decided
+// first: RFC 9110 §13.2.1 evaluates conditional header fields only once the
+// request would otherwise succeed.
+func (h *DavServer) authorizeCollectionCreation(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, mapped func(http.ResponseWriter)) (collectionCreation, bool) {
+	pendingLockPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
+	if err != nil {
+		// A segment two collections bind equally strongly is a conflict the
+		// user can resolve, answered 409 as every other method answers it.
+		writeResolutionError(w, err, "failed to resolve collection path")
+		return collectionCreation{}, false
+	}
+	// A Request-URI that now names a collection, as one a concurrent request
+	// created since this one was first authorized, has no pending locks to
+	// rebind: its locks are that collection's, which this request must never
+	// move onto the one it creates.
+	if _, pending := publicPendingCollectionPath(pendingLockPath); !pending {
+		mapped(w)
+		return collectionCreation{}, false
+	}
+	if !h.requireLocks(w, r, resourceLockedMessage, cleanPath, path.Dir(cleanPath)) {
+		return collectionCreation{}, false
+	}
+	held, ok := h.requireRequestWritePreconditions(w, r)
+	if !ok {
+		return collectionCreation{}, false
+	}
+	return collectionCreation{pendingLockPath: pendingLockPath, held: held}, true
 }
 
 // isNumericName reports whether name parses as a collection ID, the by-ID
@@ -77,59 +145,149 @@ func isNumericName(name string) bool {
 	return err == nil
 }
 
+// isDotSegment reports whether name is "." or "..", which a path cleans into
+// its parent's.
+func isDotSegment(name string) bool {
+	return name == "." || name == ".."
+}
+
 // readMkcolRequest reads the optional MKCOL body (RFC 5689 / RFC 6352 §5.2)
-// and returns the collection name, replaced by a non-blank DAV:displayname
-// when the body sets one, and the address book description.
-func readMkcolRequest(w http.ResponseWriter, r *http.Request, name string) (string, *string, bool) {
-	var description *string
+// and returns the display name and the description it sets. The book is
+// created at the Request-URI whatever its display name (RFC 4918 §9.3): the
+// name it answers at is the segment, and the display name is stored apart.
+// A display name that is empty or white space names nothing a client could
+// show, as a PROPPATCH of one is refused, so the request is refused as RFC
+// 5689 §3 refuses a property it cannot set, and nothing is created.
+func (h *DavServer) readMkcolRequest(w http.ResponseWriter, r *http.Request) (*string, *string, bool) {
 	if r.Body == nil || r.Body == http.NoBody {
-		return name, description, true
+		return nil, nil, true
 	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
 		writeBodyReadError(w, err)
-		return "", nil, false
+		return nil, nil, false
 	}
 	if len(body) == 0 {
-		return name, description, true
+		return nil, nil, true
 	}
 	var mkReq mkcolRequest
 	if err := safeUnmarshalXML(body, &mkReq); err != nil {
 		http.Error(w, "invalid MKCOL body", http.StatusBadRequest)
-		return "", nil, false
+		return nil, nil, false
 	}
-	if mkReq.Set != nil {
-		if mkReq.Set.Prop.DisplayName != nil && strings.TrimSpace(*mkReq.Set.Prop.DisplayName) != "" {
-			name = strings.TrimSpace(*mkReq.Set.Prop.DisplayName)
-		}
-		description = mkReq.Set.Prop.AddressBookDesc
+	if mkReq.Set == nil {
+		return nil, nil, true
 	}
-	return name, description, true
+	displayName := mkReq.Set.Prop.DisplayName
+	if displayName != nil && strings.TrimSpace(*displayName) == "" {
+		h.writeMkcolDisplayNameRefused(w, body)
+		return nil, nil, false
+	}
+	return displayName, mkReq.Set.Prop.AddressBookDesc, true
 }
 
-// createAddressBook creates the address book for user, rebinding the locks on
-// pendingLockPath to it; a rebind failure removes the new book.
-func (h *DavServer) createAddressBook(w http.ResponseWriter, r *http.Request, user *store.User, name string, description *string, pendingLockPath string) {
-	created, err := h.store.AddressBooks.Create(r.Context(), store.AddressBook{UserID: user.ID, Name: name, Description: description})
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			http.Error(w, "address book already exists", http.StatusConflict)
+// mkcolPropertyNames are the names of the properties an extended MKCOL body
+// sets, in document order.
+type mkcolPropertyNames struct {
+	Sets []struct {
+		Props []struct {
+			Properties []struct{ XMLName xml.Name } `xml:",any"`
+		} `xml:"DAV: prop"`
+	} `xml:"DAV: set"`
+}
+
+// mkcolResponse is the DAV:mkcol-response body (RFC 5689 §5.2) of an
+// extended MKCOL refused for a property it sets.
+type mkcolResponse struct {
+	XMLName   xml.Name   `xml:"d:mkcol-response"`
+	XmlnsD    string     `xml:"xmlns:d,attr"`
+	XmlnsCal  string     `xml:"xmlns:cal,attr"`
+	XmlnsCard string     `xml:"xmlns:card,attr"`
+	XmlnsCS   string     `xml:"xmlns:cs,attr"`
+	XmlnsICAL string     `xml:"xmlns:ical,attr"`
+	Propstat  []propstat `xml:"d:propstat"`
+}
+
+// writeMkcolDisplayNameRefused refuses the extended MKCOL body for its
+// DAV:displayname: RFC 5689 §3 answers 403 with a DAV:mkcol-response giving
+// the display name 403 and every other property it sets 424. Each property
+// element carries its own namespace declaration, so the answer can encode to
+// far more than the body submitted; it is held to the multistatus byte
+// ceiling, answered 507 past it as writeBoundedMultiStatus does, before any
+// status is committed.
+func (h *DavServer) writeMkcolDisplayNameRefused(w http.ResponseWriter, body []byte) {
+	displayName := xml.Name{Space: "DAV:", Local: "displayname"}
+	var request mkcolPropertyNames
+	// The body already decoded as a DAV:mkcol, so this decoding of it does too.
+	_ = safeUnmarshalXML(body, &request)
+	var dependencies []xml.Name
+	for _, set := range request.Sets {
+		for _, prop := range set.Props {
+			for _, property := range prop.Properties {
+				if property.XMLName != displayName {
+					dependencies = append(dependencies, property.XMLName)
+				}
+			}
+		}
+	}
+	payload := mkcolResponse{
+		XmlnsD:    "DAV:",
+		XmlnsCal:  "urn:ietf:params:xml:ns:caldav",
+		XmlnsCard: "urn:ietf:params:xml:ns:carddav",
+		XmlnsCS:   "http://calendarserver.org/ns/",
+		XmlnsICAL: "http://apple.com/ns/ical/",
+		Propstat:  []propstat{{PropNames: []xml.Name{displayName}, Status: "HTTP/1.1 403 Forbidden"}},
+	}
+	if dependencies = uniqueXMLNames(dependencies); len(dependencies) != 0 {
+		payload.Propstat = append(payload.Propstat, propstat{PropNames: dependencies, Status: httpStatusFailedDependency})
+	}
+	h.writeBoundedXML(w, http.StatusForbidden, payload)
+}
+
+// createAddressBook creates book at cleanPath, whose trimmed last segment is
+// its name, rebinding the locks on its pending lock path to it, once the
+// store finds the request's lock preconditions hold and the name still names
+// no address book. When a lock the If header held through is withdrawn
+// first, the request is authorized and its preconditions evaluated again
+// against the state as it then stands, while retries remain.
+func (h *DavServer) createAddressBook(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, book store.AddressBook, attempt collectionCreation, retries int) {
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, attempt.held, cleanPath, path.Dir(cleanPath))
+	if !ok {
+		return
+	}
+	created, err := h.store.CreateAddressBookAndState(r.Context(), book, lockPreconditions)
+	switch {
+	case errors.Is(err, store.ErrLockTokenWithdrawn) && retries > 0:
+		// The If header is evaluated again against the resources its URLs
+		// name now, which may be other members than they first resolved to.
+		if err := h.invalidateRequestResolution(r); err != nil {
+			writeServerFailure(w, err, "failed to resolve resource")
 			return
 		}
+		next, ok := h.authorizeMkcol(w, r, user, cleanPath)
+		if !ok {
+			return
+		}
+		h.createAddressBook(w, r, user, cleanPath, book, next, retries-1)
+		return
+	case errors.Is(err, store.ErrLockTokenWithdrawn):
+		http.Error(w, "locks changed while creating; retry the request", http.StatusConflict)
+		return
+	case errors.Is(err, store.ErrRequestURIMapped):
+		h.writeMkcolTargetMapped(w, cleanPath)
+		return
+	case errors.Is(err, store.ErrConflict):
+		http.Error(w, "address book already exists", http.StatusConflict)
+		return
+	case errors.Is(err, store.ErrLockConflict):
+		writeLocked(w)
+		return
+	case err != nil:
 		writeServerFailure(w, err, "failed to create")
 		return
 	}
-	invalidateDAVRequestState(r.Context())
 	if created != nil {
-		location := collectionResourcePath(addressBookPrefix, created.ID) + "/"
-		if err := h.rebindCollectionLocks(r.Context(), pendingLockPath, strings.TrimSuffix(location, "/")); err != nil {
-			if deleteErr := h.store.AddressBooks.Delete(r.Context(), user.ID, created.ID); deleteErr != nil && !errors.Is(deleteErr, store.ErrNotFound) {
-				h.logger().Error("Mkcol", "failed to roll back address book %d after lock rebind failure: %v", created.ID, deleteErr)
-			}
-			writeServerFailure(w, err, "failed to rebind collection locks")
-			return
-		}
-		w.Header().Set("Location", location)
+		w.Header().Set("Location", collectionResourcePath(addressBookPrefix, created.ID)+"/")
 	}
 	w.WriteHeader(http.StatusCreated)
 }
@@ -153,36 +311,8 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanPath := path.Clean(r.URL.Path)
-	// The location precondition is checked before the Request-URI is resolved
-	// for lock rebinding, because a URI that can never hold a calendar
-	// collection has no canonical form to resolve.
-	pathName, locationStatus, err := h.mkcalendarLocation(r.Context(), user, cleanPath)
-	if err != nil {
-		h.logger().Error("Mkcalendar", "failed to check the calendar location %s: %v", cleanPath, err)
-		writeServerFailure(w, err, "failed to check calendar location")
-		return
-	}
-	if locationStatus != 0 {
-		writeCalDAVError(w, locationStatus, conditionCalendarLocationOK)
-		return
-	}
-	// Only a Request-URI that named a calendar location makes the calendar home
-	// the collection this MKCALENDAR binds into, and so the resource whose
-	// DAV:bind privilege RFC 4791 §5.3.1.1 requires.
-	if err := h.requireACLPrivilege(r.Context(), user, calendarPrefix, "bind"); err != nil {
-		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, calendarPrefix, "bind"))
-		return
-	}
-	if !h.requireLocks(w, r, resourceLockedMessage, cleanPath, path.Dir(cleanPath)) {
-		return
-	}
-	if !h.requireRequestPreconditions(w, r) {
-		return
-	}
-
-	pendingLockPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
-	if err != nil {
-		writeServerFailure(w, err, "failed to resolve collection path")
+	attempt, ok := h.authorizeMkcalendar(w, r, user, cleanPath)
+	if !ok {
 		return
 	}
 
@@ -191,7 +321,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := mkcalendarState{name: pathName}
+	state := mkcalendarState{name: attempt.pathName}
 	preflight, condition := preflightMkcalendar(request, &state)
 	if condition != "" {
 		// The same request will always fail, which §1.3 makes a 403.
@@ -205,9 +335,52 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		writeMultiStatus(w, newMultistatus(failedProppatchResponse(cleanPath, preflight), ""))
 		return
 	}
+	h.createCalendar(w, r, user, cleanPath, state, preflight, attempt, maxResourceStateRetries)
+}
 
-	slug := strings.ToLower(pathName)
-	exists, err := h.calendarCollectionExists(r.Context(), user, pathName, slug)
+// mkcalendarAttempt is collectionCreation for a MKCALENDAR, with the calendar
+// name the Request-URI's last segment carries.
+type mkcalendarAttempt struct {
+	collectionCreation
+	pathName string
+}
+
+// authorizeMkcalendar checks the calendar location, DAV:bind on the calendar
+// home, the locks and the request's preconditions in that order, answering
+// the request itself when one of them refuses it.
+func (h *DavServer) authorizeMkcalendar(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string) (mkcalendarAttempt, bool) {
+	// The location precondition is checked before the Request-URI is resolved
+	// for lock rebinding, because a URI that can never hold a calendar
+	// collection has no canonical form to resolve.
+	pathName, locationStatus, err := h.mkcalendarLocation(r.Context(), user, cleanPath)
+	if err != nil {
+		h.logger().Error("Mkcalendar", "failed to check the calendar location %s: %v", cleanPath, err)
+		writeServerFailure(w, err, "failed to check calendar location")
+		return mkcalendarAttempt{}, false
+	}
+	if locationStatus != 0 {
+		writeCalDAVError(w, locationStatus, conditionCalendarLocationOK)
+		return mkcalendarAttempt{}, false
+	}
+	// Only a Request-URI that named a calendar location makes the calendar home
+	// the collection this MKCALENDAR binds into, and so the resource whose
+	// DAV:bind privilege RFC 4791 §5.3.1.1 requires.
+	if err := h.requireACLPrivilege(r.Context(), user, calendarPrefix, "bind"); err != nil {
+		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, calendarPrefix, "bind"))
+		return mkcalendarAttempt{}, false
+	}
+	creation, ok := h.authorizeCollectionCreation(w, r, user, cleanPath, writeMkcalendarTargetMapped)
+	return mkcalendarAttempt{collectionCreation: creation, pathName: pathName}, ok
+}
+
+// createCalendar creates the calendar collection state describes at
+// cleanPath, with the dead properties preflight queued, once the store finds
+// the request's lock preconditions hold. When a lock the If header held
+// through is withdrawn first, the request is authorized and its preconditions
+// evaluated again against the state as it then stands, while retries remain.
+func (h *DavServer) createCalendar(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, state mkcalendarState, preflight proppatchPreflight, attempt mkcalendarAttempt, retries int) {
+	slug := strings.ToLower(attempt.pathName)
+	exists, err := h.calendarCollectionExists(r.Context(), user, attempt.pathName, slug)
 	if err != nil {
 		writeServerFailure(w, err, "failed to check calendars")
 		return
@@ -221,7 +394,7 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 	// The collection, the dead properties its body set, and the lock rebinding
 	// are written as one unit, so a failure in any of them leaves no partial
 	// collection behind (RFC 4791 §5.3.1).
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, cleanPath, path.Dir(cleanPath))
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, attempt.held, cleanPath, path.Dir(cleanPath))
 	if !ok {
 		return
 	}
@@ -234,9 +407,24 @@ func (h *DavServer) mkcalendar(w http.ResponseWriter, r *http.Request) {
 		Timezone:            state.timezone,
 		Color:               state.color,
 		SupportedComponents: state.components,
-	}, preflight.dead, lockPreconditions, pendingLockPath, calendarCollectionResourcePath)
-	invalidateDAVRequestState(r.Context())
+	}, preflight.dead, lockPreconditions, attempt.pendingLockPath, calendarCollectionResourcePath)
 	if err != nil {
+		if errors.Is(err, store.ErrLockTokenWithdrawn) && retries > 0 {
+			if err := h.invalidateRequestResolution(r); err != nil {
+				writeServerFailure(w, err, "failed to resolve resource")
+				return
+			}
+			next, ok := h.authorizeMkcalendar(w, r, user, cleanPath)
+			if !ok {
+				return
+			}
+			h.createCalendar(w, r, user, cleanPath, state, preflight, next, retries-1)
+			return
+		}
+		if errors.Is(err, store.ErrLockTokenWithdrawn) {
+			http.Error(w, "locks changed while creating; retry the request", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, store.ErrLockConflict) {
 			writeLocked(w)
 			return

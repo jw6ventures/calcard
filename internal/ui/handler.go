@@ -181,7 +181,7 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	// Build address book name lookup
 	bookNames := make(map[int64]string)
 	for _, book := range books {
-		bookNames[book.ID] = book.Name
+		bookNames[book.ID] = book.Label()
 	}
 
 	// Build contact view data using parsed fields

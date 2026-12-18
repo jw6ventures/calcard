@@ -1414,14 +1414,27 @@ components:
       required:
         - id
         - name
+        - displayName
+        - shared
+        - readOnly
       properties:
         id:
           type: integer
           format: int64
         name:
           type: string
+          description: The URL segment the address book answers at over CardDAV.
+        displayName:
+          type: string
+          description: The label the address book is shown by, its CardDAV DAV:displayname, or `name` when it has none.
         description:
           type: string
+        shared:
+          type: boolean
+          description: True when the authenticated user is not the address book's owner.
+        readOnly:
+          type: boolean
+          description: True when the authenticated user may not change the address book's contacts.
     AddressBookShare:
       type: object
       additionalProperties: false

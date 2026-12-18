@@ -31,6 +31,10 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
 	const ns = "urn:example:"
+	// resource names the collections the test writes: paths of one length,
+	// each ending in the digit deadPropertySummary spells it by.
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	resource := func(n string) string { return collection + n }
 	apply := func(path string, values map[string]string) {
 		t.Helper()
 		var mutations []DeadPropertyMutation
@@ -41,13 +45,13 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	apply("/dav/calendars/1", map[string]string{"a": "1111", "b": "22", "c": "333"})
-	apply("/dav/calendars/2", map[string]string{"a": "44", "b": strings.Repeat("5", 100)})
-	apply("/dav/calendars/3", map[string]string{"a": "unrequested path"})
-	paths := []string{"/dav/calendars/2", "/dav/calendars/1", "/dav/calendars/2"}
+	apply(resource("1"), map[string]string{"a": "1111", "b": "22", "c": "333"})
+	apply(resource("2"), map[string]string{"a": "44", "b": strings.Repeat("5", 100)})
+	apply(resource("3"), map[string]string{"a": "unrequested path"})
+	paths := []string{resource("2"), resource("1"), resource("2")}
 	// size is what a read charges a one-letter property of these paths.
 	size := func(value string) int {
-		return DeadPropertyReadSize(DeadProperty{ResourcePath: "/dav/calendars/1", NamespaceURI: ns, LocalName: "a", InnerXML: value})
+		return DeadPropertyReadSize(DeadProperty{ResourcePath: resource("1"), NamespaceURI: ns, LocalName: "a", InnerXML: value})
 	}
 	long := strings.Repeat("5", 100)
 	for _, tc := range []struct {
@@ -109,12 +113,12 @@ func TestPostgres_ListByResourcesSelectedFiltersAndCaps(t *testing.T) {
 	if got, want := strings.Join(pages, " | "), "2a=44 | 2b="+strings.Repeat("5", 100)+" | 1a=1111 | 1b=22 1c=333"; got != want {
 		t.Fatalf("paged reads = %q, want %q", got, want)
 	}
-	if _, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, nil, &DeadProperty{ResourcePath: "/dav/calendars/9"}, 0); err == nil {
+	if _, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, nil, &DeadProperty{ResourcePath: resource("9")}, 0); err == nil {
 		t.Fatal("a cursor on a path not read was accepted")
 	}
 
 	// A value grown since the caller last looked is capped by its new size.
-	apply("/dav/calendars/2", map[string]string{"a": strings.Repeat("4", 60)})
+	apply(resource("2"), map[string]string{"a": strings.Repeat("4", 60)})
 	grown := size(strings.Repeat("4", 60))
 	if page, err := s.DeadProperties.ListByResourcesSelected(ctx, paths, []QName{{ns, "a"}}, nil, grown-1); err != nil || len(page.Properties) != 0 || !page.Truncated || page.NextSize != grown {
 		t.Fatalf("grown value under the cap = %+v, %v; want nothing, truncated at a %d-octet row", page, err, grown)
@@ -128,7 +132,9 @@ func TestPostgres_ListNamesByResourcesReadsNoValues(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
 	const ns = "urn:example:"
-	for path, locals := range map[string][]string{"/dav/calendars/1": {"b", "a"}, "/dav/calendars/2": {"a"}, "/dav/calendars/3": {"unread"}} {
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	resource := func(n string) string { return collection + n }
+	for path, locals := range map[string][]string{resource("1"): {"b", "a"}, resource("2"): {"a"}, resource("3"): {"unread"}} {
 		var mutations []DeadPropertyMutation
 		for _, local := range locals {
 			mutations = append(mutations, DeadPropertyMutation{NamespaceURI: ns, LocalName: local, InnerXML: strings.Repeat("v", 1<<20)})
@@ -137,7 +143,7 @@ func TestPostgres_ListNamesByResourcesReadsNoValues(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	paths := []string{"/dav/calendars/1", "/dav/calendars/2", "/dav/calendars/9"}
+	paths := []string{resource("1"), resource("2"), resource("9")}
 	page, err := s.DeadProperties.ListNamesByResources(ctx, paths, nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +151,7 @@ func TestPostgres_ListNamesByResourcesReadsNoValues(t *testing.T) {
 	if got := deadPropertySummary(t, ns, page.Properties); got != "1a= 1b= 2a=" || page.Truncated {
 		t.Fatalf("names read = %q truncated=%v, want \"1a= 1b= 2a=\" (no values)", got, page.Truncated)
 	}
-	nameSize := DeadPropertyReadSize(DeadProperty{ResourcePath: "/dav/calendars/1", NamespaceURI: ns, LocalName: "a"})
+	nameSize := DeadPropertyReadSize(DeadProperty{ResourcePath: resource("1"), NamespaceURI: ns, LocalName: "a"})
 	page, err = s.DeadProperties.ListNamesByResources(ctx, paths, nil, 2*nameSize)
 	if err != nil {
 		t.Fatal(err)

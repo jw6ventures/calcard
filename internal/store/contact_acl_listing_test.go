@@ -51,9 +51,10 @@ func TestPostgres_CollectionACLEntriesKeepToTheBook(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := t.Context()
 	principal := "/dav/principals/7/"
+	book := uniqueDAVCollectionPath("/dav/addressbooks")
 	paths := []string{
-		"/dav/addressbooks/1", "/dav/addressbooks/1/a", "/dav/addressbooks/1/b.vcf", "/dav/addressbooks/1/a/b",
-		"/dav/addressbooks/10", "/dav/addressbooks/10/a", "/dav/addressbooks/1-a", "/dav/addressbooks/1.vcf", "/dav/addressbooks/2/a",
+		book, book + "/a", book + "/b.vcf", book + "/a/b",
+		book + "0", book + "0/a", book + "-a", book + ".vcf", uniqueDAVCollectionPath("/dav/addressbooks") + "/a",
 	}
 	for _, resourcePath := range paths {
 		if err := s.ACLEntries.SetACL(ctx, resourcePath, []ACLEntry{{PrincipalHref: principal, IsGrant: true, Privilege: "read"}}); err != nil {
@@ -61,16 +62,16 @@ func TestPostgres_CollectionACLEntriesKeepToTheBook(t *testing.T) {
 		}
 	}
 	// Stored without its trailing slash, the principal is the same one.
-	if err := s.ACLEntries.SetACL(ctx, "/dav/addressbooks/1/c", []ACLEntry{{PrincipalHref: "/dav/principals/7", IsGrant: false, Privilege: "read"}}); err != nil {
+	if err := s.ACLEntries.SetACL(ctx, book+"/c", []ACLEntry{{PrincipalHref: "/dav/principals/7", IsGrant: false, Privilege: "read"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ACLEntries.SetACL(ctx, "/dav/addressbooks/1/d", []ACLEntry{{PrincipalHref: "/dav/principals/8/", IsGrant: true, Privilege: "read"}}); err != nil {
+	if err := s.ACLEntries.SetACL(ctx, book+"/d", []ACLEntry{{PrincipalHref: "/dav/principals/8/", IsGrant: true, Privilege: "read"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	var got []string
 	err := s.ReadContactListing(ctx, func(listing *ContactListing) error {
-		entries, err := listing.CollectionACLEntries(ctx, "/dav/addressbooks/1", []string{"DAV:all", principal})
+		entries, err := listing.CollectionACLEntries(ctx, book, []string{"DAV:all", principal})
 		for _, entry := range entries {
 			got = append(got, entry.ResourcePath)
 		}
@@ -79,7 +80,7 @@ func TestPostgres_CollectionACLEntriesKeepToTheBook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/dav/addressbooks/1", "/dav/addressbooks/1/a", "/dav/addressbooks/1/b.vcf", "/dav/addressbooks/1/a/b", "/dav/addressbooks/1/c"}
+	want := []string{book, book + "/a", book + "/b.vcf", book + "/a/b", book + "/c"}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

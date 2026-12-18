@@ -4,7 +4,6 @@ import (
 	"context"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
@@ -54,12 +53,8 @@ func (h *DavServer) lockNullResourceResponse(ctx context.Context, user *store.Us
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	for i := range locks {
 		lock := &locks[i]
-		if lock.ExpiresAt.Before(now) {
-			continue
-		}
 		// A lock on a mapped URL is its resource's state, which the
 		// resource's own answer reports or withholds.
 		if exists, err := h.lockTargetExists(ctx, user, cleanPath); err != nil || exists {
@@ -95,12 +90,8 @@ func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User,
 	for i := range responses {
 		seen[normalizeDAVHref(responses[i].Href)] = struct{}{}
 	}
-	now := time.Now()
 	for i := range locks {
 		lock := &locks[i]
-		if lock.ExpiresAt.Before(now) {
-			continue
-		}
 		if _, pending := publicPendingCollectionPath(lock.ResourcePath); pending && lock.UserID != user.ID {
 			continue
 		}

@@ -120,6 +120,9 @@ ALTER TABLE calendars ADD COLUMN ctag BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE calendars ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 ALTER TABLE address_books ADD COLUMN description TEXT;
+-- The label a client gives the book (DAV:displayname); name stays the URL
+-- segment the book answers at.
+ALTER TABLE address_books ADD COLUMN display_name TEXT;
 ALTER TABLE address_books ADD COLUMN ctag BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE address_books ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 

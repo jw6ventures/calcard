@@ -356,16 +356,20 @@ func (s *Service) createContactOnce(ctx context.Context, user *store.User, bookI
 	if book == nil {
 		return nil, ErrNotFound
 	}
-	write, err := s.createWrite(ctx, user, book, uid, body, input)
+	write, err := s.createWrite(ctx, user, book, uid, body, input, s.store.Contacts.GetByUID)
 	if err != nil {
 		return nil, err
 	}
 	return s.putContact(ctx, write)
 }
 
-// createWrite decides the creation of the contact uid in book and returns the
-// write that carries it out.
-func (s *Service) createWrite(ctx context.Context, user *store.User, book *store.AddressBook, uid, body string, input UpsertInput) (store.ContactObjectWrite, error) {
+// contactLookup finds the contact of a book holding a UID, nil when none does,
+// as store.ContactRepository.GetByUID does.
+type contactLookup func(ctx context.Context, bookID int64, uid string) (*store.Contact, error)
+
+// createWrite decides the creation of the contact uid in book, finding the
+// contact holding uid with lookup, and returns the write that carries it out.
+func (s *Service) createWrite(ctx context.Context, user *store.User, book *store.AddressBook, uid, body string, input UpsertInput, lookup contactLookup) (store.ContactObjectWrite, error) {
 	resourceName := newContactResourceName(uid)
 	guard, err := s.writeGuard(ctx, user, aclScope{bookID: book.ID, resourceName: resourceName, book: book})
 	if err != nil {
@@ -382,7 +386,7 @@ func (s *Service) createWrite(ctx context.Context, user *store.User, book *store
 	if err := s.lockedAheadOfPreconditions(ctx, input, lockPreconditions); err != nil {
 		return store.ContactObjectWrite{}, err
 	}
-	existing, err := s.store.Contacts.GetByUID(ctx, book.ID, uid)
+	existing, err := lookup(ctx, book.ID, uid)
 	if err != nil {
 		return store.ContactObjectWrite{}, err
 	}
@@ -538,18 +542,19 @@ func (s *Service) updateContactOnce(ctx context.Context, user *store.User, bookI
 	if book == nil {
 		return nil, ErrNotFound
 	}
-	write, err := s.updateWrite(ctx, user, book, uid, input)
+	write, err := s.updateWrite(ctx, user, book, uid, input, s.store.Contacts.GetByUID)
 	if err != nil {
 		return nil, err
 	}
 	return s.putContact(ctx, write)
 }
 
-// updateWrite decides the replacement of the contact uid of book and returns
-// the write that carries it out. It is ErrNotFound for a UID the book does not
-// hold, unless the user's refusal of write-content on the book is the answer.
-func (s *Service) updateWrite(ctx context.Context, user *store.User, book *store.AddressBook, uid string, input UpsertInput) (store.ContactObjectWrite, error) {
-	existing, err := s.store.Contacts.GetByUID(ctx, book.ID, uid)
+// updateWrite decides the replacement of the contact uid of book, finding it
+// with lookup, and returns the write that carries it out. It is ErrNotFound
+// for a UID the book does not hold, unless the user's refusal of
+// write-content on the book is the answer.
+func (s *Service) updateWrite(ctx context.Context, user *store.User, book *store.AddressBook, uid string, input UpsertInput, lookup contactLookup) (store.ContactObjectWrite, error) {
+	existing, err := lookup(ctx, book.ID, uid)
 	if err != nil {
 		return store.ContactObjectWrite{}, err
 	}

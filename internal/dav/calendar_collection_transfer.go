@@ -15,8 +15,10 @@ import (
 )
 
 // transferCalendarCollection answers a COPY or MOVE of the calendar collection
-// named by sourceSegment, retrying while the store reports changed state.
-func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Request, req copyMoveRequest, sourceSegment, depth string, operation store.CalendarCollectionTransferOperation, retries int) {
+// named by sourceSegment, retrying while the store reports changed state. A
+// retry passes bound, its first attempt's transfer: the URLs must still name
+// the source and any destination that attempt resolved.
+func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Request, req copyMoveRequest, sourceSegment, depth string, operation store.CalendarCollectionTransferOperation, retries int, bound *store.CalendarCollectionTransfer) {
 	user, sourcePath, destinationPath, overwrite := req.user, req.srcPath, req.destPath, req.overwrite
 	if cleanDAVPath(sourcePath) == cleanDAVPath(destinationPath) {
 		writeDAVError(w, http.StatusForbidden, "cannot-copy-move-onto-itself")
@@ -43,6 +45,9 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 	}
 	if err != nil {
 		writeResolutionError(w, err, "failed to resolve source calendar")
+		return
+	}
+	if bound != nil && collectionRebound(w, &bound.SourceID, sourceID) {
 		return
 	}
 	var source *store.CalendarAccess
@@ -78,6 +83,10 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 			return
 		}
 		writeServerFailure(w, err, "failed to resolve destination calendar")
+		return
+	}
+	if bound != nil && bound.ExpectedDestination.Exists && (destination == nil || destination.ID != bound.ExpectedDestination.ID) {
+		http.Error(w, "collection changed while writing; retry the request", http.StatusConflict)
 		return
 	}
 	if destination != nil && destination.ID == source.ID {
@@ -138,11 +147,12 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
 		return
 	}
-	if !h.requirePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt))) {
+	held, ok := h.requireWritePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt)))
+	if !ok {
 		return
 	}
 
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, lockPaths...)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, lockPaths...)
 	if !ok {
 		return
 	}
@@ -191,9 +201,16 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 	}
 	if errors.Is(err, store.ErrResourceStateChanged) && retries > 0 {
 		// The collection, its members or the ACL the request was authorized
-		// against changed; the next attempt re-reads all of them.
-		invalidateDAVRequestState(r.Context())
-		h.transferCalendarCollection(w, r, req, sourceSegment, depth, operation, retries-1)
+		// against changed; the next attempt re-reads all of them, and the
+		// members the If header's URLs name.
+		if err := h.invalidateRequestResolution(r); err != nil {
+			writeServerFailure(w, err, "failed to resolve resource")
+			return
+		}
+		if bound == nil {
+			bound = &transfer
+		}
+		h.transferCalendarCollection(w, r, req, sourceSegment, depth, operation, retries-1, bound)
 		return
 	}
 	if err != nil {

@@ -126,7 +126,8 @@ func (h *Handler) CreateAddressBook(w http.ResponseWriter, r *http.Request) {
 	h.redirect(w, r, "/addressbooks", map[string]string{"status": "addressbook_created"})
 }
 
-// RenameAddressBook renames an existing address book.
+// RenameAddressBook sets the display name of an existing address book, the
+// label it is shown by; its CardDAV URL stays.
 func (h *Handler) RenameAddressBook(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		h.redirect(w, r, "/addressbooks", map[string]string{"error": "invalid form"})
@@ -340,7 +341,7 @@ func (h *Handler) ViewAddressBook(w http.ResponseWriter, r *http.Request) {
 
 	totalPages := (result.TotalCount + limit - 1) / limit
 	data := h.withFlash(r, map[string]any{
-		"Title":           book.Name + " - Address Book",
+		"Title":           book.Label() + " - Address Book",
 		"User":            user,
 		"AddressBook":     book,
 		"CanEdit":         access.Editor,

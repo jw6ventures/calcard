@@ -52,6 +52,12 @@ func (h *DavServer) canonicalCollectionPath(ctx context.Context, user *store.Use
 	if segment == "" {
 		return prefix, nil
 	}
+	// "." and ".." would clean pendingCollectionPath into the requester's or
+	// every user's pending scope, which no request may address: they name no
+	// collection.
+	if isDotSegment(segment) {
+		return "", store.ErrNotFound
+	}
 
 	id, ok, err := resolve(ctx, user, segment)
 	if err != nil {

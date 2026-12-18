@@ -62,22 +62,45 @@ func (s birthdayCollectionState) syncToken() string {
 // store with no address books behind it counts no books and no ctags, which is
 // the version of a collection that generates nothing.
 func (h *DavServer) readBirthdayCollectionState(ctx context.Context, userID int64) (birthdayCollectionState, error) {
-	state := birthdayCollectionState{year: birthdayGenerationYear()}
-	if h.store == nil || h.store.AddressBooks == nil {
-		return state, nil
-	}
-	books, err := h.store.AddressBooks.ListByUser(ctx, userID)
+	source, err := h.readBirthdaySource(ctx, userID)
 	if err != nil {
 		return birthdayCollectionState{}, err
 	}
-	state.books = len(books)
+	return birthdayCollectionStateOf(source), nil
+}
+
+// readBirthdaySource reads the state the generated collection is versioned
+// by: the user's address books, in the year it is generated in. It is nil for
+// a store with no address books behind it.
+func (h *DavServer) readBirthdaySource(ctx context.Context, userID int64) (*store.AddressBooksState, error) {
+	if h.store == nil || h.store.AddressBooks == nil {
+		return nil, nil
+	}
+	books, err := h.store.AddressBooks.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	source := &store.AddressBooksState{UserID: userID, Year: birthdayGenerationYear(), Books: make([]store.AddressBookVersion, 0, len(books))}
 	for i := range books {
-		state.ctagSum += books[i].CTag
-		if books[i].UpdatedAt.After(state.updatedAt) {
-			state.updatedAt = books[i].UpdatedAt
+		source.Books = append(source.Books, store.AddressBookVersion{ID: books[i].ID, CTag: books[i].CTag, UpdatedAt: books[i].UpdatedAt})
+	}
+	return source, nil
+}
+
+// birthdayCollectionStateOf is the version of the collection generated from
+// source, nil for one with no address books.
+func birthdayCollectionStateOf(source *store.AddressBooksState) birthdayCollectionState {
+	if source == nil {
+		return birthdayCollectionState{year: birthdayGenerationYear()}
+	}
+	state := birthdayCollectionState{year: source.Year, books: len(source.Books)}
+	for _, book := range source.Books {
+		state.ctagSum += book.CTag
+		if book.UpdatedAt.After(state.updatedAt) {
+			state.updatedAt = book.UpdatedAt
 		}
 	}
-	return state, nil
+	return state
 }
 
 func birthdayCalendarCollection(href, principalHref string, state birthdayCollectionState) response {

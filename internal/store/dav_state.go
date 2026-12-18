@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -25,6 +26,12 @@ import (
 // modification date an RFC 9110 §13.1.4 If-Unmodified-Since was evaluated
 // against, which moves without the entity tag when the resource's ACL is
 // changed.
+//
+// BodyUnread marks the state of a contact a metadata read returned, without
+// its body: RawData is empty and is not compared. The body is pinned instead
+// by the ETag, which every write derives from the body it stores, together
+// with the row's ID and LastModified, which every write of the row moves; the
+// state holds only while all three are what the read found.
 type DAVResourceState struct {
 	Exists       bool
 	ID           int64
@@ -34,6 +41,7 @@ type DAVResourceState struct {
 	RawData      string
 	LastModified time.Time
 	ACL          *ACLGuard
+	BodyUnread   bool
 }
 
 type ContactTransferExpectation struct {
@@ -59,6 +67,57 @@ type ACLGuard struct {
 // NewACLGuard pins entries as everything stored for resourcePaths.
 func NewACLGuard(resourcePaths []string, entries []ACLEntry) *ACLGuard {
 	return &ACLGuard{paths: slices.Clone(resourcePaths), fingerprint: aclFingerprint(entries)}
+}
+
+// VisibilityPin pins whether a requester could read a resource, as decided
+// from the ACL entries stored at its decision paths, its own and its
+// collection's. Only the decision is pinned: an ACL change that leaves it as
+// it was fails nothing, so the write's outcome tells the requester nothing of
+// an ACL they may not read. Every ACL write holds the path of the resource it
+// changes exclusively, which conflicts with the precondition's resource and
+// ancestors held shared, so the decision cannot change again before the
+// write commits.
+type VisibilityPin struct {
+	guard    ACLGuard
+	readable bool
+	// readableFrom decides, from the entries stored at the guarded paths,
+	// whether the requester may read the resource, by the rules readable
+	// was decided by.
+	readableFrom func(entries []ACLEntry) bool
+	// stale reports that the entries pinned decide otherwise than readable:
+	// it was decided partly from state read before them, such as the
+	// requester's stored access to a calendar, which an ACL write committed
+	// in between left behind. The pin then never holds, so the request
+	// decides again from fresh reads.
+	stale bool
+}
+
+// NewVisibilityPin pins readable, decided by readableFrom from entries, all
+// that is stored at resourcePaths.
+func NewVisibilityPin(resourcePaths []string, entries []ACLEntry, readable bool, readableFrom func(entries []ACLEntry) bool) *VisibilityPin {
+	return &VisibilityPin{
+		guard:        *NewACLGuard(resourcePaths, entries),
+		readable:     readable,
+		readableFrom: readableFrom,
+		stale:        readableFrom(entries) != readable,
+	}
+}
+
+// visibilityPinHoldsTx reports whether pin's requester may still read its
+// resource as it was pinned, decided again only once the entries it was
+// decided from have changed.
+func visibilityPinHoldsTx(ctx context.Context, tx *sql.Tx, pin VisibilityPin) (bool, error) {
+	if pin.stale {
+		return false, nil
+	}
+	entries, err := aclEntriesTx(ctx, tx, pin.guard.paths)
+	if err != nil {
+		return false, err
+	}
+	if aclFingerprint(entries) == pin.guard.fingerprint {
+		return true, nil
+	}
+	return pin.readableFrom(entries) == pin.readable, nil
 }
 
 // aclFingerprint digests the parts of entries an ACL decision reads, in an
@@ -206,14 +265,21 @@ func EventDAVResourceState(event *Event) DAVResourceState {
 	}
 }
 
+// ContactDAVResourceState is the state a decision taken on contact pins. A
+// contact a metadata read returned, its RawVCard empty and its BodySize set,
+// has its body pinned as BodyUnread describes.
 func ContactDAVResourceState(contact *Contact) DAVResourceState {
 	if contact == nil {
 		return DAVResourceState{}
 	}
-	return DAVResourceState{
+	state := DAVResourceState{
 		Exists: true, ID: contact.ID, UID: contact.UID, ResourceName: storedContactResourceName(*contact),
 		ETag: contact.ETag, RawData: contact.RawVCard,
 	}
+	if contact.RawVCard == "" && contact.BodySize > 0 {
+		state.BodyUnread, state.LastModified = true, contact.LastModified
+	}
+	return state
 }
 
 // CreateCalendarAndState creates a calendar collection together with the DAV
@@ -247,8 +313,13 @@ func (s *Store) CreateCalendarAndState(ctx context.Context, cal Calendar, dead [
 	}
 	defer tx.Rollback()
 
-	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions); err != nil {
+	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, collectionNamingLockPaths(CollectionKindCalendar, cal.Name, cal.Slug)...); err != nil {
 		return nil, err
+	}
+	if cal.Slug != nil {
+		if err := calendarSegmentTakenTx(ctx, tx, cal.UserID, *cal.Slug); err != nil {
+			return nil, err
+		}
 	}
 	created, err := createCalendarTx(ctx, tx, cal)
 	if err != nil {
@@ -269,8 +340,31 @@ func (s *Store) CreateCalendarAndState(ctx context.Context, cal Calendar, dead [
 	return created, nil
 }
 
+// calendarSegmentTakenTx is ErrConflict when one of userID's own calendars
+// already answers at segment, by its slug or its name, matched without regard
+// to case as MKCALENDAR checks the location before it creates: a calendar
+// another request created while this one waited for the naming locks, as the
+// user's default calendar, which has no slug, is. The segment would otherwise
+// name both.
+func calendarSegmentTakenTx(ctx context.Context, tx *sql.Tx, userID int64, segment string) error {
+	var taken bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM calendars WHERE user_id=$1 AND (LOWER(slug)=LOWER($2) OR LOWER(name)=LOWER($2)))`, userID, segment).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return ErrConflict
+	}
+	return nil
+}
+
 // validateLockPreconditionsTx serializes the transaction on the precondition
-// paths and then checks that the request may write under the locks on them.
+// paths and then checks that the request may write under the locks on them,
+// that every lock token a precondition requires is still active
+// (CheckLockPreconditions), and that every resource state a precondition pins
+// still holds (validateStatePinsTx). UNLOCK deletes a lock under the path
+// locks of the resource it is on, so a token found here is not unlocked
+// before the commit. The reads see what an earlier holder of the paths
+// committed only under pathLockedTxOptions.
 //
 // A precondition path that is an ancestor of another one is named so that a
 // depth-infinity lock there is honoured, not because the request targets it.
@@ -289,7 +383,16 @@ func (s *Store) CreateCalendarAndState(ctx context.Context, cal Calendar, dead [
 // whether or not the request carried any precondition, so they are acquired
 // even when there is nothing to validate.
 func validateLockPreconditionsTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition, alsoSerialize ...string) error {
-	if err := serializeLockPreconditionsTx(ctx, tx, preconditions, alsoSerialize...); err != nil {
+	return validateLockPreconditionsHoldingTx(ctx, tx, preconditions, nil, alsoSerialize...)
+}
+
+// validateLockPreconditionsHoldingTx is validateLockPreconditionsTx for a
+// member write that also holds the identity locks identityKeys names, which it
+// takes in the statement taking the path locks, after them, saving the round
+// trip of acquireDAVObjectIdentityLocks inside the collection's critical
+// section.
+func validateLockPreconditionsHoldingTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition, identityKeys []string, alsoSerialize ...string) error {
+	if err := serializeLockPreconditionsTx(ctx, tx, preconditions, identityKeys, alsoSerialize...); err != nil {
 		return err
 	}
 	if len(preconditions) == 0 {
@@ -299,24 +402,626 @@ func validateLockPreconditionsTx(ctx context.Context, tx *sql.Tx, preconditions 
 	if err != nil {
 		return err
 	}
-	if !LockPreconditionsSatisfied(preconditions, locks) {
-		return ErrLockConflict
+	if err := CheckLockPreconditions(preconditions, locks); err != nil {
+		return err
+	}
+	return validateStatePinsTx(ctx, tx, preconditions)
+}
+
+// pathLockedTxOptions are the options of every transaction that reads state
+// once it holds DAV path or identity advisory locks and relies on seeing what
+// the lock's previous holder committed: a lock token an UNLOCK withdrew, a
+// collection a MKCOL created, a lock's expiry. Only READ COMMITTED takes a
+// snapshot per statement. Under a session default of REPEATABLE READ or
+// SERIALIZABLE the transaction's first statement fixes its snapshot, ahead of
+// the wait for the lock, and every later read would see the state from before
+// the wait.
+func pathLockedTxOptions() *sql.TxOptions {
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+}
+
+// validateStatePinsTx fails with ErrLockTokenWithdrawn when a resource a
+// precondition's StatePin names is no longer in the pinned state, the URL
+// its Binding records no longer names it, or its Visibility no longer holds.
+func validateStatePinsTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition) error {
+	for _, precondition := range preconditions {
+		if precondition.Binding != nil {
+			holds, err := urlBindingHoldsTx(ctx, tx, *precondition.Binding)
+			if err != nil {
+				return err
+			}
+			if !holds {
+				return ErrLockTokenWithdrawn
+			}
+		}
+		if precondition.Visibility != nil {
+			holds, err := visibilityPinHoldsTx(ctx, tx, *precondition.Visibility)
+			if err != nil {
+				return err
+			}
+			if !holds {
+				return ErrLockTokenWithdrawn
+			}
+		}
+		if precondition.StatePin == nil {
+			continue
+		}
+		holds, err := statePinHoldsTx(ctx, tx, precondition.ResourcePath, *precondition.StatePin)
+		if err != nil {
+			return err
+		}
+		if !holds {
+			return ErrLockTokenWithdrawn
+		}
 	}
 	return nil
 }
 
-// serializeLockPreconditionsTx takes the path locks validateLockPreconditionsTx
-// documents, without reading any lock.
-func serializeLockPreconditionsTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition, alsoSerialize ...string) error {
-	if len(preconditions) == 0 && len(alsoSerialize) == 0 {
+// urlBindingHoldsTx reports whether the URL binding records still names what
+// it named: the collection its segment resolves to by the rules the DAV layer
+// resolves it by, and the member its member segment reaches there, or another
+// member the requester may no more read than the one it named
+// (URLBinding.Concealed).
+func urlBindingHoldsTx(ctx context.Context, tx *sql.Tx, binding URLBinding) (bool, error) {
+	if binding.Segment != "" {
+		collectionID, err := boundCollectionTx(ctx, tx, binding)
+		if err != nil || collectionID != binding.CollectionID {
+			return false, err
+		}
+	}
+	if len(binding.MemberNames) == 0 {
+		return true, nil
+	}
+	members, collectionColumn := "events", "calendar_id"
+	if binding.Kind == CollectionKindAddressBook {
+		members, collectionColumn = "contacts", "address_book_id"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT resource_name FROM `+members+` WHERE `+collectionColumn+`=$1 AND resource_name = ANY($2)`,
+		binding.CollectionID, pq.Array(binding.MemberNames))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	stored := make(map[string]struct{}, len(binding.MemberNames))
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		stored[name] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	named := binding.MemberFallback
+	for _, name := range binding.MemberNames {
+		if _, ok := stored[name]; ok {
+			named = name
+			break
+		}
+	}
+	if named == binding.Member {
+		return true, nil
+	}
+	pin, ok := binding.Concealed[named]
+	if !ok {
+		return false, nil
+	}
+	return visibilityPinHoldsTx(ctx, tx, *pin)
+}
+
+// boundCollectionTx is the collection binding's segment names for its user
+// now, 0 for none or for one it names ambiguously: an address book of theirs
+// by name, or a calendar they can reach ranked by BindCalendarSegment.
+func boundCollectionTx(ctx context.Context, tx *sql.Tx, binding URLBinding) (int64, error) {
+	if binding.Kind == CollectionKindAddressBook {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM address_books WHERE user_id=$1 AND name=$2`, binding.UserID, binding.Segment)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return 0, err
+			}
+			ids = append(ids, id)
+		}
+		if len(ids) != 1 {
+			return 0, rows.Err()
+		}
+		return ids[0], rows.Err()
+	}
+	// The candidates are those ListAccessible lists that the segment could
+	// name by slug or name.
+	query := `
+SELECT c.id, c.user_id = $1, c.slug, c.name
+FROM calendars c
+WHERE (c.slug = $3 OR c.name = $2)
+  AND (c.user_id = $1 OR ` + calendarACLAnyAccessExpr("$1") + ` OR ` + calendarObjectACLAnyAccessExpr("$1") + `)`
+	rows, err := tx.QueryContext(ctx, query, binding.UserID, binding.Segment, strings.ToLower(binding.Segment))
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var named int64
+	best, ambiguous := CalendarUnbound, false
+	for rows.Next() {
+		var id int64
+		var own bool
+		var slug sql.NullString
+		var name string
+		if err := rows.Scan(&id, &own, &slug, &name); err != nil {
+			return 0, err
+		}
+		switch rank := BindCalendarSegment(own, nullableString(slug), name, binding.Segment); {
+		case rank < best:
+			named, best, ambiguous = id, rank, false
+		case rank == best && rank != CalendarUnbound:
+			ambiguous = true
+		}
+	}
+	if ambiguous {
+		return 0, rows.Err()
+	}
+	return named, rows.Err()
+}
+
+// CalendarSegmentBinding ranks how a collection segment that is not an ID
+// names a calendar a user can reach, strongest first. A slug is the URL a
+// client bound by MKCALENDAR (RFC 4791 §5.3.1), so it outranks any display
+// name, and the user's own calendars outrank those shared with them.
+type CalendarSegmentBinding int
+
+const (
+	CalendarBoundByOwnSlug CalendarSegmentBinding = iota
+	CalendarBoundByOwnName
+	CalendarBoundBySharedSlug
+	CalendarBoundBySharedName
+	CalendarUnbound
+)
+
+// BindCalendarSegment ranks how segment names a calendar with slug and name,
+// own when the user it is resolved for owns it.
+func BindCalendarSegment(own bool, slug *string, name, segment string) CalendarSegmentBinding {
+	slugMatches := slug != nil && *slug == strings.ToLower(segment)
+	switch {
+	case slugMatches && own:
+		return CalendarBoundByOwnSlug
+	case name == segment && own:
+		return CalendarBoundByOwnName
+	case slugMatches:
+		return CalendarBoundBySharedSlug
+	case name == segment:
+		return CalendarBoundBySharedName
+	}
+	return CalendarUnbound
+}
+
+// urlBindingPaths are the paths a write rebinding binding's collection segment
+// holds exclusively: the pending path a MKCOL of a collection under that
+// segment takes, and the segment's naming locks, which every write giving a
+// collection a name or slug the segment could match takes
+// (collectionNamingLockPaths). A rename of the bound collection away holds its
+// own path, which a precondition's resource lies in.
+func urlBindingPaths(binding URLBinding) []string {
+	if binding.Segment == "" {
 		return nil
 	}
-	serializationTargets := append(slices.Clone(alsoSerialize), lockPreconditionTargets(preconditions, alsoSerialize)...)
-	return acquireDAVPathLocks(ctx, tx, serializationTargets...)
+	prefix := "/dav/calendars/.pending/"
+	if binding.Kind == CollectionKindAddressBook {
+		prefix = "/dav/addressbooks/.pending/"
+	}
+	paths := []string{prefix + strconv.FormatInt(binding.UserID, 10) + "/" + binding.Segment, collectionSegmentLockPath(binding.Kind, binding.Segment)}
+	if lower := strings.ToLower(binding.Segment); binding.Kind == CollectionKindCalendar && lower != binding.Segment {
+		paths = append(paths, collectionSegmentLockPath(binding.Kind, lower))
+	}
+	return paths
+}
+
+// collectionNamingLockPaths are the naming locks a write giving a collection of
+// kind name, and a calendar slug, holds exclusively: those of the segments
+// that could name it by them, the name itself and the slug, which a calendar
+// segment matches lowercased. They are no paths of any user's, so a rename of
+// a collection shared with others serializes against their URLs as well.
+func collectionNamingLockPaths(kind, name string, slug *string) []string {
+	paths := []string{collectionSegmentLockPath(kind, name)}
+	if slug != nil && *slug != name {
+		paths = append(paths, collectionSegmentLockPath(kind, *slug))
+	}
+	return paths
+}
+
+// collectionSegmentLockPath is the naming lock of segment among collections of
+// kind. It holds no slash, so it has no ancestors to lock with it.
+func collectionSegmentLockPath(kind, segment string) string {
+	return kind + "-segment:" + url.PathEscape(segment)
+}
+
+// collectionNamingPathsTx are the naming locks (collectionNamingLockPaths) of
+// the stored calendar or address book resourcePath is or lies in, none for a
+// path in no stored collection. A write that changes what a segment naming
+// that collection names without renaming it, an ACL write on a calendar,
+// which can make it reachable to a user whose segment then names it, or a
+// delete, which can leave a segment naming another collection or none, holds
+// them exclusively with its other locks. They are read before any lock is
+// held, so the write follows its acquisition with checkCollectionNamingTx.
+func collectionNamingPathsTx(ctx context.Context, tx *sql.Tx, resourcePath string) ([]string, error) {
+	kind, name, slug, found, err := collectionNamesTx(ctx, tx, resourcePath)
+	if err != nil || !found {
+		return nil, err
+	}
+	return collectionNamingLockPaths(kind, name, slug), nil
+}
+
+// collectionNamesTx reads the kind, name and, for a calendar, slug of the
+// stored calendar or address book resourcePath is or lies in; found is false
+// for a path in no stored collection.
+func collectionNamesTx(ctx context.Context, tx *sql.Tx, resourcePath string) (kind, name string, slug *string, found bool, err error) {
+	table, id, ok := collectionOfPath(resourcePath)
+	if !ok {
+		return "", "", nil, false, nil
+	}
+	kind = CollectionKindAddressBook
+	var storedSlug sql.NullString
+	if table == "calendars" {
+		kind = CollectionKindCalendar
+		err = tx.QueryRowContext(ctx, `SELECT name, slug FROM calendars WHERE id=$1`, id).Scan(&name, &storedSlug)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT name FROM address_books WHERE id=$1`, id).Scan(&name)
+	}
+	if collectionNamingReadHook != nil {
+		collectionNamingReadHook()
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", "", nil, false, nil
+	case err != nil:
+		return "", "", nil, false, err
+	}
+	return kind, name, nullableString(storedSlug), true, nil
+}
+
+// collectionNamingReadHook, set only by tests, runs after each read of a
+// collection's names, so a test can commit a rename between that read and
+// the locks taken by it.
+var collectionNamingReadHook func()
+
+// errCollectionRenamed reports that a collection was renamed between the read
+// of its names and the acquisition of their naming locks with its path.
+var errCollectionRenamed = errors.New("collection renamed while its naming locks were taken")
+
+// namingLockAttempts bounds how often a transaction taking a collection's
+// naming locks starts over after finding it renamed meanwhile.
+const namingLockAttempts = 3
+
+// retryRenamedCollection runs attempt, one whole transaction that takes
+// collections' naming locks, and runs it again from its start while it fails
+// with errCollectionRenamed, so it reads the names again and takes all its
+// locks in one ordered pass. It never waits for a lock while holding others,
+// which a write holding the new name's lock and waiting for the collection's
+// path would close a deadlock with. A collection renamed on every attempt
+// fails the write with ErrResourceStateChanged.
+func retryRenamedCollection(attempt func() error) error {
+	for range namingLockAttempts {
+		if err := attempt(); !errors.Is(err, errCollectionRenamed) {
+			return err
+		}
+	}
+	return ErrResourceStateChanged
+}
+
+// checkCollectionNamingTx fails with errCollectionRenamed when the collection
+// resourcePath is or lies in has a name or slug whose naming lock is not among
+// held, the locks the caller took with the collection's path from the names
+// collectionNamingPathsTx read before. No rename commits while that path is
+// held, so names that check stay the collection's until the caller commits.
+func checkCollectionNamingTx(ctx context.Context, tx *sql.Tx, resourcePath string, held []string) error {
+	current, err := collectionNamingPathsTx(ctx, tx, resourcePath)
+	if err != nil {
+		return err
+	}
+	for _, namingPath := range current {
+		if !slices.Contains(held, namingPath) {
+			return errCollectionRenamed
+		}
+	}
+	return nil
+}
+
+// renameNamingPathsTx are the naming locks a write giving the collection at
+// collectionPath, of kind, the name name holds exclusively: none when the
+// collection carries that name already, since a write keeping its name
+// changes nothing a segment names and would otherwise wait for every write on
+// a URL naming any user's collection of that name; otherwise the new name's
+// and the old name's and slug's, since a segment matching the old name can
+// name another collection once this one leaves it, as when two calendars tie
+// for it, or none, though its new name matches a segment it answered to
+// already. They are returned with the names read, which the write checks
+// again once its locks are held (checkCollectionUnrenamedTx).
+func renameNamingPathsTx(ctx context.Context, tx *sql.Tx, kind, collectionPath, name string) (lock, read []string, err error) {
+	_, current, slug, found, err := collectionNamesTx(ctx, tx, collectionPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if found {
+		read = collectionNamingLockPaths(kind, current, slug)
+		if current == name {
+			return nil, read, nil
+		}
+	}
+	lock = slices.Clone(read)
+	for _, namingPath := range collectionNamingLockPaths(kind, name, nil) {
+		if !slices.Contains(lock, namingPath) {
+			lock = append(lock, namingPath)
+		}
+	}
+	return lock, read, nil
+}
+
+// checkCollectionUnrenamedTx fails with errCollectionRenamed when the
+// collection at collectionPath no longer has the names renameNamingPathsTx
+// read before the caller took its path: a rename committed in between could
+// have given it the name the caller then took no naming lock for.
+func checkCollectionUnrenamedTx(ctx context.Context, tx *sql.Tx, collectionPath string, read []string) error {
+	current, err := collectionNamingPathsTx(ctx, tx, collectionPath)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(current, read) {
+		return errCollectionRenamed
+	}
+	return nil
+}
+
+// memberACLNamingPathsTx are the naming locks a write moving the event at
+// fromStatePath in calendar fromCalendarID to toStatePath in calendar
+// toCalendarID, or removing the one at toStatePath, holds: those of both
+// calendars when ACL entries leave one of them. An entry granting a user
+// access to a member makes its calendar reachable to them (aclNamingPathsTx),
+// so a member carrying entries that moves to another calendar, or one carrying
+// entries that a delete, a COPY or a MOVE onto it removes, can change what one
+// of their URL segments names. A removal passes no fromStatePath and the
+// calendar it removes from as both. They are read before any lock is held, so
+// the write checks them again with checkMemberACLNamingTx once its locks are.
+func memberACLNamingPathsTx(ctx context.Context, tx *sql.Tx, fromCalendarID, toCalendarID int64, fromStatePath, toStatePath string) ([]string, error) {
+	var leaving []string
+	if fromCalendarID != toCalendarID && fromStatePath != "" {
+		leaving = append(leaving, fromStatePath)
+	}
+	if toStatePath != "" && toStatePath != fromStatePath {
+		leaving = append(leaving, toStatePath)
+	}
+	if len(leaving) == 0 {
+		return nil, nil
+	}
+	var carried bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM acl_entries WHERE resource_path = ANY($1))`,
+		pq.Array(leaving)).Scan(&carried); err != nil || !carried {
+		return nil, err
+	}
+	calendars := []int64{fromCalendarID}
+	if toCalendarID != fromCalendarID {
+		calendars = append(calendars, toCalendarID)
+	}
+	var naming []string
+	for _, calendarID := range calendars {
+		paths, err := collectionNamingPathsTx(ctx, tx, calendarCollectionLockPath(calendarID))
+		if err != nil {
+			return nil, err
+		}
+		naming = append(naming, paths...)
+	}
+	return naming, nil
+}
+
+// checkMemberACLNamingTx fails with errCollectionRenamed when the write
+// memberACLNamingPathsTx describes needs a naming lock that is not among held,
+// read again once the write holds the calendars it touches: an ACL write or
+// rename committed in between could have changed what it needs.
+func checkMemberACLNamingTx(ctx context.Context, tx *sql.Tx, fromCalendarID, toCalendarID int64, fromStatePath, toStatePath string, held []string) error {
+	needed, err := memberACLNamingPathsTx(ctx, tx, fromCalendarID, toCalendarID, fromStatePath, toStatePath)
+	if err != nil {
+		return err
+	}
+	for _, namingPath := range needed {
+		if !slices.Contains(held, namingPath) {
+			return errCollectionRenamed
+		}
+	}
+	return nil
+}
+
+// aclNamingPathsTx are the naming locks an ACL write at resourcePath holds:
+// those of the calendar it is or lies in, which an entry granting access to it
+// or to one of its members can make reachable to a user whose segment then
+// names it, or unreachable to one whose segment named it. An address book
+// segment names one of the user's own books whatever their ACLs, so an ACL
+// write on one holds none.
+func aclNamingPathsTx(ctx context.Context, tx *sql.Tx, resourcePath string) ([]string, error) {
+	if !strings.HasPrefix(resourcePath, "/dav/calendars/") {
+		return nil, nil
+	}
+	return collectionNamingPathsTx(ctx, tx, resourcePath)
+}
+
+// checkACLNamingTx is checkCollectionNamingTx for an ACL write at
+// resourcePaths that held the naming locks aclNamingPathsTx read.
+func checkACLNamingTx(ctx context.Context, tx *sql.Tx, held []string, resourcePaths ...string) error {
+	for _, resourcePath := range resourcePaths {
+		if !strings.HasPrefix(resourcePath, "/dav/calendars/") {
+			continue
+		}
+		if err := checkCollectionNamingTx(ctx, tx, resourcePath, held); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateACLWriteLockPreconditionsTx is validateLockPreconditionsTx for an ACL
+// write at resourcePath, which also holds the naming locks aclNamingPathsTx
+// names. It fails with errCollectionRenamed as checkCollectionNamingTx does,
+// so its transaction runs under retryRenamedCollection.
+func validateACLWriteLockPreconditionsTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition, resourcePath string) error {
+	naming, err := aclNamingPathsTx(ctx, tx, resourcePath)
+	if err != nil {
+		return err
+	}
+	if err := validateLockPreconditionsTx(ctx, tx, preconditions, append(naming, resourcePath)...); err != nil {
+		return err
+	}
+	return checkACLNamingTx(ctx, tx, naming, resourcePath)
+}
+
+// statePinTarget is the stored row a canonical state path names: a calendar
+// or address book, or a member of one when resourceName is set.
+type statePinTarget struct {
+	prefix, collections, members, collectionColumn string
+	collectionID                                   int64
+	resourceName                                   string
+}
+
+func parseStatePinTarget(statePath string) (statePinTarget, bool) {
+	for _, target := range []statePinTarget{
+		{prefix: "/dav/calendars/", collections: "calendars", members: "events", collectionColumn: "calendar_id"},
+		{prefix: "/dav/addressbooks/", collections: "address_books", members: "contacts", collectionColumn: "address_book_id"},
+	} {
+		rest, found := strings.CutPrefix(statePath, target.prefix)
+		if !found {
+			continue
+		}
+		segment, resourceName, _ := strings.Cut(rest, "/")
+		id, err := strconv.ParseInt(segment, 10, 64)
+		if err != nil || id <= 0 {
+			return statePinTarget{}, false
+		}
+		target.collectionID, target.resourceName = id, resourceName
+		return target, true
+	}
+	return statePinTarget{}, false
+}
+
+// statePinHoldsTx reports whether the resource at the canonical statePath is
+// in pin's state: a member by its stored entity tag, a collection by its
+// updated_at, and a generated resource by the address books it is derived
+// from. A resource that is not there has neither, which holds a pin only of
+// states ruled out; so does a path naming no stored collection or member,
+// which never takes either.
+func statePinHoldsTx(ctx context.Context, tx *sql.Tx, statePath string, pin ResourceStatePin) (bool, error) {
+	if pin.AddressBooks != nil {
+		return addressBooksStateHoldsTx(ctx, tx, *pin.AddressBooks)
+	}
+	target, ok := parseStatePinTarget(statePath)
+	if !ok {
+		if pin.ETag != "" || !pin.UpdatedAt.IsZero() {
+			return false, fmt.Errorf("state pin on %q, which names no stored collection or member", statePath)
+		}
+		return true, nil
+	}
+	if target.resourceName == "" {
+		var updatedAt time.Time
+		err := tx.QueryRowContext(ctx, `SELECT updated_at FROM `+target.collections+` WHERE id=$1`, target.collectionID).Scan(&updatedAt)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return pin.UpdatedAt.IsZero(), nil
+		case err != nil:
+			return false, err
+		}
+		return pin.UpdatedAt.IsZero() || updatedAt.Equal(pin.UpdatedAt), nil
+	}
+	var etag string
+	err := tx.QueryRowContext(ctx, `SELECT etag FROM `+target.members+` WHERE `+target.collectionColumn+`=$1 AND resource_name=$2`,
+		target.collectionID, target.resourceName).Scan(&etag)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return pin.ETag == "", nil
+	case err != nil:
+		return false, err
+	}
+	return (pin.ETag == "" || etag == pin.ETag) && !slices.Contains(pin.NotETags, etag), nil
+}
+
+// addressBooksStateHoldsTx reports whether the user's address books are
+// still exactly those of state, each at its pinned version, in the UTC year
+// the state was read in.
+func addressBooksStateHoldsTx(ctx context.Context, tx *sql.Tx, state AddressBooksState) (bool, error) {
+	if state.Year != time.Now().UTC().Year() {
+		return false, nil
+	}
+	pinned := slices.SortedFunc(slices.Values(state.Books), func(a, b AddressBookVersion) int { return cmp.Compare(a.ID, b.ID) })
+	rows, err := tx.QueryContext(ctx, `SELECT id, ctag, updated_at FROM address_books WHERE user_id=$1 ORDER BY id`, state.UserID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	matched := 0
+	for rows.Next() {
+		var book AddressBookVersion
+		if err := rows.Scan(&book.ID, &book.CTag, &book.UpdatedAt); err != nil {
+			return false, err
+		}
+		if matched == len(pinned) || pinned[matched].ID != book.ID || pinned[matched].CTag != book.CTag || !pinned[matched].UpdatedAt.Equal(book.UpdatedAt) {
+			return false, nil
+		}
+		matched++
+	}
+	return matched == len(pinned), rows.Err()
+}
+
+// addressBooksStatePaths are the paths a write changing state holds
+// exclusively: a book's own, which every write to its contacts or properties
+// and its removal hold, and the parent of the pending paths a MKCOL of a new
+// book of the user holds.
+func addressBooksStatePaths(state AddressBooksState) []string {
+	paths := make([]string, 0, len(state.Books)+1)
+	paths = append(paths, strings.TrimSuffix(pendingAddressBookLockPathPrefix(state.UserID), "/"))
+	for _, book := range state.Books {
+		paths = append(paths, addressBookCollectionLockPath(book.ID))
+	}
+	return paths
+}
+
+// serializeLockPreconditionsTx takes the path locks validateLockPreconditionsTx
+// documents, without reading any lock, followed by the identity locks
+// identityKeys names. A ReadOnly precondition's path is held
+// shared, with its ancestors, unless it lies below a path of alsoSerialize: an
+// UNLOCK of a lock covering it holds the lock's own path exclusively and every
+// ancestor of it at least shared, which conflicts with either. The address
+// books a state pin is derived from are held shared too, against the writes
+// that would change them.
+func serializeLockPreconditionsTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition, identityKeys []string, alsoSerialize ...string) error {
+	if len(preconditions) == 0 && len(alsoSerialize) == 0 && len(identityKeys) == 0 {
+		return nil
+	}
+	var writes []LockPrecondition
+	var shared []string
+	held := heldPathSet(alsoSerialize)
+	for _, precondition := range preconditions {
+		switch {
+		case !precondition.ReadOnly:
+			writes = append(writes, precondition)
+		case !hasHeldAncestor(path.Clean(precondition.ResourcePath), held):
+			shared = append(shared, precondition.ResourcePath)
+		}
+		if pin := precondition.StatePin; pin != nil && pin.AddressBooks != nil {
+			shared = append(shared, addressBooksStatePaths(*pin.AddressBooks)...)
+		}
+		if precondition.Binding != nil {
+			shared = append(shared, urlBindingPaths(*precondition.Binding)...)
+		}
+	}
+	exclusive := append(slices.Clone(alsoSerialize), lockPreconditionTargets(writes, alsoSerialize)...)
+	return acquireDAVPathAndIdentityLocks(ctx, tx, davPathLockSet(exclusive, shared), identityKeys)
 }
 
 // activeLocksForPreconditionsTx reads the active locks on every path the
-// preconditions look up.
+// preconditions look up. Expiry is judged by PostgreSQL's clock, the one that
+// stamps expires_at when a lock is created or refreshed, read as the query
+// runs: the transaction has waited for its path locks by then, and NOW(), its
+// start, would still count a lock that expired during the wait, which a LOCK
+// granted meanwhile already treats as gone.
 func activeLocksForPreconditionsTx(ctx context.Context, tx *sql.Tx, preconditions []LockPrecondition) ([]Lock, error) {
 	lookupSet := make(map[string]struct{})
 	var lookupPaths []string
@@ -337,7 +1042,7 @@ func activeLocksForPreconditionsTx(ctx context.Context, tx *sql.Tx, precondition
 		return nil, nil
 	}
 
-	const query = `SELECT token, resource_path, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at`
+	const query = `SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`
 	rows, err := tx.QueryContext(ctx, query, pq.Array(lookupPaths))
 	if err != nil {
 		return nil, err
@@ -347,7 +1052,7 @@ func activeLocksForPreconditionsTx(ctx context.Context, tx *sql.Tx, precondition
 	var locks []Lock
 	for rows.Next() {
 		var lock Lock
-		if err := rows.Scan(&lock.Token, &lock.ResourcePath, &lock.Depth, &lock.ExpiresAt); err != nil {
+		if err := rows.Scan(&lock.Token, &lock.ResourcePath, &lock.UserID, &lock.Depth, &lock.ExpiresAt); err != nil {
 			return nil, err
 		}
 		locks = append(locks, lock)
@@ -366,10 +1071,7 @@ func activeLocksForPreconditionsTx(ctx context.Context, tx *sql.Tx, precondition
 // and a write to the whole collection needs no lock per member: thousands of
 // them would exhaust PostgreSQL's shared lock table.
 func lockPreconditionTargets(preconditions []LockPrecondition, heldExclusively []string) []string {
-	held := make(map[string]struct{}, len(heldExclusively))
-	for _, heldPath := range heldExclusively {
-		held[path.Clean(heldPath)] = struct{}{}
-	}
+	held := heldPathSet(heldExclusively)
 	cleaned := make([]string, len(preconditions))
 	for i, precondition := range preconditions {
 		cleaned[i] = path.Clean(precondition.ResourcePath)
@@ -389,6 +1091,15 @@ func lockPreconditionTargets(preconditions []LockPrecondition, heldExclusively [
 		targets = append(targets, precondition.ResourcePath)
 	}
 	return targets
+}
+
+// heldPathSet is the set of the cleaned heldPaths.
+func heldPathSet(heldPaths []string) map[string]struct{} {
+	held := make(map[string]struct{}, len(heldPaths))
+	for _, heldPath := range heldPaths {
+		held[path.Clean(heldPath)] = struct{}{}
+	}
+	return held
 }
 
 // hasHeldAncestor reports whether a strict ancestor of the cleaned resourcePath
@@ -424,14 +1135,14 @@ func validateLockPreconditionsFallback(ctx context.Context, locks LockRepository
 			paths = append(paths, resourcePath)
 		}
 	}
+	if len(paths) == 0 {
+		return nil
+	}
 	active, err := locks.ListByResources(ctx, paths)
 	if err != nil {
 		return err
 	}
-	if !LockPreconditionsSatisfied(preconditions, active) {
-		return ErrLockConflict
-	}
-	return nil
+	return CheckLockPreconditions(preconditions, active)
 }
 
 // ACLResourceExpectation is the state an ACL request was authorized against:
@@ -484,32 +1195,28 @@ func (s *Store) SetACLAndState(ctx context.Context, resourcePath string, entries
 		}
 		return s.ACLEntries.SetACL(ctx, resourcePath, entries)
 	}
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, resourcePath); err != nil {
-		return err
-	}
-	if err := validateACLGuardTx(ctx, tx, expected.ACL); err != nil {
-		return err
-	}
-	if err := validateTargetStateTx(ctx, tx, expected.CollectionKind, expected.CollectionID, expected.ResourceState); err != nil {
-		return err
-	}
-	if err := setACLTx(ctx, tx, resourcePath, entries); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return runNamingLockedTx(ctx, s.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		if err := validateACLWriteLockPreconditionsTx(ctx, tx, lockPreconditions, resourcePath); err != nil {
+			return err
+		}
+		if err := validateACLGuardTx(ctx, tx, expected.ACL); err != nil {
+			return err
+		}
+		if err := validateTargetStateTx(ctx, tx, expected.CollectionKind, expected.CollectionID, expected.ResourceState); err != nil {
+			return err
+		}
+		return setACLTx(ctx, tx, resourcePath, entries)
+	})
 }
 
 // CreateLockAndState creates lock like LockRepository.Create and additionally
 // refuses it with ErrResourceStateChanged when the ACL entries acl pins have
-// changed since the request's privilege check, and with ErrLockConflict when
+// changed since the request's privilege check, or a member has taken the
+// name lock.ExpectedAbsentMember names, and with ErrLockConflict when
 // lockPreconditions fail, as a lock creating a member fails without its
-// collection's lock token. A store without a connection pool checks both and
-// then delegates to its lock repository.
+// collection's lock token. A lock with no ExpiresAt, as a LOCK creates,
+// expires TimeoutSeconds after it is recorded. A store without a connection
+// pool checks the same and then delegates to its lock repository.
 func (s *Store) CreateLockAndState(ctx context.Context, lock Lock, acl *ACLGuard, lockPreconditions []LockPrecondition) (*Lock, error) {
 	if s == nil || s.Locks == nil {
 		return nil, ErrNotFound
@@ -524,9 +1231,14 @@ func (s *Store) CreateLockAndState(ctx context.Context, lock Lock, acl *ACLGuard
 		if err := validateLockPreconditionsFallback(ctx, s.Locks, lockPreconditions); err != nil {
 			return nil, err
 		}
+		if err := s.validateMemberAbsentFallback(ctx, lock.ExpectedCollection, lock.ExpectedCollectionID, lock.ExpectedAbsentMember); err != nil {
+			return nil, err
+		}
+		// A zero ExpiresAt is left for the repository to set from its own
+		// clock, the one that judges the lock's expiry.
 		return s.Locks.Create(ctx, lock)
 	}
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -547,6 +1259,110 @@ func (s *Store) CreateLockAndState(ctx context.Context, lock Lock, acl *ACLGuard
 		return nil, err
 	}
 	return created, nil
+}
+
+// validateMemberAbsentFallback is validateMemberAbsentTx for a store without
+// a connection pool, read through its repositories.
+func (s *Store) validateMemberAbsentFallback(ctx context.Context, kind string, collectionID int64, name string) error {
+	if name == "" {
+		return nil
+	}
+	exists := false
+	switch kind {
+	case CollectionKindCalendar:
+		if s.Events == nil {
+			return nil
+		}
+		event, err := s.Events.GetByResourceName(ctx, collectionID, name)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		exists = event != nil
+	case CollectionKindAddressBook:
+		if s.Contacts == nil {
+			return nil
+		}
+		contact, err := s.Contacts.GetByResourceName(ctx, collectionID, name)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		exists = contact != nil
+	}
+	if exists {
+		return ErrResourceStateChanged
+	}
+	return nil
+}
+
+// DeleteLockAndState deletes the lock token names as UNLOCK does, under the
+// path locks of the resource it is on, once lockPreconditions hold in the same
+// transaction: they carry the lock tokens the request's If header held
+// through, and fail it with ErrLockTokenWithdrawn when one is gone. Unlike
+// LockRepository.Delete it fails with ErrNotFound when no active lock has the
+// token by then: a concurrent UNLOCK removed it first or it expired, and this
+// one removed nothing and checked nothing. The UNLOCK was authorized against
+// the lock rooted at root; a lock moved to another resource since fails it
+// with ErrResourceStateChanged and stays. A store without a connection pool
+// checks the same and then delegates to its lock repository.
+func (s *Store) DeleteLockAndState(ctx context.Context, token, root string, lockPreconditions []LockPrecondition) error {
+	if s == nil || s.Locks == nil {
+		return ErrNotFound
+	}
+	if s.pool == nil {
+		if err := activeLockRootedAtFallback(ctx, s.Locks, token, root); err != nil {
+			return err
+		}
+		if err := validateLockPreconditionsFallback(ctx, s.Locks, lockPreconditions); err != nil {
+			return err
+		}
+		return s.Locks.Delete(ctx, token)
+	}
+	return deleteLock(ctx, s, token, root, lockPreconditions)
+}
+
+// RefreshLockAndState gives the lock token names newTimeout seconds from the
+// moment it is refreshed, as a LOCK refresh does, under the path locks of the
+// resource it is on, once lockPreconditions hold in the same transaction:
+// they carry the lock tokens the request's If header held through, and fail
+// it with ErrLockTokenWithdrawn when one is gone. It fails with ErrNotFound
+// when no active lock has the token by then. The refresh was authorized
+// against the lock rooted at root; a lock moved to another resource since
+// fails it with ErrResourceStateChanged and is left as it was. A store
+// without a connection pool checks the same and then delegates to its lock
+// repository.
+func (s *Store) RefreshLockAndState(ctx context.Context, token, root string, newTimeout int, lockPreconditions []LockPrecondition) (*Lock, error) {
+	if s == nil || s.Locks == nil {
+		return nil, ErrNotFound
+	}
+	if s.pool == nil {
+		if err := activeLockRootedAtFallback(ctx, s.Locks, token, root); err != nil {
+			return nil, err
+		}
+		if err := validateLockPreconditionsFallback(ctx, s.Locks, lockPreconditions); err != nil {
+			return nil, err
+		}
+		// A zero expiry has the repository count newTimeout from its own
+		// clock, the one that judges the lock's expiry.
+		return s.Locks.Refresh(ctx, token, newTimeout, time.Time{})
+	}
+	return refreshLock(ctx, s, token, root, newTimeout, nil, lockPreconditions)
+}
+
+// activeLockRootedAtFallback fails with ErrNotFound when no active lock has
+// token, and with ErrResourceStateChanged when its lock is no longer rooted
+// at root.
+func activeLockRootedAtFallback(ctx context.Context, locks LockRepository, token, root string) error {
+	lock, err := locks.GetByToken(ctx, token)
+	if err != nil {
+		return err
+	}
+	if lock == nil {
+		return ErrNotFound
+	}
+	if lock.ResourcePath != root {
+		return ErrResourceStateChanged
+	}
+	return nil
 }
 
 // validateTargetStateTx checks, inside tx, that the collection named by kind
@@ -607,55 +1423,124 @@ func NewLockPrecondition(resourcePath string) LockPrecondition {
 	}
 }
 
-// LockPreconditionsSatisfied applies the write-lock conditions captured by the
-// DAV layer. Atomic non-PostgreSQL CalendarStateCreator implementations use the
-// same check immediately before they create the collection. Its work is linear
-// in the locks and in the preconditions' lookup paths and tokens: the locks
-// are indexed by path once, and a precondition's tokens are read only when a
-// lock applies to it.
-func LockPreconditionsSatisfied(preconditions []LockPrecondition, locks []Lock) bool {
-	now := time.Now()
-	activeByPath := make(map[string][]*Lock, len(locks))
+// NewLockTokenRequirement is the ReadOnly precondition that tokens, the lock
+// tokens a request's If header held through on the resource at the canonical
+// resourcePath, still name active locks whose scope includes it.
+func NewLockTokenRequirement(resourcePath string, tokens []string) LockPrecondition {
+	requirement := NewLockPrecondition(resourcePath)
+	requirement.RequiredTokens = tokens
+	requirement.ReadOnly = true
+	return requirement
+}
+
+// CheckLockPreconditions checks preconditions against locks, the active locks
+// read for them: ErrLockTokenWithdrawn when a required token names no lock
+// whose scope includes its precondition's resource, or a forbidden token one
+// that does, and otherwise ErrLockConflict when the locks that apply to a
+// write precondition's resource do not let the write through. A withdrawn
+// token is reported first: the request's If header held through it, so the
+// request evaluates the header again before the remaining locks decide its
+// answer. Atomic non-PostgreSQL backends make the same check immediately
+// before they write.
+//
+// Whether a lock is still active is the reader's decision, made by the clock
+// that set its expiry (PostgreSQL's, for the store's own reads). Every lock
+// passed binds whatever its ExpiresAt says by this process's clock, which may
+// run ahead of that one and would otherwise drop a lock just granted.
+func CheckLockPreconditions(preconditions []LockPrecondition, locks []Lock) error {
+	return newLockIndex(locks).check(preconditions)
+}
+
+// lockIndex is the active locks a write's preconditions are checked against.
+// Its work is linear in the locks and in the preconditions' lookup paths and
+// tokens, not in their product: the locks are indexed once, and the locks on
+// an ancestor, which bind every member below it alike, are weighed against
+// the submitted tokens once for all of them.
+type lockIndex struct {
+	byPath  map[string][]*Lock
+	byToken map[string][]*Lock
+	// submitted is the set of the tokens of submittedFrom, a precondition's
+	// Tokens, and ancestors how the locks on each ancestor path bear on a
+	// write submitting them.
+	submittedFrom []string
+	submitted     map[string]struct{}
+	ancestors     map[string]lockDecision
+	// examined counts the locks compared with a precondition.
+	examined int
+}
+
+// lockDecision is how locks bear on a write: whether any of them binds it,
+// and whether it submits the token of one that does.
+type lockDecision struct {
+	binds, submitted bool
+}
+
+func newLockIndex(locks []Lock) *lockIndex {
+	index := &lockIndex{byPath: make(map[string][]*Lock, len(locks))}
 	for i := range locks {
 		lock := &locks[i]
-		if !lock.ExpiresAt.IsZero() && lock.ExpiresAt.Before(now) {
-			continue
-		}
 		lockPath := path.Clean(lock.ResourcePath)
-		activeByPath[lockPath] = append(activeByPath[lockPath], lock)
+		index.byPath[lockPath] = append(index.byPath[lockPath], lock)
 	}
-	if len(activeByPath) == 0 {
-		return true
-	}
-	var applicable []*Lock
+	return index
+}
+
+func (ix *lockIndex) check(preconditions []LockPrecondition) error {
 	for _, precondition := range preconditions {
-		// A lock on the target itself binds at any depth; one on an ancestor
-		// binds only at infinity.
-		target := path.Clean(precondition.ResourcePath)
-		applicable = applicable[:0]
-		for _, lookupPath := range precondition.LookupPaths {
-			lookupPath = path.Clean(lookupPath)
-			for _, lock := range activeByPath[lookupPath] {
-				if lookupPath == target || lock.Depth == "infinity" {
-					applicable = append(applicable, lock)
-				}
-			}
+		if !ix.holdsTokens(precondition) {
+			return ErrLockTokenWithdrawn
 		}
-		if len(applicable) == 0 {
-			continue
+	}
+	if len(ix.byPath) == 0 {
+		return nil
+	}
+	for _, precondition := range preconditions {
+		if !precondition.ReadOnly && !ix.admits(precondition) {
+			return ErrLockConflict
 		}
-		if !submitsAnyLockToken(precondition.Tokens, applicable) {
+	}
+	return nil
+}
+
+// holdsTokens reports whether every required token of precondition names an
+// active lock whose scope includes its resource, and no forbidden token names
+// one of ForbiddenOwner's, or with none set anyone's.
+func (ix *lockIndex) holdsTokens(precondition LockPrecondition) bool {
+	for _, token := range precondition.RequiredTokens {
+		if !ix.tokenApplies(token, 0, precondition) {
+			return false
+		}
+	}
+	for _, token := range precondition.ForbiddenTokens {
+		if ix.tokenApplies(token, precondition.ForbiddenOwner, precondition) {
 			return false
 		}
 	}
 	return true
 }
 
-// submitsAnyLockToken reports whether tokens holds the token of any of locks.
-func submitsAnyLockToken(tokens []string, locks []*Lock) bool {
-	for _, token := range tokens {
-		for _, lock := range locks {
-			if lock.Token == token {
+// tokenApplies reports whether token names an active lock, of owner when it
+// is nonzero, at one of precondition's lookup paths whose scope includes its
+// resource: a lock on the resource itself binds at any depth, one on an
+// ancestor only at infinity.
+func (ix *lockIndex) tokenApplies(token string, owner int64, precondition LockPrecondition) bool {
+	if ix.byToken == nil {
+		ix.byToken = make(map[string][]*Lock)
+		for _, locks := range ix.byPath {
+			for _, lock := range locks {
+				ix.byToken[lock.Token] = append(ix.byToken[lock.Token], lock)
+			}
+		}
+	}
+	target := path.Clean(precondition.ResourcePath)
+	for _, lock := range ix.byToken[token] {
+		ix.examined++
+		lockPath := path.Clean(lock.ResourcePath)
+		if (owner != 0 && lock.UserID != owner) || (lockPath != target && lock.Depth != "infinity") {
+			continue
+		}
+		for _, lookupPath := range precondition.LookupPaths {
+			if path.Clean(lookupPath) == lockPath {
 				return true
 			}
 		}
@@ -663,14 +1548,90 @@ func submitsAnyLockToken(tokens []string, locks []*Lock) bool {
 	return false
 }
 
+// admits reports whether the locks that apply to the write precondition
+// describes let it through: none of them binds it, or it submits the token of
+// one that does.
+func (ix *lockIndex) admits(precondition LockPrecondition) bool {
+	ix.submit(precondition.Tokens)
+	target := path.Clean(precondition.ResourcePath)
+	binds := false
+	for _, lookupPath := range precondition.LookupPaths {
+		lookupPath = path.Clean(lookupPath)
+		locks := ix.byPath[lookupPath]
+		if len(locks) == 0 {
+			continue
+		}
+		var decision lockDecision
+		if lookupPath == target {
+			decision = ix.decide(locks, false)
+		} else {
+			decision = ix.ancestorDecision(lookupPath, locks)
+		}
+		if decision.submitted {
+			return true
+		}
+		binds = binds || decision.binds
+	}
+	return !binds
+}
+
+// submit makes tokens the ones locks are weighed against. The preconditions
+// of one request share one Tokens slice, and the writes of one batch carry
+// equal ones, so its set, and the decisions on ancestors made against it, are
+// built once for them all.
+func (ix *lockIndex) submit(tokens []string) {
+	if ix.submitted != nil && (sameTokenSlice(tokens, ix.submittedFrom) || slices.Equal(tokens, ix.submittedFrom)) {
+		return
+	}
+	ix.submittedFrom = tokens
+	ix.submitted = make(map[string]struct{}, len(tokens))
+	for _, token := range tokens {
+		ix.submitted[token] = struct{}{}
+	}
+	ix.ancestors = make(map[string]lockDecision)
+}
+
+// sameTokenSlice reports whether a and b are one slice, the same elements of
+// one backing array, which is cheaper to tell than whether they are equal.
+func sameTokenSlice(a, b []string) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+// ancestorDecision is how locks, those on the ancestor path, bear on a write
+// below it: only a lock at depth infinity binds there.
+func (ix *lockIndex) ancestorDecision(ancestor string, locks []*Lock) lockDecision {
+	decision, ok := ix.ancestors[ancestor]
+	if !ok {
+		decision = ix.decide(locks, true)
+		ix.ancestors[ancestor] = decision
+	}
+	return decision
+}
+
+func (ix *lockIndex) decide(locks []*Lock, infinityOnly bool) lockDecision {
+	var decision lockDecision
+	for _, lock := range locks {
+		ix.examined++
+		if infinityOnly && lock.Depth != "infinity" {
+			continue
+		}
+		decision.binds = true
+		if _, ok := ix.submitted[lock.Token]; ok {
+			decision.submitted = true
+			break
+		}
+	}
+	return decision
+}
+
 func moveLocksTx(ctx context.Context, tx execContext, fromPath, toPath string) error {
 	if fromPath == "" || toPath == "" || fromPath == toPath {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM locks WHERE resource_path=$1 AND expires_at > NOW()`, toPath); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`, toPath); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > NOW()`, toPath, fromPath)
+	_, err := tx.ExecContext(ctx, `UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > clock_timestamp()`, toPath, fromPath)
 	return err
 }
 
@@ -698,37 +1659,40 @@ func (s *Store) DeleteEventAndState(ctx context.Context, calendarID int64, expec
 		return s.deleteDAVStateFallback(ctx, resourcePath, true)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, calendarCollectionLockPath(calendarID)); err != nil {
-		return err
-	}
-	if err := validateACLGuardTx(ctx, tx, expected.ACL); err != nil {
-		return err
-	}
-	if err := acquireDAVObjectIdentityLocks(ctx, tx, "calendar-object", calendarID, expected); err != nil {
-		return err
-	}
-	if err := lockCollectionRowsTx(ctx, tx, "calendars", calendarID); err != nil {
-		return err
-	}
-	current, err := selectEventTx(ctx, tx, `resource_name`, calendarID, expected.ResourceName)
-	if err != nil {
-		return err
-	}
-	if current == nil || !eventDAVStateMatches(expected, current) {
-		return ErrResourceStateChanged
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE id=$1`, current.ID); err != nil {
-		return err
-	}
-	if err := deleteDAVStateTx(ctx, tx, resourcePath, true); err != nil {
-		return err
-	}
-	return tx.Commit()
+	// A member's ACL entries go with it, which can change what a URL segment
+	// naming its calendar names (memberACLNamingPathsTx).
+	return runNamingLockedTx(ctx, s.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		naming, err := memberACLNamingPathsTx(ctx, tx, calendarID, calendarID, "", resourcePath)
+		if err != nil {
+			return err
+		}
+		if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, append([]string{calendarCollectionLockPath(calendarID)}, naming...)...); err != nil {
+			return err
+		}
+		if err := checkMemberACLNamingTx(ctx, tx, calendarID, calendarID, "", resourcePath, naming); err != nil {
+			return err
+		}
+		if err := validateACLGuardTx(ctx, tx, expected.ACL); err != nil {
+			return err
+		}
+		if err := acquireDAVObjectIdentityLocks(ctx, tx, "calendar-object", calendarID, expected); err != nil {
+			return err
+		}
+		if err := lockCollectionRowsTx(ctx, tx, "calendars", calendarID); err != nil {
+			return err
+		}
+		current, err := selectEventTx(ctx, tx, `resource_name`, calendarID, expected.ResourceName)
+		if err != nil {
+			return err
+		}
+		if current == nil || !eventDAVStateMatches(expected, current) {
+			return ErrResourceStateChanged
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE id=$1`, current.ID); err != nil {
+			return err
+		}
+		return deleteDAVStateTx(ctx, tx, resourcePath, true)
+	})
 }
 
 func (s *Store) DeleteContactAndState(ctx context.Context, addressBookID int64, expected DAVResourceState, resourcePath string, lockPreconditions []LockPrecondition) error {
@@ -755,7 +1719,7 @@ func (s *Store) DeleteContactAndState(ctx context.Context, addressBookID int64, 
 		return s.deleteDAVStateFallback(ctx, resourcePath, true)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}
@@ -819,7 +1783,7 @@ func contactDAVStateMatches(expected DAVResourceState, contact *Contact) bool {
 		return false
 	}
 	return expected.UID == contact.UID && expected.ResourceName == storedContactResourceName(*contact) &&
-		expected.ETag == contact.ETag && expected.RawData == contact.RawVCard
+		expected.ETag == contact.ETag && (expected.BodyUnread || expected.RawData == contact.RawVCard)
 }
 
 func storedContactResourceName(contact Contact) string {
@@ -830,6 +1794,17 @@ func storedContactResourceName(contact Contact) string {
 }
 
 func acquireDAVObjectIdentityLocks(ctx context.Context, tx execContext, kind string, collectionID int64, states ...DAVResourceState) error {
+	keys := davObjectIdentityLockKeys(kind, collectionID, states...)
+	if len(keys) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, davObjectIdentityLockQuery, pq.Array(keys))
+	return err
+}
+
+// davObjectIdentityLockKeys are the identity locks of the objects of states,
+// sorted, in the order every writer takes them.
+func davObjectIdentityLockKeys(kind string, collectionID int64, states ...DAVResourceState) []string {
 	var keys []string
 	for _, state := range states {
 		if state.ResourceName != "" {
@@ -840,13 +1815,12 @@ func acquireDAVObjectIdentityLocks(ctx context.Context, tx execContext, kind str
 		}
 	}
 	slices.Sort(keys)
-	for _, key := range slices.Compact(keys) {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return slices.Compact(keys)
 }
+
+// davObjectIdentityLockQuery takes a set of identity locks in one round trip,
+// in the order of the array, for the reason davPathLockQuery gives.
+const davObjectIdentityLockQuery = `SELECT pg_advisory_xact_lock(hashtext(k)) FROM unnest($1::text[]) AS k`
 
 const contactDAVColumns = `id, address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified`
 
@@ -938,28 +1912,25 @@ func (s *Store) MoveEventAndState(ctx context.Context, fromCalendarID, toCalenda
 		return s.moveDAVStateFallback(ctx, fromStatePath, toStatePath, "event", toCalendarID, replacedUID, destResourceName)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
 	if destResourceName == "" {
 		destResourceName = uid
 	}
-	if err := lockEventMoveTx(ctx, tx, fromCalendarID, toCalendarID, uid, "", destResourceName, fromStatePath, toStatePath); err != nil {
-		return err
-	}
-	if err := moveEventTx(ctx, tx, fromCalendarID, toCalendarID, uid, destResourceName); err != nil {
-		return err
-	}
-	if err := moveDAVStateTx(ctx, tx, fromStatePath, toStatePath); err != nil {
-		return err
-	}
-	if err := clearDestinationTombstonesTx(ctx, tx, "event", toCalendarID, destResourceName); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return runNamingLockedTx(ctx, s.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		naming, err := memberACLNamingPathsTx(ctx, tx, fromCalendarID, toCalendarID, fromStatePath, toStatePath)
+		if err != nil {
+			return err
+		}
+		if err := lockEventMoveTx(ctx, tx, fromCalendarID, toCalendarID, uid, "", destResourceName, fromStatePath, toStatePath, naming); err != nil {
+			return err
+		}
+		if err := moveEventTx(ctx, tx, fromCalendarID, toCalendarID, uid, destResourceName); err != nil {
+			return err
+		}
+		if err := moveDAVStateTx(ctx, tx, fromStatePath, toStatePath); err != nil {
+			return err
+		}
+		return clearDestinationTombstonesTx(ctx, tx, "event", toCalendarID, destResourceName)
+	})
 }
 
 // UpdateAndMoveEventAndState updates an event while moving it to another
@@ -1020,20 +1991,26 @@ func (s *Store) UpdateAndMoveEventAndState(ctx context.Context, fromCalendarID i
 		)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	return runNamingLockedTx(ctx, s.BeginTx, pathLockedTxOptions(), func(tx *sql.Tx) error {
+		return updateAndMoveEventTx(ctx, tx, fromCalendarID, expected, event, metadata, fromStatePath, toStatePath, lockPreconditions)
+	})
+}
+
+// updateAndMoveEventTx is one attempt of UpdateAndMoveEventAndState within
+// tx, which the caller commits when it succeeds.
+func updateAndMoveEventTx(ctx context.Context, tx *sql.Tx, fromCalendarID int64, expected DAVResourceState, event Event, metadata EventWriteMetadata, fromStatePath, toStatePath string, lockPreconditions []LockPrecondition) error {
+	naming, err := memberACLNamingPathsTx(ctx, tx, fromCalendarID, event.CalendarID, fromStatePath, toStatePath)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-
 	// The paths the preconditions name join the move's exclusive set in one
 	// ordered pass, so a precondition's ancestor held shared is never upgraded.
 	if len(lockPreconditions) != 0 {
-		if err := serializeLockPreconditionsTx(ctx, tx, lockPreconditions, eventMoveLockPaths(fromCalendarID, event.CalendarID, fromStatePath, toStatePath)...); err != nil {
+		if err := serializeLockPreconditionsTx(ctx, tx, lockPreconditions, nil, eventMoveLockPaths(fromCalendarID, event.CalendarID, fromStatePath, toStatePath, naming)...); err != nil {
 			return err
 		}
 	}
-	if err := lockEventMoveTx(ctx, tx, fromCalendarID, event.CalendarID, event.UID, expected.ResourceName, event.ResourceName, fromStatePath, toStatePath); err != nil {
+	if err := lockEventMoveTx(ctx, tx, fromCalendarID, event.CalendarID, event.UID, expected.ResourceName, event.ResourceName, fromStatePath, toStatePath, naming); err != nil {
 		return err
 	}
 	if len(lockPreconditions) != 0 {
@@ -1041,8 +2018,11 @@ func (s *Store) UpdateAndMoveEventAndState(ctx context.Context, fromCalendarID i
 		if err != nil {
 			return err
 		}
-		if !LockPreconditionsSatisfied(lockPreconditions, locks) {
-			return ErrLockConflict
+		if err := CheckLockPreconditions(lockPreconditions, locks); err != nil {
+			return err
+		}
+		if err := validateStatePinsTx(ctx, tx, lockPreconditions); err != nil {
+			return err
 		}
 	}
 	if err := validateACLGuardTx(ctx, tx, expected.ACL); err != nil {
@@ -1106,19 +2086,20 @@ WHERE calendar_id=$13 AND uid=$14`
 	if err := clearDestinationTombstonesTx(ctx, tx, "event", event.CalendarID, event.ResourceName); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // eventMoveLockPaths are the DAV paths a move of an event between calendars
-// holds exclusively: both collections and both resources' state paths.
-func eventMoveLockPaths(fromCalendarID, toCalendarID int64, fromStatePath, toStatePath string) []string {
+// holds exclusively: both collections and both resources' state paths, with
+// the naming locks memberACLNamingPathsTx read.
+func eventMoveLockPaths(fromCalendarID, toCalendarID int64, fromStatePath, toStatePath string, naming []string) []string {
 	lockPaths := []string{calendarCollectionLockPath(fromCalendarID), calendarCollectionLockPath(toCalendarID)}
 	for _, statePath := range []string{fromStatePath, toStatePath} {
 		if statePath != "" {
 			lockPaths = append(lockPaths, statePath)
 		}
 	}
-	return lockPaths
+	return append(lockPaths, naming...)
 }
 
 // lockEventMoveTx takes what a DAV MOVE of the same event takes, in the same
@@ -1129,9 +2110,15 @@ func eventMoveLockPaths(fromCalendarID, toCalendarID int64, fromStatePath, toSta
 // before it waited for the destination and commit behind a sync token handed
 // out meanwhile. sourceResourceName and destResourceName may be empty when the
 // caller has not resolved them yet; the UID keys still serialize the move
-// against every other write to the event.
-func lockEventMoveTx(ctx context.Context, tx *sql.Tx, fromCalendarID, toCalendarID int64, uid, sourceResourceName, destResourceName, fromStatePath, toStatePath string) error {
-	if err := acquireDAVPathLocks(ctx, tx, eventMoveLockPaths(fromCalendarID, toCalendarID, fromStatePath, toStatePath)...); err != nil {
+// against every other write to the event. naming are the naming locks
+// memberACLNamingPathsTx read; once the move holds its paths it fails with
+// errCollectionRenamed when it needs others, so it runs under
+// retryRenamedCollection.
+func lockEventMoveTx(ctx context.Context, tx *sql.Tx, fromCalendarID, toCalendarID int64, uid, sourceResourceName, destResourceName, fromStatePath, toStatePath string, naming []string) error {
+	if err := acquireDAVPathLocks(ctx, tx, eventMoveLockPaths(fromCalendarID, toCalendarID, fromStatePath, toStatePath, naming)...); err != nil {
+		return err
+	}
+	if err := checkMemberACLNamingTx(ctx, tx, fromCalendarID, toCalendarID, fromStatePath, toStatePath, naming); err != nil {
 		return err
 	}
 	keys := []string{
@@ -1174,7 +2161,7 @@ func (s *Store) MoveContactAndState(ctx context.Context, fromAddressBookID, toAd
 		return s.moveDAVStateFallback(ctx, fromStatePath, toStatePath, "contact", toAddressBookID, replacedUID, destResourceName)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return err
 	}

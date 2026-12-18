@@ -366,7 +366,7 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 	addressDataReq := reportAddressData(report)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(user, propertySelector{Prop: report.Prop}, false, addressDataReq, false))
 	if !page.More {
-		collection := addressBookCollectionResponse(collectionHref, book.Name, book.Description, principalHref, syncToken, strconv.FormatInt(book.CTag, 10))
+		collection := addressBookCollectionResponse(collectionHref, book.Label(), book.Description, principalHref, syncToken, strconv.FormatInt(book.CTag, 10))
 		if err := out.add(ctx, []response{collection}); err != nil && !errors.Is(err, errMultistatusTooLarge) {
 			return nil, "", err
 		}

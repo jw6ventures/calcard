@@ -319,8 +319,8 @@ func TestRFC6352_ProppatchOnAddressBook(t *testing.T) {
 			rr := serveDirectAs(h, tc.user, "PROPPATCH", "/dav/addressbooks/5/", "", tc.body)
 
 			assertDirectResponse(t, rr, tc.want)
-			if got := bookRepo.books[5].Name; tc.wantName != "" && got != tc.wantName {
-				t.Errorf("PROPPATCH should update the display name, got %q want %q", got, tc.wantName)
+			if got := bookRepo.books[5]; tc.wantName != "" && (got.Label() != tc.wantName || got.Name != "Contacts") {
+				t.Errorf("PROPPATCH should set the display name and keep the name, got %q labelled %q want label %q", got.Name, got.Label(), tc.wantName)
 			}
 		})
 	}

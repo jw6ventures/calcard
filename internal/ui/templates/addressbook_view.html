@@ -305,7 +305,7 @@
 <div class="addressbook-header">
     <div>
         <a href="/addressbooks" class="back-link">&larr; Back to Address Books</a>
-        <h1>{{.AddressBook.Name}}</h1>
+        <h1>{{.AddressBook.Label}}</h1>
     </div>
     <div style="display: flex; gap: 0.5rem;">
         {{if .Shared}}<span class="badge badge-success" style="align-self: center;">{{if .CanEdit}}Shared (editor){{else}}Shared (read-only){{end}}</span>{{end}}
@@ -526,7 +526,7 @@
                 <select id="move-addressbook-select" style="width: 100%;">
                     <option value="">Select address book...</option>
                     {{range .AllAddressBooks}}
-                    <option value="{{.ID}}">{{.Name}}</option>
+                    <option value="{{.ID}}">{{.Label}}</option>
                     {{end}}
                 </select>
             </div>

@@ -1063,9 +1063,11 @@ func TestPostgres_LocksBelowACollectionAreExactlyThePathsBelowIt(t *testing.T) {
 	s := newPostgresStore(t)
 	ctx := context.Background()
 	userID, _ := newPostgresCalendar(t, s, "locks-below")
-	roots := []string{"/dav/calendars/a%_\\b", "/dav/calendars/7"}
-	below := []string{"/dav/calendars/a%_\\b/x", "/dav/calendars/a%_\\b/y/z", "/dav/calendars/7/m", "/dav/calendars/7/\u00ff\U0010ffff"}
-	outside := []string{"/dav/calendars/a%_\\b", "/dav/calendars/a%_\\bc/x", "/dav/calendars/aX_\\b/x", "/dav/calendars/a%_\\b0", "/dav/calendars/7", "/dav/calendars/70/m", "/dav/calendars/7.ics"}
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	special := collection + "a%_\\b"
+	roots := []string{special, collection}
+	below := []string{special + "/x", special + "/y/z", collection + "/m", collection + "/\u00ff\U0010ffff"}
+	outside := []string{special, special + "c/x", collection + "aX_\\b/x", special + "0", collection, collection + "0/m", collection + ".ics"}
 	for i, resourcePath := range append(slices.Clone(below), outside...) {
 		if _, err := s.Locks.Create(ctx, Lock{
 			Token: fmt.Sprintf("opaquelocktoken:%d", i), ResourcePath: resourcePath, UserID: userID, LockScope: "shared", LockType: "write",

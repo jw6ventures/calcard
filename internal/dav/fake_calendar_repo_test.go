@@ -42,8 +42,8 @@ func (f *fakeCalendarStateCreator) CreateCalendarAndState(ctx context.Context, c
 		return nil, f.createErr
 	}
 	saved := f.snapshot()
-	if !f.lockPreconditionsSatisfied(lockPreconditions) {
-		return nil, store.ErrLockConflict
+	if err := f.checkLockPreconditions(lockPreconditions); err != nil {
+		return nil, err
 	}
 	created, err := f.calendars.Create(ctx, cal)
 	if err != nil {
@@ -104,15 +104,11 @@ func (f *fakeCalendarStateCreator) restore(state fakeCalendarState) {
 	}
 }
 
-func (f *fakeCalendarStateCreator) lockPreconditionsSatisfied(preconditions []store.LockPrecondition) bool {
+func (f *fakeCalendarStateCreator) checkLockPreconditions(preconditions []store.LockPrecondition) error {
 	if f.locks == nil {
-		return true
+		return nil
 	}
-	locks := make([]store.Lock, 0, len(f.locks.locks))
-	for _, lock := range f.locks.locks {
-		locks = append(locks, *lock)
-	}
-	return store.LockPreconditionsSatisfied(preconditions, locks)
+	return store.CheckLockPreconditions(preconditions, f.locks.activeLocks(func(*store.Lock) bool { return true }))
 }
 
 // attachState applies the new calendar's dead properties and carries the locks

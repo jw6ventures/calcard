@@ -107,39 +107,47 @@ func (s *Store) TransferCalendarObject(ctx context.Context, transfer CalendarObj
 		if err := validateACLGuardFallback(ctx, s.ACLEntries, transfer.ExpectedACL); err != nil {
 			return nil, err
 		}
+		if err := validateLockPreconditionsFallback(ctx, s.Locks, transfer.LockPreconditions); err != nil {
+			return nil, err
+		}
 		return s.CalendarTransfers.TransferCalendarObject(ctx, transfer)
 	}
 
-	tx, err := s.BeginTx(ctx, DeadPropertyQuotaTxOptions())
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	if err := validateLockPreconditionsTx(ctx, tx, transfer.LockPreconditions,
-		calendarCollectionLockPath(transfer.SourceCalendarID), calendarCollectionLockPath(transfer.DestinationCalendarID)); err != nil {
-		return nil, err
-	}
-	if err := validateACLGuardTx(ctx, tx, transfer.ExpectedACL); err != nil {
-		return nil, err
-	}
-	for _, key := range calendarObjectTransferLockKeys(transfer) {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
-			return nil, err
+	var result *CalendarObjectTransferResult
+	err := runNamingLockedTx(ctx, s.BeginTx, DeadPropertyQuotaTxOptions(), func(tx *sql.Tx) error {
+		// A MOVE takes the member's ACL entries with it, and a MOVE or COPY
+		// over a member removes its entries, either of which can change what a
+		// URL segment naming either calendar names (memberACLNamingPathsTx).
+		fromCalendarID, fromStatePath := transfer.SourceCalendarID, transfer.SourceStatePath
+		if transfer.Operation != CalendarObjectMove {
+			fromCalendarID, fromStatePath = transfer.DestinationCalendarID, ""
 		}
-	}
-	if err := lockCollectionRowsTx(ctx, tx, "calendars", transfer.SourceCalendarID, transfer.DestinationCalendarID); err != nil {
-		return nil, err
-	}
-
-	result, err := transferCalendarObjectTx(ctx, tx, transfer)
-	if err != nil {
-		return result, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return result, nil
+		naming, err := memberACLNamingPathsTx(ctx, tx, fromCalendarID, transfer.DestinationCalendarID, fromStatePath, transfer.DestinationStatePath)
+		if err != nil {
+			return err
+		}
+		collections := []string{calendarCollectionLockPath(transfer.SourceCalendarID), calendarCollectionLockPath(transfer.DestinationCalendarID)}
+		if err := validateLockPreconditionsTx(ctx, tx, transfer.LockPreconditions, append(collections, naming...)...); err != nil {
+			return err
+		}
+		if err := checkMemberACLNamingTx(ctx, tx, fromCalendarID, transfer.DestinationCalendarID, fromStatePath, transfer.DestinationStatePath, naming); err != nil {
+			return err
+		}
+		if err := validateACLGuardTx(ctx, tx, transfer.ExpectedACL); err != nil {
+			return err
+		}
+		for _, key := range calendarObjectTransferLockKeys(transfer) {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, key); err != nil {
+				return err
+			}
+		}
+		if err := lockCollectionRowsTx(ctx, tx, "calendars", transfer.SourceCalendarID, transfer.DestinationCalendarID); err != nil {
+			return err
+		}
+		result, err = transferCalendarObjectTx(ctx, tx, transfer)
+		return err
+	})
+	return result, err
 }
 
 func transferCalendarObjectTx(ctx context.Context, tx *sql.Tx, transfer CalendarObjectTransfer) (*CalendarObjectTransferResult, error) {

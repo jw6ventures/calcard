@@ -199,7 +199,7 @@ func TestPostgres_DeadPropertyQuotaHoldsUnderRepeatableReadDefault(t *testing.T)
 	}
 	s := New(pool)
 
-	const path = "/dav/calendars/1"
+	path := uniqueDAVCollectionPath("/dav/calendars")
 	seedLegacyDeadProperties(t, s, path, MaxDeadPropertiesPerResource-1)
 
 	// The test holds the resource's path lock so both writes start, and take

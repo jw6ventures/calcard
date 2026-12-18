@@ -226,6 +226,12 @@
         gap: 1rem;
     }
 
+    .rename-form .form-hint {
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--gray-600);
+    }
+
     .share-form {
         display: flex;
         flex-direction: column;
@@ -332,7 +338,7 @@
         <div class="addressbook-card-header">
             <a href="/addressbooks/{{$book.ID}}" style="color: #fff; text-decoration: none;">
                 <div class="addressbook-name">
-                    👥 {{$book.Name}}
+                    👥 {{$book.Label}}
                     {{if $book.Shared}}<span class="badge badge-success">Shared</span>{{end}}
                 </div>
             </a>
@@ -384,8 +390,9 @@
             <input type="hidden" name="_method" value="PUT">
             <label>
                 Address Book Name
-                <input type="text" name="name" value="{{$book.Name}}" placeholder="New name" required>
+                <input type="text" name="name" value="{{$book.Label}}" placeholder="New name" required>
             </label>
+            <p class="form-hint">Renaming changes only the name shown here and in your apps. The address book's CardDAV URL stays the same.</p>
             <div class="modal-actions">
                 <button type="button" class="btn btn-secondary" onclick="closeModal('rename-book-{{$book.ID}}')">Cancel</button>
                 <button type="submit" class="btn btn-primary">Save</button>
@@ -397,7 +404,7 @@
 <div class="modal-overlay addressbook-modal" id="share-book-{{$book.ID}}">
     <div class="modal-content">
         <div class="modal-header">
-            <span class="modal-title">Share “{{$book.Name}}”</span>
+            <span class="modal-title">Share “{{$book.Label}}”</span>
             <button type="button" class="modal-close" onclick="closeModal('share-book-{{$book.ID}}')">&times;</button>
         </div>
         <form method="post" action="/addressbooks/{{$book.ID}}/shares" class="share-form">

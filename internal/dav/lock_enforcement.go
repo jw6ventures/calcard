@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -58,41 +57,95 @@ func (h *DavServer) resolveLockTargets(r *http.Request, resourcePaths []string) 
 	return targets, lookups.items, nil
 }
 
-// lockAllowsWrite reports whether the write may proceed given the locks that
-// could apply to the target: active locks on the resource itself and
-// depth-infinity locks on its ancestors block the write unless the request's
-// If header submits the token of one of them that the requester holds.
-func (h *DavServer) lockAllowsWrite(r *http.Request, target resolvedLockTarget, locks []store.Lock) bool {
-	if len(locks) == 0 {
-		return true
-	}
-	now := time.Now()
-	ifHeader := h.parseIfHeader(r)
+// writeLockDecider decides whether the locks that could apply to each write
+// target of one request let it write there: active locks on the resource
+// itself and depth-infinity locks on its ancestors block the write unless the
+// request's If header submits the token of one of them that the requester
+// holds. Every lock it is given is active: the lock repository judges expiry
+// by the clock that set it (PostgreSQL's), and this process's clock, which may
+// run ahead of that one, must not drop a lock just granted. The locks on an
+// ancestor bind every member below it alike, so they are weighed once for all
+// of a request's targets: a collection with many shared locks costs its
+// members no more than one.
+type writeLockDecider struct {
+	byPath   map[string][]store.Lock
+	ifHeader *ifHeaderState
+	user     *store.User
+	// ancestors is how the locks on each ancestor path bear on the request.
+	ancestors map[string]writeLockDecision
+	// examined counts the locks weighed against the request.
+	examined int
+}
+
+// writeLockDecision is how locks bear on a write: whether any of them binds
+// it, and whether the request may write through one that does.
+type writeLockDecision struct {
+	binds, allowed bool
+}
+
+func (h *DavServer) newWriteLockDecider(r *http.Request, locks []store.Lock) *writeLockDecider {
 	// RFC 4918 Section 6.4 requires the authenticated principal to match the
 	// lock creator as well as the token to be submitted. Token possession alone
 	// cannot carry the decision: DAV:lockdiscovery reports a lock to every
 	// principal that can read the resource, so on a shared collection the token
 	// is not a secret the creator holds.
 	user, _ := auth.UserFromContext(r.Context())
+	d := &writeLockDecider{
+		byPath:    make(map[string][]store.Lock, len(locks)),
+		ifHeader:  h.parseIfHeader(r),
+		user:      user,
+		ancestors: make(map[string]writeLockDecision),
+	}
+	for i := range locks {
+		key := cleanDAVPath(locks[i].ResourcePath)
+		d.byPath[key] = append(d.byPath[key], locks[i])
+	}
+	return d
+}
 
-	hasActiveLock := false
+// allows reports whether the request may write target.
+func (d *writeLockDecider) allows(target resolvedLockTarget) bool {
 	targetPath := cleanDAVPath(target.canonicalPath)
-	for _, lock := range locks {
-		if lock.ExpiresAt.Before(now) {
+	binds := false
+	for _, lookupPath := range target.lookupPaths {
+		locks := d.byPath[lookupPath]
+		if len(locks) == 0 {
 			continue
 		}
-		// Ancestor locks only apply if they have depth-infinity.
-		if cleanDAVPath(lock.ResourcePath) != targetPath && lock.Depth != depthInfinity {
-			continue
+		var decision writeLockDecision
+		if lookupPath == targetPath {
+			decision = d.decide(locks, false)
+		} else if cached, ok := d.ancestors[lookupPath]; ok {
+			decision = cached
+		} else {
+			decision = d.decide(locks, true)
+			d.ancestors[lookupPath] = decision
 		}
-		hasActiveLock = true
-		if user != nil && lock.UserID == user.ID && ifHeader.submitsLockToken(lock.Token) {
+		if decision.allowed {
 			return true
 		}
+		binds = binds || decision.binds
 	}
+	return !binds
+}
 
-	// If there are active locks but none matched the token, block the write.
-	return !hasActiveLock
+// decide weighs locks against the request; on an ancestor, infinityOnly, only
+// a depth-infinity lock binds.
+func (d *writeLockDecider) decide(locks []store.Lock, infinityOnly bool) writeLockDecision {
+	var decision writeLockDecision
+	for i := range locks {
+		d.examined++
+		lock := &locks[i]
+		if infinityOnly && lock.Depth != depthInfinity {
+			continue
+		}
+		decision.binds = true
+		if d.user != nil && lock.UserID == d.user.ID && d.ifHeader.submitsLockToken(lock.Token) {
+			decision.allowed = true
+			break
+		}
+	}
+	return decision
 }
 
 // checkLocks verifies several write targets at once, fetching the union of
@@ -113,17 +166,9 @@ func (h *DavServer) checkLocks(r *http.Request, resourcePaths ...string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	byPath := make(map[string][]store.Lock, len(locks))
-	for i := range locks {
-		key := cleanDAVPath(locks[i].ResourcePath)
-		byPath[key] = append(byPath[key], locks[i])
-	}
+	decider := h.newWriteLockDecider(r, locks)
 	for _, target := range targets {
-		var targetLocks []store.Lock
-		for _, p := range target.lookupPaths {
-			targetLocks = append(targetLocks, byPath[p]...)
-		}
-		if !h.lockAllowsWrite(r, target, targetLocks) {
+		if !decider.allows(target) {
 			return false, nil
 		}
 	}
@@ -172,11 +217,10 @@ func (h *DavServer) submittedOwnLockTokens(r *http.Request, lookupPaths []string
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	var tokens orderedSet
 	for i := range locks {
 		lock := &locks[i]
-		if lock.UserID != user.ID || lock.ExpiresAt.Before(now) || !ifHeader.submitsLockToken(lock.Token) {
+		if lock.UserID != user.ID || !ifHeader.submitsLockToken(lock.Token) {
 			continue
 		}
 		tokens.add(lock.Token)
@@ -197,25 +241,24 @@ func (h *DavServer) lockedPathsBelow(ctx context.Context, collectionPath string)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	paths := make([]string, 0, len(locks))
 	for i := range locks {
-		if !locks[i].ExpiresAt.Before(now) {
-			paths = append(paths, requestPathForCanonical(locks[i].ResourcePath))
-		}
+		paths = append(paths, requestPathForCanonical(locks[i].ResourcePath))
 	}
 	return paths, nil
 }
 
-// requireLockPreconditions is lockPreconditions for a handler: it answers the
-// failure and reports false when the preconditions cannot be captured.
-func (h *DavServer) requireLockPreconditions(w http.ResponseWriter, r *http.Request, resourcePaths ...string) ([]store.LockPrecondition, bool) {
+// requireLockPreconditions is lockPreconditions for a handler, with the
+// requirement of held, the If header list the request's preconditions held
+// through: it answers the failure and reports false when the preconditions
+// cannot be captured.
+func (h *DavServer) requireLockPreconditions(w http.ResponseWriter, r *http.Request, held heldIfList, resourcePaths ...string) ([]store.LockPrecondition, bool) {
 	preconditions, err := h.lockPreconditions(r, resourcePaths...)
 	if err != nil {
 		writeResolutionError(w, err, "failed to verify lock state")
 		return nil, false
 	}
-	return preconditions, true
+	return held.require(preconditions), true
 }
 
 func (h *DavServer) requireLock(w http.ResponseWriter, r *http.Request, resourcePath string) bool {
@@ -239,15 +282,4 @@ func (h *DavServer) requireLocks(w http.ResponseWriter, r *http.Request, lockedM
 		return false
 	}
 	return true
-}
-
-func (h *DavServer) rebindCollectionLocks(ctx context.Context, fromPath, toPath string) error {
-	if fromPath == "" || toPath == "" || fromPath == toPath {
-		return nil
-	}
-	if h.store == nil || h.store.Locks == nil {
-		return nil
-	}
-	defer invalidateDAVRequestState(ctx)
-	return h.store.Locks.MoveResourcePath(ctx, fromPath, toPath)
 }

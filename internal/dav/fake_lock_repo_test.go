@@ -18,6 +18,17 @@ type fakeLockRepo struct {
 	refreshErr           error
 	// calls counts every call to any of the repository's methods.
 	calls int
+	// clock is the database's clock, which judges expiry as PostgreSQL's does
+	// for the store; nil is this process's. Tests skew it to check the server
+	// never second-guesses a lock the repository reads as active.
+	clock func() time.Time
+}
+
+func (f *fakeLockRepo) now() time.Time {
+	if f.clock != nil {
+		return f.clock()
+	}
+	return time.Now()
 }
 
 func (f *fakeLockRepo) Create(ctx context.Context, lock store.Lock) (*store.Lock, error) {
@@ -26,7 +37,7 @@ func (f *fakeLockRepo) Create(ctx context.Context, lock store.Lock) (*store.Lock
 		f.locks = map[string]*store.Lock{}
 	}
 	// Simulate conflict checking (mirrors postgres lockRepo.Create behavior).
-	now := time.Now()
+	now := f.now()
 	for _, existing := range f.locks {
 		if !locksOverlap(*existing, lock) || !lockActive(existing, now) {
 			continue
@@ -36,6 +47,10 @@ func (f *fakeLockRepo) Create(ctx context.Context, lock store.Lock) (*store.Lock
 		}
 	}
 	copy := lock
+	if copy.ExpiresAt.IsZero() {
+		// As the store's COALESCE(expires_at, clock_timestamp() + timeout).
+		copy.ExpiresAt = now.Add(time.Duration(copy.TimeoutSeconds) * time.Second)
+	}
 	f.locks[lock.Token] = &copy
 	return &copy, nil
 }
@@ -46,7 +61,7 @@ func (f *fakeLockRepo) GetByToken(ctx context.Context, token string) (*store.Loc
 	if f.getByTokenErr != nil {
 		return nil, f.getByTokenErr
 	}
-	if lock, ok := f.locks[token]; ok && lockActive(lock, time.Now()) {
+	if lock, ok := f.locks[token]; ok && lockActive(lock, f.now()) {
 		copy := *lock
 		return &copy, nil
 	}
@@ -104,7 +119,7 @@ func (f *fakeLockRepo) ListByResourcePrefix(ctx context.Context, prefix string) 
 // lookups, it leaves out a lock whose expiry has passed but which no cleanup
 // has deleted yet.
 func (f *fakeLockRepo) activeLocks(match func(*store.Lock) bool) []store.Lock {
-	now := time.Now()
+	now := f.now()
 	var result []store.Lock
 	for _, lock := range f.locks {
 		if match(lock) && lockActive(lock, now) {
@@ -127,7 +142,7 @@ func (f *fakeLockRepo) MoveResourcePath(ctx context.Context, fromPath, toPath st
 	if fromPath == toPath {
 		return nil
 	}
-	now := time.Now()
+	now := f.now()
 	f.deleteActiveAt(toPath, now)
 	for _, lock := range f.locks {
 		if lock.ResourcePath == fromPath && lockActive(lock, now) {
@@ -166,7 +181,7 @@ func (f *fakeLockRepo) Delete(ctx context.Context, token string) error {
 // ignored by every lookup but survives the sweep.
 func (f *fakeLockRepo) DeleteExpired(ctx context.Context) (int64, error) {
 	f.calls++
-	now := time.Now()
+	now := f.now()
 	var deleted int64
 	for token, lock := range f.locks {
 		if lock.ExpiresAt.Before(now) {
@@ -183,8 +198,12 @@ func (f *fakeLockRepo) Refresh(ctx context.Context, token string, newTimeout int
 		return nil, f.refreshErr
 	}
 	lock, ok := f.locks[token]
-	if !ok || !lockActive(lock, time.Now()) {
+	now := f.now()
+	if !ok || !lockActive(lock, now) {
 		return nil, store.ErrNotFound
+	}
+	if newExpiry.IsZero() {
+		newExpiry = now.Add(time.Duration(newTimeout) * time.Second)
 	}
 	lock.TimeoutSeconds = newTimeout
 	lock.ExpiresAt = newExpiry

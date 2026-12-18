@@ -32,16 +32,19 @@ type fakeContactRepo struct {
 	bodyPageLookupCount int
 	// bodyBatchBytes records, per ReadBodies call, the octets of the
 	// bodies it returned; batchResourceLookupCount counts the calls.
-	bodyBatchBytes           []int
-	deleted                  []string
-	copyErr                  error
-	moveErr                  error
-	upsertErr                error
-	getByUIDErr              error
-	getByUIDErrKey           string
-	getByResourceNameErr     error
-	getByResourceNameErrKey  string
-	resourceLookupCount      int
+	bodyBatchBytes          []int
+	deleted                 []string
+	copyErr                 error
+	moveErr                 error
+	upsertErr               error
+	getByUIDErr             error
+	getByUIDErrKey          string
+	getByResourceNameErr    error
+	getByResourceNameErrKey string
+	resourceLookupCount     int
+	// resourceLookupSequence, while not empty, answers GetByResourceName in
+	// order in place of the stored contacts.
+	resourceLookupSequence   []*store.Contact
 	batchResourceLookupCount int
 	pageLookupCount          int
 	birthdayLookupCount      int
@@ -104,7 +107,7 @@ func (f *fakeContactRepo) ListForBookPaginated(ctx context.Context, addressBookI
 	}, nil
 }
 
-func (f *fakeContactRepo) ListByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]store.Contact, error) {
+func (f *fakeContactRepo) ListMetadataByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]store.Contact, error) {
 	uidSet := make(map[string]struct{}, len(uids))
 	for _, uid := range uids {
 		uidSet[uid] = struct{}{}
@@ -118,7 +121,7 @@ func (f *fakeContactRepo) ListByUIDs(ctx context.Context, addressBookID int64, u
 			result = append(result, *c)
 		}
 	}
-	return result, nil
+	return fakeContactMetadata(result), nil
 }
 
 func (f *fakeContactRepo) ListChangesAfter(ctx context.Context, addressBookID int64, after store.SyncCursor, removals bool, limit int) (store.SyncChanges[store.Contact], error) {
@@ -172,6 +175,9 @@ func (f *fakeContactRepo) ListWithBirthdaysByUserLimit(ctx context.Context, user
 
 func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*store.Contact, error) {
 	f.resourceLookupCount++
+	if contact, ok := nextScriptedLookup(&f.resourceLookupSequence); ok {
+		return contact, nil
+	}
 	if err := scriptedLookupErr(f.getByResourceNameErr, f.getByResourceNameErrKey, f.key(addressBookID, resourceName)); err != nil {
 		return nil, err
 	}

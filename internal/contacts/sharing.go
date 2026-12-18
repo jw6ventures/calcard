@@ -308,14 +308,15 @@ func (s *Service) ShareAddressBook(ctx context.Context, owner *store.User, bookI
 	return s.revokeContactWriteGrants(ctx, bookID, principalHref)
 }
 
-// RenameAddressBook renames an owned address book. A book a WebDAV lock covers
-// is refused with ErrLocked, as a PROPPATCH of its display name is without the
-// lock token.
-func (s *Service) RenameAddressBook(ctx context.Context, owner *store.User, bookID int64, name string) error {
+// RenameAddressBook sets the display name of an owned address book, the label
+// it is shown by; its name, and so its CardDAV URL, stays. A book a WebDAV
+// lock covers is refused with ErrLocked, as a PROPPATCH of its display name
+// is without the lock token.
+func (s *Service) RenameAddressBook(ctx context.Context, owner *store.User, bookID int64, displayName string) error {
 	if _, err := s.requireOwnedBook(ctx, owner, bookID); err != nil {
 		return err
 	}
-	err := s.store.RenameAddressBookAndState(ctx, owner.ID, bookID, name,
+	err := s.store.SetAddressBookDisplayNameAndState(ctx, owner.ID, bookID, displayName,
 		[]store.LockPrecondition{store.NewLockPrecondition(addressBookACLCollectionPath(bookID))})
 	if errors.Is(err, store.ErrNotFound) {
 		return ErrNotFound

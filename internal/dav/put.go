@@ -73,7 +73,7 @@ func (h *DavServer) put(w http.ResponseWriter, r *http.Request) {
 	// RFC 4918 §9.7.2: a PUT to a collection is refused with 405, which RFC
 	// 9110 §15.5.6 has carry the Allow header OPTIONS answers.
 	if target.Valid && !target.Resource && target.Domain != davPathUnknown {
-		w.Header().Set("Allow", h.allowHeaderForPath(cleanPath))
+		w.Header().Set("Allow", h.resourceAllowHeader(r.Context(), cleanPath))
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -127,6 +127,11 @@ func refusedPutContentHeaders(w http.ResponseWriter, r *http.Request) bool {
 // The body is admitted and read into memory here, at this first read, after
 // the checks the caller made before it (admittingBody), and taken without a
 // copy.
+//
+// The locks the request read before the upload are dropped once it ends: one
+// may have expired, or been taken, while the body was sent, and the lock
+// decisions made after it, such as on the collection a new member joins, are
+// the lock repository's as it judges expiry now.
 func readPutBody(w http.ResponseWriter, r *http.Request, domain davPathDomain) ([]byte, bool) {
 	writeTooLarge := func() {
 		switch domain {
@@ -148,6 +153,7 @@ func readPutBody(w http.ResponseWriter, r *http.Request, domain davPathDomain) (
 		}
 		return nil, false
 	}
+	invalidateRequestLocks(r.Context())
 	return body, true
 }
 
@@ -167,7 +173,8 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	if refusedPutContentHeaders(w, r) {
 		return
 	}
-	if !h.requirePreconditions(w, r, eventValidators(existingByResource)) {
+	held, ok := h.requireWritePreconditions(w, r, eventValidators(existingByResource))
+	if !ok {
 		return
 	}
 	body, ok := readPutBody(w, r, davPathCalendar)
@@ -203,7 +210,7 @@ func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, us
 	}); h.writeResponseError(w, err) {
 		return
 	}
-	h.putCalendarWithRetry(w, r, user, req, aclGuard, existingByResource, maxResourceStateRetries)
+	h.putCalendarWithRetry(w, r, user, req, aclGuard, existingByResource, held, maxResourceStateRetries)
 }
 
 // calendarPutRequest is a calendar object PUT's target and the body it stores,
@@ -262,10 +269,11 @@ func prepareCalendarPut(w http.ResponseWriter, r *http.Request, cal *store.Calen
 }
 
 // putCalendarWithRetry writes req over existing, the state it was authorized
-// against, and retries against the state it re-reads while the store reports
-// that state changed and retries remain.
-func (h *DavServer) putCalendarWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, req calendarPutRequest, aclGuard *store.ACLGuard, existing *store.Event, retries int) {
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, putLockPaths(req.cleanPath, existing == nil)...)
+// against, under held, the If header list its preconditions held through, and
+// retries against the state it re-reads while the store reports that state
+// changed, or one of held's lock tokens withdrawn, and retries remain.
+func (h *DavServer) putCalendarWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, req calendarPutRequest, aclGuard *store.ACLGuard, existing *store.Event, held heldIfList, retries int) {
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, putLockPaths(req.cleanPath, existing == nil)...)
 	if !ok {
 		return
 	}
@@ -313,7 +321,8 @@ func (h *DavServer) retryCalendarPut(w http.ResponseWriter, r *http.Request, use
 	if !authorized {
 		return
 	}
-	if !h.requirePreconditions(w, r, eventValidators(current)) {
+	held, ok := h.requireWritePreconditions(w, r, eventValidators(current))
+	if !ok {
 		return
 	}
 	if !calendarAcceptsComponents(currentCal, req.validated.Analysis.Components) {
@@ -323,7 +332,7 @@ func (h *DavServer) retryCalendarPut(w http.ResponseWriter, r *http.Request, use
 	if current == nil && !h.requireLock(w, r, path.Dir(req.cleanPath)) {
 		return
 	}
-	h.putCalendarWithRetry(w, r, user, req, currentACL, current, retries-1)
+	h.putCalendarWithRetry(w, r, user, req, currentACL, current, held, retries-1)
 }
 
 // writeCalendarPutResult answers the store's outcome for a calendar object PUT.
@@ -481,7 +490,8 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 	if refusedPutContentHeaders(w, r) {
 		return
 	}
-	if !h.requirePreconditions(w, r, contactValidators(existingByName)) {
+	held, ok := h.requireWritePreconditions(w, r, contactValidators(existingByName))
+	if !ok {
 		return
 	}
 	body, ok := readPutBody(w, r, davPathAddressBook)
@@ -531,7 +541,7 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
-	h.putContactWithRetry(w, r, user, req, aclGuard, existingByName, maxResourceStateRetries)
+	h.putContactWithRetry(w, r, user, req, aclGuard, existingByName, held, maxResourceStateRetries)
 }
 
 // authorizeContactObjectTarget decides whether user may write the contact at
@@ -581,7 +591,7 @@ func (h *DavServer) objectWriteRefusal(ctx context.Context, user *store.User, cl
 	return refusal
 }
 
-func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, req contactPutRequest, aclGuard *store.ACLGuard, existingByName *store.Contact, retries int) {
+func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, user *store.User, req contactPutRequest, aclGuard *store.ACLGuard, existingByName *store.Contact, held heldIfList, retries int) {
 	if existingByName == nil && !h.requireLock(w, r, path.Dir(req.cleanPath)) {
 		return
 	}
@@ -631,7 +641,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		expectedState.LastModified = existingByName.LastModified
 	}
 	expectedState.ACL = aclGuard
-	lockPreconditions, ok := h.requireLockPreconditions(w, r, putLockPaths(req.cleanPath, existingByName == nil)...)
+	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, putLockPaths(req.cleanPath, existingByName == nil)...)
 	if !ok {
 		return
 	}
@@ -715,10 +725,11 @@ func (h *DavServer) retryContactPut(w http.ResponseWriter, r *http.Request, user
 	if !authorized {
 		return
 	}
-	if !h.requirePreconditions(w, r, contactValidators(current)) {
+	held, ok := h.requireWritePreconditions(w, r, contactValidators(current))
+	if !ok {
 		return
 	}
-	h.putContactWithRetry(w, r, user, req, currentACL, current, retries-1)
+	h.putContactWithRetry(w, r, user, req, currentACL, current, held, retries-1)
 }
 
 // contactHoldingUID is the contact at another name in req's address book that

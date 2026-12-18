@@ -117,8 +117,8 @@ func TestProppatchIgnoresParentCollectionLock(t *testing.T) {
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected PROPPATCH to ignore parent collection lock and return 207, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if got := bookRepo.books[5].Name; got != "Renamed Book" {
-		t.Fatalf("expected PROPPATCH to update the address book name, got %q", got)
+	if got := bookRepo.books[5]; got.Label() != "Renamed Book" || got.Name != "Contacts" {
+		t.Fatalf("expected PROPPATCH to set the display name and keep the name, got %q labelled %q", got.Name, got.Label())
 	}
 }
 
@@ -155,7 +155,10 @@ func TestProppatchAddressBookUpdatesProperties(t *testing.T) {
 	}
 }
 
-func TestProppatchAddressBookRejectsDuplicateDisplayName(t *testing.T) {
+// A display name is a label, not the name a book answers at, so two books may
+// share one: a PROPPATCH giving book 6 the name book 5 answers at sets its
+// display name and moves neither.
+func TestProppatchAddressBookDisplayNameMayRepeatAnotherBooksName(t *testing.T) {
 	bookRepo := &fakeAddressBookRepo{
 		books: map[int64]*store.AddressBook{
 			5: {ID: 5, UserID: 1, Name: "Contacts"},
@@ -183,8 +186,11 @@ func TestProppatchAddressBookRejectsDuplicateDisplayName(t *testing.T) {
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "409 Conflict") {
-		t.Fatalf("expected duplicate displayname PROPPATCH to return 409 in propstat, got %s", rr.Body.String())
+	if !strings.Contains(rr.Body.String(), "200 OK") {
+		t.Fatalf("expected the displayname PROPPATCH to succeed, got %s", rr.Body.String())
+	}
+	if work, contacts := bookRepo.books[6], bookRepo.books[5]; work.Name != "Work" || work.Label() != "contacts" || contacts.Name != "Contacts" {
+		t.Fatalf("books = %#v, %#v; want Work labelled contacts and Contacts unchanged", work, contacts)
 	}
 }
 

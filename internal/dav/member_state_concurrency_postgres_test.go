@@ -13,19 +13,23 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-// eventCreatedAfterRead is an event repository whose first read of a member
-// is followed at once by create, as a PUT committing just after that read
-// would be.
+// eventCreatedAfterRead is an event repository counting its reads of a
+// member, whose read numbered after is followed at once by create, as a PUT
+// committing just after that read would be. A nil create only counts.
 type eventCreatedAfterRead struct {
 	store.EventRepository
-	create  func() error
-	created bool
+	create func() error
+	after  int
+	reads  int
 }
 
 func (r *eventCreatedAfterRead) GetByResourceName(ctx context.Context, calendarID int64, name string) (*store.Event, error) {
 	event, err := r.EventRepository.GetByResourceName(ctx, calendarID, name)
-	if err == nil && !r.created {
-		r.created = true
+	if err != nil {
+		return event, err
+	}
+	r.reads++
+	if r.create != nil && r.reads == r.after {
 		if err := r.create(); err != nil {
 			return nil, err
 		}
@@ -36,50 +40,82 @@ func (r *eventCreatedAfterRead) GetByResourceName(ctx context.Context, calendarI
 // A LOCK is authorized and stored against one read of its target. A member
 // created after that read leaves DAV:bind, which authorized locking an absent
 // member, short of what locking the existing one needs, so the lock must not
-// be taken.
+// be taken: the LOCK is decided again against the member as it now stands,
+// and refused for the privilege that needs. A member created after the
+// LOCK's first read is found by the read after the body upload; one created
+// after the handler's last read is found only by the store, which refuses
+// the lock for the LOCK to be decided again.
 func TestPostgres_LockIsTakenOnlyOnTheStateItWasAuthorizedAgainst(t *testing.T) {
 	const lockBody = `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
-	db := newDAVPostgresStore(t)
-	ctx := t.Context()
-	owner, err := db.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	binder, err := db.Users.UpsertOAuthUser(ctx, "binder", "binder@example.test", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	calendar, err := db.Calendars.Create(ctx, store.Calendar{UserID: owner.ID, Name: "Calendar"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	collectionPath := fmt.Sprintf("/dav/calendars/%d", calendar.ID)
-	if err := db.ACLEntries.SetACL(ctx, collectionPath, []store.ACLEntry{
-		{PrincipalHref: acl.PrincipalHref(binder.ID), IsGrant: true, Privilege: "bind"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	repo := db.Events
-	db.Events = &eventCreatedAfterRead{EventRepository: repo, create: func() error {
-		_, err := repo.Upsert(ctx, store.Event{CalendarID: calendar.ID, UID: "target", ResourceName: "target", ETag: "target",
-			RawICAL: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:target\r\nDTSTART:20260101T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"})
-		return err
-	}}
-	h := NewDavServer(Options{Store: db})
+	// send LOCKs target.ics as a principal granted only DAV:bind on a fresh
+	// calendar, creating the member target after the read numbered after,
+	// and returns the response, the member reads and the locks on target.
+	send := func(t *testing.T, after int) (*httptest.ResponseRecorder, int, []store.Lock) {
+		db := newDAVPostgresStore(t)
+		ctx := t.Context()
+		owner, err := db.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		binder, err := db.Users.UpsertOAuthUser(ctx, "binder", "binder@example.test", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		calendar, err := db.Calendars.Create(ctx, store.Calendar{UserID: owner.ID, Name: "Calendar"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		collectionPath := fmt.Sprintf("/dav/calendars/%d", calendar.ID)
+		if err := db.ACLEntries.SetACL(ctx, collectionPath, []store.ACLEntry{
+			{PrincipalHref: acl.PrincipalHref(binder.ID), IsGrant: true, Privilege: "bind"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		repo := db.Events
+		events := &eventCreatedAfterRead{EventRepository: repo, after: after}
+		if after > 0 {
+			events.create = func() error {
+				_, err := repo.Upsert(ctx, store.Event{CalendarID: calendar.ID, UID: "target", ResourceName: "target", ETag: "target",
+					RawICAL: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:target\r\nDTSTART:20260101T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"})
+				return err
+			}
+		}
+		db.Events = events
+		h := NewDavServer(Options{Store: db})
 
-	req := httptest.NewRequest("LOCK", collectionPath+"/target.ics", strings.NewReader(lockBody))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req.WithContext(auth.WithUser(ctx, binder)))
+		req := httptest.NewRequest("LOCK", collectionPath+"/target.ics", strings.NewReader(lockBody))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req.WithContext(auth.WithUser(ctx, binder)))
+		locks, err := db.Locks.ListByResources(ctx, []string{collectionPath + "/target"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rr, events.reads, locks
+	}
+	rr, lastRead, _ := send(t, 0)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("uncontended LOCK = %d, want 201: %s", rr.Code, rr.Body.String())
+	}
+	if lastRead < 2 {
+		t.Fatalf("uncontended LOCK read its target %d times, want a read after the body upload too", lastRead)
+	}
 
-	if rr.Code != http.StatusPreconditionFailed {
-		t.Fatalf("LOCK = %d, want 412: %s", rr.Code, rr.Body.String())
-	}
-	locks, err := db.Locks.ListByResources(ctx, []string{collectionPath + "/target"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(locks) != 0 {
-		t.Fatalf("LOCK stored %d locks on a member created after its authorization", len(locks))
+	for _, test := range []struct {
+		name  string
+		after int
+	}{
+		{name: "after the first read", after: 1},
+		{name: "after the handler's last read", after: lastRead},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rr, _, locks := send(t, test.after)
+			if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "write-content") {
+				t.Fatalf("LOCK = %d, want 403 for DAV:write-content: %s", rr.Code, rr.Body.String())
+			}
+			if len(locks) != 0 {
+				t.Fatalf("LOCK stored %d locks on a member created after its authorization", len(locks))
+			}
+		})
 	}
 }
 

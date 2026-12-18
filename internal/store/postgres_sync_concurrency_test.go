@@ -112,7 +112,7 @@ func TestPostgres_SyncTokenReportsSiblingWriteCommittedAfterIt(t *testing.T) {
 		_, err := s.PutCalendarObject(ctx, memberWrite(calendarID, "second"))
 		sibling <- err
 	}()
-	waitUntilBlockedBy(t, s, open)
+	waitUntilBlockedBy(t, s, open, sibling)
 
 	if _, err := putCalendarObjectTx(ctx, open, first); err != nil {
 		t.Fatalf("write first member: %v", err)
@@ -222,7 +222,7 @@ func TestPostgres_MemberCreateRacingCollectionDeleteIsAStateChange(t *testing.T)
 		_, err := s.PutCalendarObject(ctx, memberWrite(calendarID, "new"))
 		created <- err
 	}()
-	waitUntilBlockedBy(t, s, deleting)
+	waitUntilBlockedBy(t, s, deleting, created)
 	if err := deleting.Commit(); err != nil {
 		t.Fatalf("commit collection delete: %v", err)
 	}
@@ -487,8 +487,11 @@ func TestPostgres_EveryMemberChangeIsStampedAfterTheCollectionIsHeld(t *testing.
 // waitUntilBlockedBy returns once some session is waiting for a lock the
 // session running holder holds. It lets a test order a step after a concurrent
 // write has reached the lock it has to wait for, rather than after a guessed
-// delay, and it fails the test if no session ever does.
-func waitUntilBlockedBy(t *testing.T, s *Store, holder *sql.Tx) {
+// delay. write delivers that write's result: the test fails if it arrives
+// first, since a write that finishes while holder holds its locks did not wait
+// for them, and if no session waits within 30 seconds, naming what this test's
+// sessions wait for instead.
+func waitUntilBlockedBy(t *testing.T, s *Store, holder *sql.Tx, write <-chan error) {
 	t.Helper()
 	ctx := context.Background()
 	var holderPID int
@@ -505,12 +508,28 @@ func waitUntilBlockedBy(t *testing.T, s *Store, holder *sql.Tx) {
 		if waiting {
 			return
 		}
+		select {
+		case err := <-write:
+			t.Fatalf("the write finished without waiting for the holder's locks: %v", err)
+		default:
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("no session ever waited for the holder's locks")
+			var waits string
+			if err := pool.QueryRowContext(ctx, lockWaitsQuery, holderPID).Scan(&waits); err != nil {
+				t.Fatalf("no session waited for the holder's locks, and reading what they wait for failed: %v", err)
+			}
+			t.Fatalf("no session waited for the holder's locks; this test's other sessions: %s", waits)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// lockWaitsQuery describes what each session of this test's pool other than
+// the holder $1 and the asking one is doing and which sessions block it.
+const lockWaitsQuery = `SELECT coalesce(string_agg(
+    format('pid %s %s, waiting for %s %s, blocked by %s', pid, state, wait_event_type, wait_event, pg_blocking_pids(pid)), '; '), 'none')
+FROM pg_stat_activity
+WHERE application_name = current_setting('application_name') AND pid NOT IN (pg_backend_pid(), $1)`
 
 // committedToken reads, inside a write that is about to commit, the sync
 // token its commit hands out: the collection's updated_at as the write leaves
@@ -639,7 +658,7 @@ func TestPostgres_RepositoryWritesHoldTheCollectionBeforeStamping(t *testing.T) 
 
 			repository := make(chan error, 1)
 			go func() { repository <- tt.write(f) }()
-			waitUntilBlockedBy(t, s, dav)
+			waitUntilBlockedBy(t, s, dav, repository)
 			if err := tt.davWrite(ctx, dav, f); err != nil {
 				t.Fatalf("DAV write: %v", err)
 			}

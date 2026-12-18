@@ -28,8 +28,11 @@ type contactWriteRequest struct {
 }
 
 type addressBookResponse struct {
-	ID          int64   `json:"id"`
-	Name        string  `json:"name"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// DisplayName is the label the book is shown by: the display name a
+	// CardDAV client gave it, or Name when it has none.
+	DisplayName string  `json:"displayName"`
 	Description *string `json:"description,omitempty"`
 	Shared      bool    `json:"shared"`
 	ReadOnly    bool    `json:"readOnly"`
@@ -426,6 +429,7 @@ func toAddressBookResponse(b store.AddressBook) addressBookResponse {
 	return addressBookResponse{
 		ID:          b.ID,
 		Name:        b.Name,
+		DisplayName: b.Label(),
 		Description: b.Description,
 	}
 }

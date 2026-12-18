@@ -211,7 +211,7 @@ func (h *DavServer) dispatchBuiltin(w http.ResponseWriter, r *http.Request) {
 	case methodACL:
 		h.acl(w, r)
 	default:
-		h.refuseUnservedMethod(w, r, h.allowedMethods(path.Clean(r.URL.Path)))
+		h.refuseUnservedMethod(w, r)
 	}
 }
 
@@ -245,13 +245,12 @@ func (h *DavServer) refuseUnsupportedMethod(w http.ResponseWriter, r *http.Reque
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (kind == allowKindCalendar || kind == allowKindAddressBook) {
 		return false
 	}
-	allowed := h.allowedMethods(cleanPath)
-	for _, method := range allowed {
+	for _, method := range h.allowedMethods(cleanPath) {
 		if method == r.Method {
 			return false
 		}
 	}
-	h.refuseUnservedMethod(w, r, allowed)
+	h.refuseUnservedMethod(w, r)
 	return true
 }
 
@@ -259,12 +258,12 @@ func (h *DavServer) refuseUnsupportedMethod(w http.ResponseWriter, r *http.Reque
 // method HTTP or DAV defines is a 405 whose Allow lists what the target
 // supports (RFC 9110 §15.5.6); one the server does not recognise is a 501
 // (RFC 9110 §9.1).
-func (h *DavServer) refuseUnservedMethod(w http.ResponseWriter, r *http.Request, allowed []string) {
+func (h *DavServer) refuseUnservedMethod(w http.ResponseWriter, r *http.Request) {
 	if !h.isRecognisedMethod(r.Method) {
 		http.Error(w, "method not implemented", http.StatusNotImplemented)
 		return
 	}
-	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	w.Header().Set("Allow", h.resourceAllowHeader(r.Context(), path.Clean(r.URL.Path)))
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 

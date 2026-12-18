@@ -455,3 +455,59 @@ func xmlLangOf(el davElement) string {
 	}
 	return ""
 }
+
+// stateChangingACLRepo fails its next failures ACL writes, every one while
+// failures is negative, as a write the store restarted until it gave up, or
+// whose lock wait PostgreSQL broke as a deadlock, fails.
+type stateChangingACLRepo struct {
+	*fakeACLRepo
+	failures int
+}
+
+func (r *stateChangingACLRepo) SetACL(ctx context.Context, resourcePath string, entries []store.ACLEntry) error {
+	if r.failures != 0 {
+		r.failures--
+		return store.ErrResourceStateChanged
+	}
+	return r.fakeACLRepo.SetACL(ctx, resourcePath, entries)
+}
+
+// An ACL request without an If header made no precondition that could fail,
+// so a write the store refuses as its state changing underneath it is
+// authorized and attempted again, and answered 409 once no retry is left.
+func TestACLWithoutPreconditionsRetriesAWriteRefusedAsTheStateChanging(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+		want     int
+		stored   bool
+	}{
+		{name: "once", failures: 1, want: http.StatusOK, stored: true},
+		{name: "on every attempt", failures: -1, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calendar := store.Calendar{ID: 5, UserID: 1, Name: "Work"}
+			aclRepo := &stateChangingACLRepo{fakeACLRepo: &fakeACLRepo{}, failures: tc.failures}
+			h := NewDavServer(Options{Store: &store.Store{
+				Calendars: &fakeCalendarRepo{
+					accessible: []store.CalendarAccess{{Calendar: calendar, Editor: true}},
+					calendars:  map[int64]*store.Calendar{5: &calendar},
+				},
+				ACLEntries: aclRepo,
+			}})
+			req := httptest.NewRequest("ACL", "/dav/calendars/5/", strings.NewReader(grantReadACLBody))
+			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
+			rr := httptest.NewRecorder()
+
+			h.ServeHTTP(rr, req)
+
+			entries, err := aclRepo.ListByResource(context.Background(), "/dav/calendars/5")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rr.Code != tc.want || (len(entries) != 0) != tc.stored {
+				t.Fatalf("ACL status = %d with %d entries stored, want %d and stored = %v: %s", rr.Code, len(entries), tc.want, tc.stored, rr.Body.String())
+			}
+		})
+	}
+}

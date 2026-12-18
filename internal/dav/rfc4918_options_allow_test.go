@@ -1,9 +1,12 @@
 package dav
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/jw6ventures/calcard/internal/store"
 )
 
 func optionsFor(t *testing.T, target string) *httptest.ResponseRecorder {
@@ -35,7 +38,8 @@ func TestRFC4918_OptionsAllowFollowsTheResourceKind(t *testing.T) {
 		{target: "/dav/calendars/1/event.ics", present: []string{"GET", "HEAD", "PUT", "DELETE", "COPY", "MOVE", "LOCK", "UNLOCK", "MKCALENDAR"}, absent: []string{"MKCOL"}},
 		{target: "/dav/calendars/-1/", present: []string{"PROPFIND", "REPORT"}, absent: []string{"GET", "HEAD", "PUT", "DELETE", "MKCOL", "MKCALENDAR", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL"}},
 		{target: "/dav/addressbooks/", present: []string{"PROPFIND", "REPORT"}, absent: []string{"GET", "HEAD", "PROPPATCH", "PUT", "DELETE", "MKCOL", "MKCALENDAR", "COPY", "MOVE"}},
-		{target: "/dav/addressbooks/5/", present: []string{"PROPFIND", "PROPPATCH", "REPORT", "MKCOL", "LOCK"}, absent: []string{"GET", "HEAD", "PUT", "DELETE", "COPY", "MOVE"}},
+		{target: "/dav/addressbooks/5/", present: []string{"PROPFIND", "PROPPATCH", "REPORT", "LOCK"}, absent: []string{"GET", "HEAD", "PUT", "DELETE", "COPY", "MOVE"}},
+		{target: "/dav/addressbooks/NewBook/", present: []string{"MKCOL"}},
 		{target: "/dav/addressbooks/5/alice.vcf", present: []string{"GET", "HEAD", "PUT", "DELETE", "COPY", "MOVE", "LOCK", "UNLOCK"}, absent: []string{"MKCOL", "MKCALENDAR"}},
 	}
 	for _, tc := range tests {
@@ -77,5 +81,30 @@ func TestOptionsOnAMissingResourceNeedsNoCredentials(t *testing.T) {
 	rr := optionsFor(t, "/dav/calendars/999/missing.ics")
 	if rr.Header().Get("DAV") == "" || rr.Header().Get("Allow") == "" {
 		t.Fatalf("OPTIONS on a missing resource omitted discovery headers: DAV=%q Allow=%q", rr.Header().Get("DAV"), rr.Header().Get("Allow"))
+	}
+}
+
+// Whether an address book path names a book, which decides whether its Allow
+// lists MKCOL, only the store can tell. A store that cannot answer leaves the
+// path's own methods in Allow rather than fail an OPTIONS, or a 405 the
+// method table decides, with a server error.
+func TestAllowListsThePathsMethodsWhenTheStoreCannotTellABookIsThere(t *testing.T) {
+	h := NewDavServer(Options{Store: &store.Store{AddressBooks: &fakeAddressBookRepo{readErr: errors.New("address book store unavailable")}}})
+	user := &store.User{ID: 1}
+	for _, target := range []string{"/dav/addressbooks/5/", "/dav/addressbooks/Family/"} {
+		for _, tc := range []struct {
+			method string
+			want   int
+		}{
+			{http.MethodOptions, http.StatusNoContent},
+			{http.MethodPut, http.StatusMethodNotAllowed},
+			{http.MethodDelete, http.StatusMethodNotAllowed},
+		} {
+			rr := requestAsUser(h, user, tc.method, target, "", nil)
+			if rr.Code != tc.want {
+				t.Fatalf("%s %s = %d, want %d: %s", tc.method, target, rr.Code, tc.want, rr.Body.String())
+			}
+			assertHeaderToken(t, rr, "Allow", "MKCOL", target+" lists its path's methods")
+		}
 	}
 }

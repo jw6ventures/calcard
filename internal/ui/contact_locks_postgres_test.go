@@ -310,13 +310,14 @@ func (f *contactLockFixture) bookPath(bookID int64) string {
 	return fmt.Sprintf("/dav/addressbooks/%d/", bookID)
 }
 
-func (f *contactLockFixture) bookName(bookID int64) string {
+// book reads the address book bookID as stored.
+func (f *contactLockFixture) book(bookID int64) *store.AddressBook {
 	f.t.Helper()
 	book, err := f.database.AddressBooks.GetByID(f.t.Context(), bookID)
 	if err != nil || book == nil {
 		f.t.Fatalf("load address book %d: %v", bookID, err)
 	}
-	return book.Name
+	return book
 }
 
 func (f *contactLockFixture) bookACL(bookID int64) []store.ACLEntry {
@@ -412,8 +413,8 @@ func TestPostgres_UIAddressBookWritesHonourACardDAVLock(t *testing.T) {
 						t.Errorf("%s error flash = %q, want it to say the address book is locked", name, message)
 					}
 				}
-				if name := f.bookName(f.fromBook); name != "From" {
-					t.Errorf("address book name = %q after a refused rename", name)
+				if book := f.book(f.fromBook); book.Name != "From" || book.Label() != "From" {
+					t.Errorf("address book %q labelled %q after a refused rename", book.Name, book.Label())
 				}
 				if entries := f.bookACL(f.fromBook); len(entries) != 0 {
 					t.Errorf("ACL = %+v after refused share requests, want none", entries)
@@ -423,8 +424,9 @@ func TestPostgres_UIAddressBookWritesHonourACardDAVLock(t *testing.T) {
 				}
 				return
 			}
-			if f.flash(rename, "status") != "addressbook_renamed" || f.bookName(f.fromBook) != "Renamed" {
-				t.Errorf("rename beside a locked contact: flash %q error %q name %q", f.flash(rename, "status"), f.flash(rename, "error"), f.bookName(f.fromBook))
+			// The rename sets the label and keeps the URL segment.
+			if book := f.book(f.fromBook); f.flash(rename, "status") != "addressbook_renamed" || book.Label() != "Renamed" || book.Name != "From" {
+				t.Errorf("rename beside a locked contact: flash %q error %q, book %q labelled %q", f.flash(rename, "status"), f.flash(rename, "error"), book.Name, book.Label())
 			}
 			if f.flash(share, "status") != "addressbook_shared" {
 				t.Errorf("share beside a locked contact: error %q", f.flash(share, "error"))

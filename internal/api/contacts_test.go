@@ -42,13 +42,7 @@ func (f *fakeAddressBookRepo) ListByUser(ctx context.Context, userID int64) ([]s
 func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook) (*store.AddressBook, error) {
 	return nil, nil
 }
-func (f *fakeAddressBookRepo) Update(ctx context.Context, userID, id int64, name string, description *string) error {
-	return nil
-}
-func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, name string, description *string) error {
-	return nil
-}
-func (f *fakeAddressBookRepo) Rename(ctx context.Context, userID, id int64, name string) error {
+func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
 	return nil
 }
 func (f *fakeAddressBookRepo) Delete(ctx context.Context, userID, id int64) error { return nil }
@@ -206,7 +200,7 @@ func (f *fakeContactRepo) ListForBookFiltered(ctx context.Context, bookID int64,
 func (f *fakeContactRepo) ListForBookPaginated(ctx context.Context, bookID int64, limit, offset int) (*store.PaginatedResult[store.Contact], error) {
 	return nil, nil
 }
-func (f *fakeContactRepo) ListByUIDs(ctx context.Context, bookID int64, uids []string) ([]store.Contact, error) {
+func (f *fakeContactRepo) ListMetadataByUIDs(ctx context.Context, bookID int64, uids []string) ([]store.Contact, error) {
 	return nil, nil
 }
 func (f *fakeContactRepo) ListChangesAfter(ctx context.Context, collectionID int64, after store.SyncCursor, removals bool, limit int) (store.SyncChanges[store.Contact], error) {
@@ -271,6 +265,28 @@ func TestListAddressBooks(t *testing.T) {
 	}
 	if len(out) != 2 {
 		t.Fatalf("expected only owned books, got %d: %+v", len(out), out)
+	}
+}
+
+// A book carries its URL name and, as displayName, the label it is shown by:
+// the display name a client gave it, or its name when it has none.
+func TestAddressBookResponseCarriesTheDisplayName(t *testing.T) {
+	h := newContactsHandler(map[int64]*store.AddressBook{
+		1: {ID: 1, UserID: 1, Name: "3f0e9c1a", DisplayName: strptr("Family")},
+		2: {ID: 2, UserID: 1, Name: "Work"},
+	}, map[string]store.Contact{})
+	rec := httptest.NewRecorder()
+	h.ListAddressBooks(rec, withUserAndRoute(httptest.NewRequest(http.MethodGet, "/api/addressbooks", nil), "", ""))
+	var out []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]any{}
+	for _, book := range out {
+		labels[book["name"].(string)] = book["displayName"]
+	}
+	if want := map[string]any{"3f0e9c1a": "Family", "Work": "Work"}; !reflect.DeepEqual(labels, want) {
+		t.Fatalf("displayName by name = %v, want %v", labels, want)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 )
@@ -14,6 +15,16 @@ var ErrNotFound = errors.New("record not found")
 
 // ErrLockConflict indicates that a conflicting lock prevents the operation.
 var ErrLockConflict = errors.New("lock conflict")
+
+// ErrLockTokenWithdrawn means a lock token the request's If header held
+// through no longer names an active lock on the resource it was matched
+// against, or that resource no longer has the entity tag or sync token the
+// header matched (LockPrecondition.StatePin): an UNLOCK, a move of the lock,
+// or a write to the resource came between the header's evaluation and the
+// write. The write changed nothing, and the request must evaluate its If
+// header again against the state as it now stands. It is a state change, so
+// a caller retrying on ErrResourceStateChanged retries on it.
+var ErrLockTokenWithdrawn = fmt.Errorf("%w: lock token withdrawn", ErrResourceStateChanged)
 
 // ErrConflict indicates the requested change conflicts with an existing record.
 var ErrConflict = errors.New("record conflict")

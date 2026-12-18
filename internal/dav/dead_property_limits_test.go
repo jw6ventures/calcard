@@ -281,9 +281,10 @@ func TestProppatchKeepsAChangeMadeDuringItsUpload(t *testing.T) {
 
 // A PROPPATCH names an address book by name, and while its body uploads the
 // name passes to another book, one locked by a lock the request does not
-// submit. The update writes the book the name now names, so it must check
-// that book's lock, not the lock of the book the name named before.
-func TestProppatchChecksTheLockOfTheBookItWrites(t *testing.T) {
+// submit. The update was authorized and checked against the book the name
+// named before, so it writes neither: it is refused 409 as the state change
+// it lost to, as a PUT retry finding its collection rebound is.
+func TestProppatchRefusesTheBookItsNamePassedToDuringUpload(t *testing.T) {
 	user := &store.User{ID: 1}
 	books := &fakeAddressBookRepo{books: map[int64]*store.AddressBook{
 		5: {ID: 5, UserID: 1, Name: "Contacts"},
@@ -305,10 +306,10 @@ func TestProppatchChecksTheLockOfTheBookItWrites(t *testing.T) {
 	req.ContentLength = int64(len(patch))
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req.WithContext(auth.WithUser(req.Context(), user)))
-	if rr.Code != http.StatusLocked {
-		t.Fatalf("PROPPATCH = %d, want 423 for the locked book the name now names: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("PROPPATCH = %d, want 409 for the name now naming another book: %s", rr.Code, rr.Body.String())
 	}
-	if got := books.books[6].Description; got != nil {
-		t.Fatalf("locked book's description = %q, want it unchanged", *got)
+	if books.books[5].Description != nil || books.books[6].Description != nil {
+		t.Fatal("a refused PROPPATCH changed a book's description")
 	}
 }

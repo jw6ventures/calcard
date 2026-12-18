@@ -22,7 +22,9 @@ type ContactObjectWrite struct {
 }
 
 // ContactObjectWriteResult reports the stored contact and whether the write
-// created it, which is the difference between a 201 and a 204.
+// created it, which is the difference between a 201 and a 204. Conflict
+// identifies the contact holding the name or UID a refused write wanted; its
+// RawVCard is not necessarily read.
 type ContactObjectWriteResult struct {
 	Contact  *Contact
 	Created  bool
@@ -56,19 +58,25 @@ func (s *Store) PutContactObject(ctx context.Context, write ContactObjectWrite) 
 		return s.putContactObjectViaRepository(ctx, write)
 	}
 
-	tx, err := s.BeginTx(ctx, nil)
+	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := validateLockPreconditionsTx(ctx, tx, write.LockPreconditions, addressBookCollectionLockPath(write.AddressBookID)); err != nil {
+	contact := DAVResourceState{UID: write.UID, ResourceName: write.ResourceName}
+	// The identity locks are taken in the statement taking the path locks:
+	// everything from that statement to the commit runs with the address
+	// book's writes excluded, so each round trip saved there is one every other
+	// writer of the book stops waiting for.
+	if err := validateLockPreconditionsHoldingTx(ctx, tx, write.LockPreconditions,
+		davObjectIdentityLockKeys("contact-object", write.AddressBookID, contact),
+		addressBookCollectionLockPath(write.AddressBookID)); err != nil {
 		return nil, err
 	}
 	if err := validateACLGuardTx(ctx, tx, write.ExpectedState.ACL); err != nil {
 		return nil, err
 	}
-	if err := lockContactWritesTx(ctx, tx, write.AddressBookID,
-		DAVResourceState{UID: write.UID, ResourceName: write.ResourceName}); err != nil {
+	if err := lockCollectionRowsTx(ctx, tx, "address_books", write.AddressBookID); err != nil {
 		return nil, err
 	}
 
@@ -82,21 +90,27 @@ func (s *Store) PutContactObject(ctx context.Context, write ContactObjectWrite) 
 	return result, nil
 }
 
+// putContactObjectTx decides write against the contacts holding its name or
+// UID, selected for update in one statement, and stores it.
 func putContactObjectTx(ctx context.Context, tx *sql.Tx, write ContactObjectWrite) (*ContactObjectWriteResult, error) {
-	existing, err := selectContactTx(ctx, tx, `resource_name`, write.AddressBookID, write.ResourceName)
+	rows, err := lockContactBatchRowsTx(ctx, tx, write.AddressBookID, []ContactObjectWrite{write})
 	if err != nil {
 		return nil, err
 	}
+	return writeContactObjectTx(ctx, tx, write, rows)
+}
+
+// writeContactObjectTx decides write against the contacts rows holds and
+// stores it.
+func writeContactObjectTx(ctx context.Context, tx *sql.Tx, write ContactObjectWrite, rows *contactBatchRows) (*ContactObjectWriteResult, error) {
+	existing := rows.byName[write.ResourceName]
 	if !contactDAVStateMatches(write.ExpectedState, existing) {
 		return nil, ErrResourceStateChanged
 	}
 	if existing != nil && existing.UID != write.UID {
 		return &ContactObjectWriteResult{Conflict: existing}, ErrUIDConflict
 	}
-	byUID, err := selectContactTx(ctx, tx, `uid`, write.AddressBookID, write.UID)
-	if err != nil {
-		return nil, err
-	}
+	byUID := rows.byUIDs[write.UID]
 	if byUID != nil && storedContactResourceName(*byUID) != write.ResourceName {
 		return &ContactObjectWriteResult{Conflict: byUID}, ErrUIDConflict
 	}
@@ -106,16 +120,21 @@ func putContactObjectTx(ctx context.Context, tx *sql.Tx, write ContactObjectWrit
 
 	displayName, primaryEmail, birthday := parseVCardFields(write.RawVCard)
 	if existing == nil {
-		if err := clearCreatedObjectDAVStateTx(ctx, tx, write.StatePath); err != nil {
-			return nil, err
-		}
+		// The ACL entries and dead properties at the state path are cleared in
+		// the statement that inserts, as clearCreatedObjectDAVStateTx would
+		// before it, saving its two round trips.
 		const insert = `
+WITH cleared_acl AS (
+	DELETE FROM acl_entries WHERE $9::text <> '' AND resource_path=$9::text
+), cleared_properties AS (
+	DELETE FROM dav_dead_properties WHERE $9::text <> '' AND resource_path=$9::text
+)
 INSERT INTO contacts (address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
 ON CONFLICT DO NOTHING
 RETURNING ` + contactDAVColumns
 		created, err := scanContact(tx.QueryRowContext(ctx, insert, write.AddressBookID, write.UID, write.ResourceName,
-			write.RawVCard, write.ETag, displayName, primaryEmail, birthday).Scan)
+			write.RawVCard, write.ETag, displayName, primaryEmail, birthday, write.StatePath).Scan)
 		if errors.Is(err, sql.ErrNoRows) {
 			return contactObjectConflictAfterWrite(ctx, tx, write)
 		}

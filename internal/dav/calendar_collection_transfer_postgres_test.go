@@ -829,7 +829,11 @@ func TestPostgres_CalendarCollectionTransferKeepsAPropertyPatchAfterThePreflight
 			description, timezone, color := "Patched description", "Europe/Berlin", "#123456"
 			patched := store.CalendarProperties{Name: "Patched", Description: &description, Timezone: &timezone, Color: &color}
 			db.Events = &calendarListMutation{EventRepository: db.Events, calendarID: source.ID, mutate: func() error {
-				return db.PatchCalendarProperties(ctx, source.ID, patched, root, nil, nil, nil)
+				current, err := db.Calendars.GetByID(ctx, source.ID)
+				if err != nil {
+					return err
+				}
+				return db.PatchCalendarProperties(ctx, source.ID, store.CalendarPatchBase{Properties: current.Properties()}, patched, root, nil, nil, nil)
 			}}
 
 			slug := strings.ToLower(method) + "-target"
