@@ -102,7 +102,10 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 			if errors.Is(err, errAmbiguousCalendar) {
 				return nil, errAmbiguousCalendar
 			}
-			return nil, http.ErrNotSupported
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, http.ErrNotSupported
+			}
+			return nil, err
 		}
 	} else {
 		cal, err = h.loadDiscoverableCalendar(ctx, user, calID)

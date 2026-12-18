@@ -69,6 +69,13 @@ func validXMLNameToken(value string) bool {
 	return true
 }
 
+// validXMLNCName reports whether value is a Namespaces in XML NCName: a Name
+// without ':'. DAV:property carries the local name in name and the namespace
+// separately, so a colon there cannot name a property.
+func validXMLNCName(value string) bool {
+	return validXMLNameToken(value) && !strings.ContainsRune(value, ':')
+}
+
 func xmlNameStartCharacter(r rune) bool {
 	return r == ':' || r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' ||
 		r >= 'À' && r <= 'Ö' || r >= 'Ø' && r <= 'ö' ||

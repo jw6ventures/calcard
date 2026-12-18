@@ -236,7 +236,7 @@ func decodeExpandPropertyElement(decoder *xml.Decoder, start xml.StartElement, l
 		return expandPropertyElement{}, fault
 	}
 	name, present := attributeValue(start, "name")
-	if !present || !validXMLNameToken(name) {
+	if !present || !validXMLNCName(name) {
 		return expandPropertyElement{}, malformedReport("DAV:property carries no valid name attribute")
 	}
 	namespace, present := attributeValue(start, "namespace")
@@ -286,9 +286,11 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 			writeNeedPrivileges(w, targetPath, "read")
 			return
 		}
-		status := http.StatusBadRequest
+		// The request was validated before the build began, so a failure the
+		// build does not name is the server's own, as under PROPFIND.
+		status := serverFailureStatus(err)
 		switch {
-		case errors.Is(err, errMultistatusTooLarge):
+		case errors.Is(err, errMultistatusTooLarge) || errors.Is(err, errTooManyCandidateRows):
 			status = http.StatusInsufficientStorage
 		case isAmbiguousCollection(err):
 			status = http.StatusConflict
@@ -296,7 +298,7 @@ func (h *DavServer) reportExpandProperty(w http.ResponseWriter, r *http.Request,
 			status = http.StatusNotFound
 		}
 		h.logger().Error("Report", "expand-property failed for %s (status %d): %v", targetPath, status, err)
-		http.Error(w, http.StatusText(status), status)
+		writeStatusText(w, status)
 		return
 	}
 	h.writeReportMultiStatus(w, r, reportNameExpandProperty, responses, "")

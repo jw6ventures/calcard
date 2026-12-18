@@ -71,7 +71,10 @@ func (b *propfindBuild) addressBookMemberResponses(ctx context.Context, cleanPat
 		if errors.Is(err, errAmbiguousAddressBook) {
 			return nil, errAmbiguousAddressBook
 		}
-		return nil, http.ErrNotSupported
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, http.ErrNotSupported
+		}
+		return nil, err
 	}
 	if !ok {
 		return nil, http.ErrNotSupported
