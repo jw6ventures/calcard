@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jw6ventures/calcard/internal/config"
+	"github.com/jw6ventures/calcard/internal/testutil/pgtest"
 	"github.com/lib/pq"
 )
 
@@ -75,13 +77,7 @@ func newPostgresSchemaPool(t *testing.T, schemaPath string) *sql.DB {
 		admin.Close()
 	})
 
-	schemaSQL, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", schemaPath, err)
-	}
-	if _, err := pool.Exec(string(schemaSQL)); err != nil {
-		t.Fatalf("apply %s: %v", schemaPath, err)
-	}
+	pgtest.ApplyFile(t, pool, schemaPath)
 	return pool
 }
 
@@ -94,8 +90,16 @@ const blockedByQuery = `SELECT EXISTS (
     WHERE application_name = current_setting('application_name')
       AND $1 = ANY(pg_blocking_pids(pid)))`
 
+// withSearchPath points dsn at schema and names its sessions after it. Unless
+// dsn sets binary_parameters itself, it turns it on, as the server's
+// connector and pgtest do, so the store's statements are tested in the
+// protocol the server sends them in.
 func withSearchPath(t *testing.T, dsn, schema string) string {
 	t.Helper()
+	dsn, err := config.WithDefaultBinaryParameters(dsn)
+	if err != nil {
+		t.Fatalf("parse %s: %v", postgresDSNEnv, err)
+	}
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		parsed, err := url.Parse(dsn)
 		if err != nil {

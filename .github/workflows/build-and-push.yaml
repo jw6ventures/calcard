@@ -55,15 +55,22 @@ jobs:
           POSTGRES_DB: calcard_test
         ports:
           - 5432:5432
+        # The data directory is a tmpfs: the PostgreSQL-backed tests build and
+        # drop hundreds of schemas, and the file creations and fsyncs that
+        # costs dominate their run time on a disk (db.sql takes about 0.7s to
+        # apply on a disk and 0.07s on a tmpfs). A test database needs no
+        # durability.
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U calcard_test -d calcard_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     # Every TestPostgres_* case runs against this service. Each builds a schema
-    # of its own from db.sql and drops it afterwards, so they neither collide
-    # with one another nor leave the database changed.
+    # of its own from db.sql, or shares one its test builds, and drops it
+    # afterwards, so they neither collide with one another nor leave the
+    # database changed.
     env:
       CALCARD_TEST_POSTGRES_DSN: postgres://calcard_test:calcard_test@127.0.0.1:5432/calcard_test?sslmode=disable
 

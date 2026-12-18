@@ -287,3 +287,41 @@ func TestPostgres_ConnectorKeepsLibPQCancellationOnAHealthyServer(t *testing.T) 
 		t.Fatalf("statement after a cancellation: %v", err)
 	}
 }
+
+// Statements with parameters go out in one round trip, as binary_parameters
+// sends them, unless the DSN sets binary_parameters itself, as lib/pq reads
+// it: a URL's query keys decoded, a keyword/value DSN's keywords outside its
+// quoted values. The name appearing anywhere else in the DSN chooses nothing.
+func TestOpenConnectorDefaultsToBinaryParameters(t *testing.T) {
+	for _, tt := range binaryParametersDSNCases {
+		connector, err := noticeRelayDriver{}.OpenConnector(tt.dsn)
+		if err != nil {
+			t.Fatalf("OpenConnector(%q): %v", tt.dsn, err)
+		}
+		if got := connector.(postgresConnector).cfg.BinaryParameters; got != tt.want {
+			t.Errorf("OpenConnector(%q) BinaryParameters = %v, want %v", tt.dsn, got, tt.want)
+		}
+	}
+}
+
+var binaryParametersDSNCases = []struct {
+	dsn  string
+	want bool
+}{
+	{"postgres://u:p@db/app?sslmode=disable", true},
+	{"postgres://u:p@db/app", true},
+	{"host=db dbname=app", true},
+	{"postgres://u:p@db/app?binary_parameters=no", false},
+	{"postgres://u:p@db/app?binary_parameters=yes", true},
+	{"postgres://u:p@db/app?binary%5Fparameters=no", false},
+	{"postgres://u:p@db/app?binary_parameters=", true},
+	{"postgres://u:p@db/app?application_name=binary_parameters", true},
+	{"postgres://u:binary_parameters@db/app", true},
+	{"host=db binary_parameters=no dbname=app", false},
+	{"host=db binary_parameters = 'no' dbname=app", false},
+	{"host=db binary_parameters=yes", true},
+	{"host=db application_name=binary_parameters", true},
+	{"host=db password=binary_parameters", true},
+	{"host=db application_name='x binary_parameters=no'", true},
+	{`host=db password='it\'s binary_parameters=no'`, true},
+}

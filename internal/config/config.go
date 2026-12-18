@@ -376,6 +376,31 @@ func withDefaultConnectTimeout(dsn string, timeout time.Duration) string {
 	return "connect_timeout=" + seconds + " " + dsn
 }
 
+// WithDefaultBinaryParameters returns dsn with lib/pq's binary_parameters
+// turned on unless dsn sets it itself as lib/pq reads a DSN: a URL by its
+// decoded query keys, an empty value setting nothing, and a keyword/value DSN
+// by its keywords outside quoted values, of which the later of two wins, so
+// the default goes ahead of the DSN's own. The name elsewhere in the DSN, in a
+// password or another option's value, chooses nothing. The server's connector
+// and the PostgreSQL-backed tests both open their DSNs through it, so the
+// tests speak the protocol the server does.
+func WithDefaultBinaryParameters(dsn string) (string, error) {
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return "binary_parameters=yes " + dsn, nil
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	query := parsed.Query()
+	if query.Get("binary_parameters") != "" {
+		return dsn, nil
+	}
+	query.Set("binary_parameters", "yes")
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
+
 func getenvDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v

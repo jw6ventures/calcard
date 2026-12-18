@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/jw6ventures/calcard/internal/config"
 	jw6_utils "github.com/jw6ventures/jw6-go-utils"
 	"github.com/lib/pq"
 )
@@ -46,8 +47,20 @@ func (d noticeRelayDriver) Open(name string) (driver.Conn, error) {
 	return connector.Connect(context.Background())
 }
 
+// OpenConnector turns lib/pq's binary_parameters on unless the DSN sets it
+// itself. Without it lib/pq sends every statement with parameters as two
+// round trips, Parse and Describe and then Bind and Execute; with it, one. A
+// write to a collection member holds the collection's lock from its first
+// statement to its commit, so every round trip it spends there is spent by
+// every other writer of the collection waiting. The option's other effect,
+// sending []byte parameters in binary, passes text and bytea through
+// unchanged.
 func (noticeRelayDriver) OpenConnector(name string) (driver.Connector, error) {
-	cfg, err := pq.NewConfig(name)
+	dsn, err := config.WithDefaultBinaryParameters(name)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := pq.NewConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
