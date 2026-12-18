@@ -22,6 +22,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/http/clientip"
+	"github.com/jw6ventures/calcard/internal/logging"
 	"github.com/jw6ventures/calcard/internal/store"
 	jw6_utils "github.com/jw6ventures/jw6-go-utils"
 	"github.com/lib/pq"
@@ -360,7 +361,9 @@ func TestRequireSessionAnswersAFailedLookupWithoutLoggingOut(t *testing.T) {
 				if stage == "user" {
 					sessionErr, userErr = nil, failure.err
 				}
+				sink := &recordingSink{}
 				service := &Service{
+					log: logging.New(sink, "auth"),
 					store: &store.Store{Users: &userRepoMock{getByIDFn: func(_ context.Context, id int64) (*store.User, error) {
 						if userErr != nil {
 							return nil, userErr
@@ -395,6 +398,11 @@ func TestRequireSessionAnswersAFailedLookupWithoutLoggingOut(t *testing.T) {
 				}
 				if cookies := rec.Result().Cookies(); len(cookies) != 0 {
 					t.Fatalf("cookies = %#v, want the session cookie left alone", cookies)
+				}
+				// A UI session lookup is not a DAV credential check, so
+				// it is not logged as one.
+				if len(sink.methods) != 1 || sink.methods[0] != "ui_auth" {
+					t.Fatalf("logged under %v, want one ui_auth entry", sink.methods)
 				}
 			})
 		}
@@ -2611,4 +2619,11 @@ func TestAppPasswordCacheHitReportsAStoreFailureAsALookupError(t *testing.T) {
 	if findValid, _ := shared.counts(); findValid != 1 {
 		t.Fatalf("FindValidByUser ran %d times, want the entry kept across the outage", findValid)
 	}
+}
+
+// recordingSink keeps the method tag of every entry logged through it.
+type recordingSink struct{ methods []string }
+
+func (r *recordingSink) Log(_ string, method string, _ jw6_utils.LogLevel, _ string) {
+	r.methods = append(r.methods, method)
 }

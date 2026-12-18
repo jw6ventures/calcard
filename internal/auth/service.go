@@ -325,7 +325,7 @@ func (s *Service) RequireSession(next http.Handler) http.Handler {
 		// sent to log in again over what may be a database outage.
 		uid, sessionID, ok, err := s.sessions.CurrentUserID(ctx, r)
 		if err != nil {
-			s.writeCredentialLookupFailure(w, r, err)
+			s.writeCredentialLookupFailure(w, r, "ui_auth", err)
 			return
 		}
 		if !ok {
@@ -334,7 +334,7 @@ func (s *Service) RequireSession(next http.Handler) http.Handler {
 		}
 		user, err := s.store.Users.GetByID(ctx, uid)
 		if err != nil {
-			s.writeCredentialLookupFailure(w, r, err)
+			s.writeCredentialLookupFailure(w, r, "ui_auth", err)
 			return
 		}
 		if user == nil {
@@ -379,7 +379,7 @@ func (s *Service) RequireDAVAuth(next http.Handler) http.Handler {
 			err = errors.New("authentication required")
 		}
 		if errors.Is(err, errCredentialLookup) {
-			s.writeCredentialLookupFailure(w, r, err)
+			s.writeCredentialLookupFailure(w, r, "dav_auth", err)
 			return
 		}
 		if err != nil || user == nil {
@@ -414,12 +414,13 @@ func credentialLookupError(err error) error {
 	return fmt.Errorf("%w: %w", errCredentialLookup, err)
 }
 
-// writeCredentialLookupFailure answers a DAV request whose credentials could
-// not be checked. It carries no challenge: DAV clients take a 401 to mean the
-// password is wrong, and re-prompt the user or disable the account over what
-// is a database outage.
-func (s *Service) writeCredentialLookupFailure(w http.ResponseWriter, r *http.Request, err error) {
-	s.logger().Error("dav_auth", "could not check credentials for %s %s: %v", r.Method, r.URL.Path, err)
+// writeCredentialLookupFailure answers a request whose credentials or session
+// could not be checked, logging it under component (dav_auth or ui_auth). It
+// carries no challenge: DAV clients take a 401 to mean the password is wrong,
+// and re-prompt the user or disable the account over what is a database
+// outage.
+func (s *Service) writeCredentialLookupFailure(w http.ResponseWriter, r *http.Request, component string, err error) {
+	s.logger().Error(component, "could not check credentials for %s %s: %v", r.Method, r.URL.Path, err)
 	status := http.StatusInternalServerError
 	if store.IsUnavailable(err) {
 		status = http.StatusServiceUnavailable
