@@ -99,6 +99,9 @@ set -a; . ./.env; set +a
 ./calcard-linux-amd64
 ```
 
+## Upgrading to 1.3.0
+- **`OPTIONS` with credentials is authenticated.** An `OPTIONS` request to `/dav` that carries an `Authorization` header is now checked like every other DAV request. Credentials that fail -- a wrong password, an unsupported scheme, Digest while it is disabled, or Basic over plain HTTP (see [Basic authentication requires HTTPS](#basic-authentication-requires-https)) -- get `401 Unauthorized`, where 1.2.x answered `204` and ignored them. `OPTIONS` without an `Authorization` header is answered as before. A client that sends credentials during discovery must send valid ones.
+
 ## Upgrading to 1.2.0
 Read this before upgrading from 1.1.x.
 

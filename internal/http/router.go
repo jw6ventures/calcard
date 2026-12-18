@@ -316,8 +316,11 @@ func NewRouterWithOptions(cfg *config.Config, store *store.Store, authService *a
 	r.Route("/dav", func(r chi.Router) {
 		r.Use(davRateLimit)
 
-		// OPTIONS and root PROPFIND must be accessible without authentication for CalDAV client discovery
-		r.Method("OPTIONS", "/*", davHandler)
+		// OPTIONS must be answerable without credentials for CalDAV client
+		// discovery. One that carries credentials is authenticated as every
+		// other DAV method is, so its Allow is the one the user's requests meet
+		// and a wrong password is refused rather than ignored.
+		r.Method("OPTIONS", "/*", optionalDAVAuth(davHandler, davAuth))
 
 		// All other methods require authentication
 		r.Group(func(r chi.Router) {
@@ -422,6 +425,20 @@ func extensionMethodHandler(davHandler *dav.DavServer, davAuth func(http.Handler
 			return
 		}
 		davHandler.ServeHTTP(w, r)
+	})
+}
+
+// optionalDAVAuth serves an anonymous request as next does and passes one
+// carrying an Authorization header through davAuth, so its credentials meet
+// the same checks, challenge and refusal as on any other DAV method.
+func optionalDAVAuth(next http.Handler, davAuth func(http.Handler) http.Handler) http.Handler {
+	authed := davAuth(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		authed.ServeHTTP(w, r)
 	})
 }
 
