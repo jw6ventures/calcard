@@ -159,7 +159,9 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 }
 
 // appendBirthdayMembers appends the generated birthday events, one contact at
-// a time (birthdaySource), finishing them a page at a time.
+// a time (birthdaySource), finishing them a page at a time. A candidate walk
+// that sends calendar data projects the events its visitor keeps alone, as
+// it projects the stored members it keeps (projectedCalendarMembers).
 func (b *propfindBuild) appendBirthdayMembers(ctx context.Context, baseHref string, res []response) ([]response, error) {
 	h := b.h
 	contacts, err := h.listBoundedBirthdayContacts(ctx, b.user.ID)
@@ -167,21 +169,40 @@ func (b *propfindBuild) appendBirthdayMembers(ctx context.Context, baseHref stri
 		return nil, err
 	}
 	base := ensureCollectionHref(baseHref)
+	var rebuild memberRebuild[store.Event]
+	if b.visit != nil && b.dataSent(func(q *propfindPropQuery) bool { return q.CalendarData != nil }) {
+		rebuild = projectedCalendarMembers(base, b.projection, b.projectionBudget)
+	}
+	// page holds the events generated since the last flush, which close the
+	// batch it visits.
+	var page []store.Event
+	flush := func() error {
+		if rebuild != nil {
+			batch := res[b.finished:]
+			b.bodies = generatedCandidateBodies(rebuild, page, batch, len(batch)-len(page))
+		}
+		err := b.flush(ctx, res)
+		b.bodies, page = nil, nil
+		return err
+	}
 	source := birthdaySource{contacts: contacts, year: birthdayGenerationYear()}
 	err = source.each(ctx, func(event store.Event) error {
 		if h.multistatusBuildComplete(res) {
 			return errBirthdayMembersComplete
 		}
 		res = append(res, rawCalendarResourceReportResponse(calendarObjectHref(base, eventResourceName(event)), event, calendarDataProjection{}))
+		if rebuild != nil {
+			page = append(page, event)
+		}
 		if len(res)-b.finished >= multistatusPageSize {
-			return b.flush(ctx, res)
+			return flush()
 		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, errBirthdayMembersComplete) {
 		return nil, err
 	}
-	return res, b.flush(ctx, res)
+	return res, flush()
 }
 
 // errBirthdayMembersComplete stops generating birthday members once the
@@ -232,8 +253,37 @@ func (b *propfindBuild) appendCalendarMembers(ctx context.Context, cal *store.Ca
 	build := func(responses []response, events []store.Event) []response {
 		return h.appendMultistatusResponses(responses, calendarResourceResponsesFilteredLimit(baseHref, events, calendarDataProjection{}, h.multistatusBuildLimit()-len(responses)))
 	}
-	return appendPropfindMembers(ctx, b, kind, withData, responses, build,
+	var rebuild memberRebuild[store.Event]
+	if b.visit != nil && withData {
+		// No report that projects here carries a CALDAV:timezone, so RFC 4791
+		// §7.3 resolves floating values in each calendar's own zone.
+		rebuild = projectedCalendarMembers(baseHref, b.projection.withZone(reportFloatingZone("", cal.Timezone)), b.projectionBudget)
+	}
+	return appendPropfindMembers(ctx, b, kind, withData, responses, build, rebuild,
 		func(ctx context.Context, afterID int64) ([]store.Event, error) {
 			return h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, multistatusPageSize, store.EventFilter{})
 		}, func(e store.Event) int64 { return e.ID })
+}
+
+// projectedCalendarMembers answers the calendar members a candidate walk's
+// visitor keeps with their calendar data projected through projection. Each
+// projection is bounded, as calendarReportResourceResponse bounds it, by what
+// budget has left less the data projected before it in the same run, which
+// the answer is charged for when the run is finished: one that cannot fit
+// stops the walk with errMultistatusTooLarge before more is built. A
+// projection that fails otherwise answers its member with a 500 of its own.
+func projectedCalendarMembers(baseHref string, projection calendarDataProjection, budget *multistatusByteBudget) memberRebuild[store.Event] {
+	return func(_ context.Context, events []store.Event) ([]response, error) {
+		responses := make([]response, 0, len(events))
+		projected := 0
+		for _, event := range events {
+			data, err := filterICalendarData(event.RawICAL, projection.withOutputLimit(max(budget.remaining-projected, 1)))
+			if errors.Is(err, errMultistatusTooLarge) {
+				return nil, err
+			}
+			responses = append(responses, calendarDataResponse(calendarObjectHref(baseHref, eventResourceName(event)), event.ETag, data, err == nil))
+			projected += len(data)
+		}
+		return responses, nil
+	}
 }

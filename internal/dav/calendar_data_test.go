@@ -1654,20 +1654,34 @@ func TestCalendarDataProjectionOverAHeterogeneousCollection(t *testing.T) {
 }
 
 // projectionReportBodies is one CALDAV:calendar-data selector in each REPORT
-// body that can carry one. calendar-multiget and sync-collection read their
-// selector through the same calendarDataProjection calendar-query does, so the
-// three owe the client the same projected octets for the same resource.
+// body that can carry one. calendar-multiget, sync-collection and
+// principal-match read their selector through the same calendarDataProjection
+// calendar-query does, so they owe the client the same projected octets for
+// the same resource.
 func projectionReportBodies(selector string) map[string]string {
 	return map[string]string{
 		"calendar-query": calendarQueryBody(`<D:prop><D:getetag/>` + selector + `</D:prop>` +
 			`<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>`),
 		"calendar-multiget": `<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
 			`<D:prop><D:getetag/>` + selector + `</D:prop>` +
-			`<D:href>/dav/calendars/1/recurring.ics</D:href></C:calendar-multiget>`,
+			`<D:href>/dav/calendars/1/recurring.ics</D:href><D:href>/dav/calendars/1/floating.ics</D:href></C:calendar-multiget>`,
 		"sync-collection": `<D:sync-collection xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
 			`<D:sync-token/><D:sync-level>1</D:sync-level>` +
 			`<D:prop><D:getetag/>` + selector + `</D:prop></D:sync-collection>`,
+		"principal-match": `<D:principal-match xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
+			`<D:principal-property><D:owner/></D:principal-property>` +
+			`<D:prop><D:getetag/>` + selector + `</D:prop></D:principal-match>`,
 	}
+}
+
+// projectionReportDepth is the Depth each projectionReportBodies report is
+// sent with: RFC 3744 §9.3 takes principal-match at Depth: 0, which still
+// matches every member of the Request-URI.
+func projectionReportDepth(report string) string {
+	if report == "principal-match" {
+		return "0"
+	}
+	return "1"
 }
 
 // TestCalendarDataProjectionIsTheSameInEveryReportThatCarriesASelector pins the
@@ -1675,43 +1689,67 @@ func projectionReportBodies(selector string) map[string]string {
 // handed to whichever report is running, so a report that dropped it, or was
 // given a different §7.3 zone, would answer the same body with different octets.
 // Only calendar-query drives the projection anywhere else in this suite.
+//
+// The calendar defines America/Chicago as its CALDAV:calendar-timezone, which
+// none of the reports overrides with a CALDAV:timezone, so §7.3 resolves the
+// floating series in it: its 21:00 wall clock is 02:00Z the next day, which
+// brings the May 31 instance into the range and pushes the June 3 one out,
+// where reading it as UTC would do the opposite. Expansion keeps the
+// instances floating, as their master was.
 func TestCalendarDataProjectionIsTheSameInEveryReportThatCarriesASelector(t *testing.T) {
 	selector := `<C:calendar-data>` +
 		`<C:comp name="VCALENDAR"><C:comp name="VEVENT">` +
 		`<C:prop name="UID"/><C:prop name="DTSTART"/></C:comp></C:comp>` +
 		`<C:expand start="20240601T000000Z" end="20240604T000000Z"/>` +
 		`</C:calendar-data>`
-	wantStarts := []string{"20240601T100000Z", "20240602T100000Z", "20240603T100000Z"}
+	wantStarts := map[string][]string{
+		"recurring": {"20240601T100000Z", "20240602T100000Z", "20240603T100000Z"},
+		"floating":  {"20240531T210000", "20240601T210000", "20240602T210000"},
+	}
+	chicago := chicagoVTimezone()
+	server := func() *DavServer {
+		h := heterogeneousCollectionServer()
+		h.store.Calendars.(*fakeCalendarRepo).accessible[0].Calendar.Timezone = &chicago
+		h.store.Events.(*fakeEventRepo).events["1:floating"] = &store.Event{
+			CalendarID: 1, UID: "floating", ResourceName: "floating", ETag: "etag-floating",
+			RawICAL: wrapCalendar(append([]string{"VERSION:2.0", "PRODID:-//CalCard//EN"}, componentLines("VEVENT",
+				"UID:floating", "DTSTAMP:20240501T080000Z", "DTSTART:20240531T210000",
+				"DTEND:20240531T220000", "RRULE:FREQ=DAILY;COUNT=4", "SUMMARY:Evening")...)...),
+		}
+		return h
+	}
 
 	for report, body := range projectionReportBodies(selector) {
 		t.Run(report, func(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
-			req.Header.Set("Depth", "1")
+			req.Header.Set("Depth", projectionReportDepth(report))
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
-			heterogeneousCollectionServer().ServeHTTP(rr, req)
+			server().ServeHTTP(rr, req)
 			if rr.Code != http.StatusMultiStatus {
 				t.Fatalf("%s = %d, want 207: %s", report, rr.Code, rr.Body.String())
 			}
+			ms := decodeMultistatus(t, rr)
 
-			value, err := scalarText(decodeMultistatus(t, rr).
-				responseForHref(t, "/dav/calendars/1/recurring.ics").
-				assertPropStatus(t, calQN("calendar-data"), http.StatusOK))
-			if err != nil {
-				t.Fatal(err)
-			}
-			properties := icalendarPropertiesIn(t, value, "VCALENDAR", "VEVENT")
-			if got := properties["DTSTART"]; !reflect.DeepEqual(got, wantStarts) {
-				t.Errorf("expanded DTSTARTs = %v, want %v; value:\n%s", got, wantStarts, value)
-			}
-			if got := properties["RECURRENCE-ID"]; !reflect.DeepEqual(got, wantStarts) {
-				t.Errorf("RECURRENCE-IDs = %v, want %v; value:\n%s", got, wantStarts, value)
-			}
-			if got := properties["SUMMARY"]; len(got) != 0 {
-				t.Errorf("an unselected property survived the projection: %v; value:\n%s", got, value)
-			}
-			if strings.Contains(strings.ToUpper(value), "RRULE") {
-				t.Errorf("expanded output still carries a recurrence property; value:\n%s", value)
+			for resource, starts := range wantStarts {
+				value, err := scalarText(ms.responseForHref(t, "/dav/calendars/1/"+resource+".ics").
+					assertPropStatus(t, calQN("calendar-data"), http.StatusOK))
+				if err != nil {
+					t.Fatal(err)
+				}
+				properties := icalendarPropertiesIn(t, value, "VCALENDAR", "VEVENT")
+				if got := properties["DTSTART"]; !reflect.DeepEqual(got, starts) {
+					t.Errorf("%s: expanded DTSTARTs = %v, want %v; value:\n%s", resource, got, starts, value)
+				}
+				if got := properties["RECURRENCE-ID"]; !reflect.DeepEqual(got, starts) {
+					t.Errorf("%s: RECURRENCE-IDs = %v, want %v; value:\n%s", resource, got, starts, value)
+				}
+				if got := properties["SUMMARY"]; len(got) != 0 {
+					t.Errorf("%s: an unselected property survived the projection: %v; value:\n%s", resource, got, value)
+				}
+				if strings.Contains(strings.ToUpper(value), "RRULE") {
+					t.Errorf("%s: expanded output still carries a recurrence property; value:\n%s", resource, value)
+				}
 			}
 		})
 	}
@@ -1730,7 +1768,7 @@ func TestRFC4791_CalendarDataContentModelHoldsInEveryReport(t *testing.T) {
 	for report, body := range projectionReportBodies(outOfOrder) {
 		t.Run(report, func(t *testing.T) {
 			req := httptest.NewRequest("REPORT", "/dav/calendars/1/", strings.NewReader(body))
-			req.Header.Set("Depth", "1")
+			req.Header.Set("Depth", projectionReportDepth(report))
 			req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
 			rr := httptest.NewRecorder()
 			heterogeneousCollectionServer().ServeHTTP(rr, req)

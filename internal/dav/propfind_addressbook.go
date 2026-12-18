@@ -148,7 +148,7 @@ func (b *propfindBuild) appendAddressBookMembers(ctx context.Context, book *stor
 	build := func(responses []response, contacts []store.Contact) []response {
 		return h.appendMultistatusResponses(responses, addressBookResourceResponsesLimit(baseHref, contacts, h.multistatusBuildLimit()-len(responses)))
 	}
-	return appendPropfindMembers(ctx, b, kind, withData, responses, build,
+	return appendPropfindMembers(ctx, b, kind, withData, responses, build, nil,
 		func(ctx context.Context, afterID int64) ([]store.Contact, error) {
 			return h.store.Contacts.ListMetadataForBookPageAfter(ctx, book.ID, afterID, multistatusPageSize)
 		}, func(c store.Contact) int64 { return c.ID })

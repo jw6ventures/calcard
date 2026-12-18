@@ -207,12 +207,14 @@ func filterPropfindResponse(ctx context.Context, resp response, req *propfindReq
 
 // filterAddressObjectPropfindResponse applies the address-data conversion
 // precondition (RFC 6352 §8.7) before the generic property filtering. The
-// conversion runs under ctx and its cancellation is returned as the error.
+// conversion runs under ctx and its cancellation is returned as the error. A
+// lock-null resource carries no card to convert, and is answered with the
+// property table's 404 for its address-data beside its other properties.
 func filterAddressObjectPropfindResponse(ctx context.Context, resp response, req *propfindRequest) (response, error) {
 	if req == nil || req.Prop == nil || len(resp.Propstat) == 0 {
 		return resp, nil
 	}
-	if !req.suppressData && req.Prop.AddressData != nil {
+	if !req.suppressData && req.Prop.AddressData != nil && resp.Propstat[0].Prop.AddressData != "" {
 		converted, ok, err := addressDataForQuery(ctx, string(resp.Propstat[0].Prop.AddressData), req.Prop.AddressData)
 		if err != nil {
 			return response{}, err

@@ -64,6 +64,12 @@ type propfindBuild struct {
 	// decorated.
 	req  *propfindRequest
 	mask propDecorationMask
+	// projection is the RFC 4791 §9.6 selection a candidate walk renders the
+	// calendar data of the members its visitor keeps with, each bounded by
+	// what projectionBudget has left (projectedCalendarMembers). A build that
+	// is not a walk leaves it zero, which projects nothing.
+	projection       calendarDataProjection
+	projectionBudget *multistatusByteBudget
 	// budget is nil for a build whose result is not itself the answer.
 	budget propfindBudget
 	// strip removes what DAV:allprop keeps out of the hierarchy built.
@@ -71,9 +77,12 @@ type propfindBuild struct {
 	// finished is how many leading responses are in final form.
 	finished int
 	// visit, when set, makes the build a candidate walk
-	// (walkPropfindCandidates): each batch is handed to visit as built and
-	// then kept as its href alone.
-	visit func(ctx context.Context, batch []response) error
+	// (walkPropfindCandidates): each batch is handed to visit as built, with
+	// the bodies that finish its matches, and then kept as its href alone.
+	visit func(ctx context.Context, batch []response, bodies candidateBodies) error
+	// bodies, set while a candidate walk whose selection sends member data
+	// flushes a page of members, reads the bodies of the matches among them.
+	bodies candidateBodies
 	// candidateRows counts the member rows a candidate walk has read, as
 	// each page arrives and before any is authorized: a row the user may not
 	// read costs the walk as much as one it may, so the candidate row limit
@@ -104,16 +113,123 @@ func (h *DavServer) buildPropfindResponses(ctx context.Context, r *http.Request,
 // walkPropfindCandidates walks the hierarchy at reqPath down to depth as a
 // PROPFIND builds it, for a report that selects among the resources there
 // rather than answering with them all. Members are read as metadata alone,
-// never their bodies, and nothing is decorated: each batch of responses is
-// handed to visit as it is built, carrying only the properties the builders
-// set, and is then kept as its href alone, so the walk holds one batch of
-// candidates however many it visits. A walk that reaches the response limit,
-// or the candidate row limit, cannot visit every candidate, and is refused
-// with errTooManyCandidateRows rather than answered from the ones it reached.
-func (h *DavServer) walkPropfindCandidates(ctx context.Context, reqPath, depth string, user *store.User, visit func(ctx context.Context, batch []response) error) error {
-	b := &propfindBuild{h: h, user: user, visit: visit}
+// and nothing is decorated or projected: each batch of responses is handed to
+// visit as it is built, carrying only the properties the builders set, and is
+// then kept as its href alone, so the walk holds one batch of candidates
+// however many it visits. The bodies visit is handed finish the candidates it
+// keeps: where req, the selection the kept candidates are answered with,
+// sends member data (dataSent), they read the stored bodies of the members
+// kept and of no other candidate, and render calendar data through
+// projection, one member at a time against what budget, the answer's, has
+// left. A walk that reaches the response limit, or the candidate row limit,
+// cannot visit every candidate, and is refused with errTooManyCandidateRows
+// rather than answered from the ones it reached.
+func (h *DavServer) walkPropfindCandidates(ctx context.Context, reqPath, depth string, user *store.User, req *propfindRequest, projection calendarDataProjection, budget *multistatusByteBudget, visit func(ctx context.Context, batch []response, bodies candidateBodies) error) error {
+	b := &propfindBuild{h: h, user: user, req: req, projection: projection, projectionBudget: budget, visit: visit}
 	_, err := b.build(ctx, reqPath, depth)
 	return err
+}
+
+// candidateBodies finishes the candidates a visitor keeps of the batch it was
+// handed, named by their positions in it in ascending order, by handing them
+// to finish a run at a time, each member among them carrying its stored
+// body. Bodies are read in batches capped at reportBodyBatchBytes, and each
+// run is finished before the next batch is read.
+type candidateBodies func(ctx context.Context, kept []int, finish func(ctx context.Context, run []response) error) error
+
+// memberRebuild builds the responses the answer sends of kept members, one
+// for each row in order, from the rows as their bodies were read.
+type memberRebuild[T any] func(ctx context.Context, rows []T) ([]response, error)
+
+// candidatesAsBuilt is the candidateBodies of a batch whose candidates carry
+// all the answer sends of them: it finishes the kept ones in one run.
+func candidatesAsBuilt(batch []response) candidateBodies {
+	return func(ctx context.Context, kept []int, finish func(ctx context.Context, run []response) error) error {
+		if len(kept) == 0 {
+			return nil
+		}
+		run := make([]response, len(kept))
+		for i, at := range kept {
+			run[i] = batch[at]
+		}
+		return finish(ctx, run)
+	}
+}
+
+// memberCandidateBodies is the candidateBodies of a batch whose responses,
+// from first on, were built from the metadata of members, one each: a kept
+// member is rebuilt from its row as the body read finds it, every other kept
+// candidate is finished as built. A member is known by its position, not its
+// href, which two rows can share: a legacy row stored without a resource name
+// answers under its UID, which may be another row's resource name.
+func memberCandidateBodies[T any](h *DavServer, kind memberKind[T], rebuild memberRebuild[T], members []T, batch []response, first int) candidateBodies {
+	return func(ctx context.Context, kept []int, finish func(ctx context.Context, run []response) error) error {
+		run := make([]response, len(kept))
+		var matched []T
+		for i, at := range kept {
+			run[i] = batch[at]
+			if at >= first {
+				matched = append(matched, members[at-first])
+			}
+		}
+		stream := newMemberBodyStream(kind, matched, h.reportBodyBatchBytes())
+		start := 0
+		for !stream.done() {
+			outcomes, err := stream.read(ctx)
+			if err != nil {
+				return err
+			}
+			rebuilt, err := rebuild(ctx, foundRows(outcomes))
+			if err != nil {
+				return err
+			}
+			end := start
+			for _, resp := range rebuilt {
+				for kept[end] < first {
+					end++
+				}
+				run[end] = resp
+				end++
+			}
+			if err := finish(ctx, run[start:end]); err != nil {
+				return err
+			}
+			start = end
+		}
+		if start == len(run) {
+			return nil
+		}
+		return finish(ctx, run[start:])
+	}
+}
+
+// generatedCandidateBodies is memberCandidateBodies for members generated
+// rather than read, whose rows are whole as built: the kept ones are rebuilt
+// from them and finished, with every other kept candidate, in one run.
+func generatedCandidateBodies[T any](rebuild memberRebuild[T], members []T, batch []response, first int) candidateBodies {
+	return func(ctx context.Context, kept []int, finish func(ctx context.Context, run []response) error) error {
+		if len(kept) == 0 {
+			return nil
+		}
+		run := make([]response, len(kept))
+		var matched []T
+		var places []int
+		for i, at := range kept {
+			run[i] = batch[at]
+			if at >= first {
+				matched = append(matched, members[at-first])
+				places = append(places, i)
+			}
+		}
+		rebuilt, err := rebuild(ctx, matched)
+		if err != nil {
+			return err
+		}
+		for i, place := range places {
+			run[place] = rebuilt[i]
+		}
+		return finish(ctx, run)
+	}
 }
 
 func (b *propfindBuild) build(ctx context.Context, reqPath, depth string) ([]response, error) {
@@ -285,7 +401,11 @@ func (b *propfindBuild) visitBatch(ctx context.Context, responses, batch []respo
 	if _, exceeded := b.h.capMultistatusResponses(responses); exceeded || len(responses) > b.h.reportCandidateRowLimit() {
 		return errTooManyCandidateRows
 	}
-	if err := b.visit(ctx, batch); err != nil {
+	bodies := b.bodies
+	if bodies == nil {
+		bodies = candidatesAsBuilt(batch)
+	}
+	if err := b.visit(ctx, batch, bodies); err != nil {
 		return err
 	}
 	for i := range batch {
@@ -296,10 +416,11 @@ func (b *propfindBuild) visitBatch(ctx context.Context, responses, batch []respo
 
 // dataSent reports whether the build sends the stored data of members, which
 // are then read with their bodies: a selection naming calendar-data or
-// address-data where they are properties (expand-property; PROPFIND
-// suppresses them), or none at all, which builds every property. DAV:allprop
-// strips the data, DAV:propname sends no values, and a candidate walk sends
-// nothing.
+// address-data where they are properties (expand-property, principal-match;
+// PROPFIND suppresses them), or none at all, which builds every property.
+// DAV:allprop strips the data, DAV:propname sends no values, and a candidate
+// walk reads the bodies of the candidates its visitor keeps alone
+// (memberCandidateBodies).
 func (b *propfindBuild) dataSent(named func(*propfindPropQuery) bool) bool {
 	if b.req == nil {
 		return b.visit == nil
@@ -356,9 +477,14 @@ func propfindPathSegments(ctx context.Context, cleanPath, relPath string) ([]str
 // kind decides the user may read, and appends their responses with build:
 // from the metadata alone, or, withData, from their bodies read a capped
 // batch at a time. Each page or batch is finished (flush) before the next
-// read, so no more than one is held unfinished.
-func appendPropfindMembers[T any](ctx context.Context, b *propfindBuild, kind memberKind[T], withData bool, responses []response, build func([]response, []T) []response, page func(context.Context, int64) ([]T, error), id func(T) int64) ([]response, error) {
+// read, so no more than one is held unfinished. A candidate walk visits each
+// page as metadata, withData reading the bodies of the members its visitor
+// keeps and answering them with rebuild, or with build where rebuild is nil.
+func appendPropfindMembers[T any](ctx context.Context, b *propfindBuild, kind memberKind[T], withData bool, responses []response, build func([]response, []T) []response, rebuild memberRebuild[T], page func(context.Context, int64) ([]T, error), id func(T) int64) ([]response, error) {
 	h := b.h
+	if rebuild == nil {
+		rebuild = func(_ context.Context, rows []T) ([]response, error) { return build(nil, rows), nil }
+	}
 	afterID := int64(0)
 	for !h.multistatusBuildComplete(responses) {
 		rows, err := page(ctx, afterID)
@@ -383,9 +509,17 @@ func appendPropfindMembers[T any](ctx context.Context, b *propfindBuild, kind me
 		// Members past the response limit are never answered, so their
 		// bodies are not read.
 		members = members[:min(len(members), h.multistatusBuildLimit()-len(responses))]
-		if !withData {
+		if !withData || b.visit != nil {
+			built := len(responses)
 			responses = build(responses, members)
-			if err := b.flush(ctx, responses); err != nil {
+			if withData {
+				// The batch the flush below visits is every response built
+				// since the last flush, the members' from built on.
+				b.bodies = memberCandidateBodies(h, kind, rebuild, members, responses[b.finished:], built-b.finished)
+			}
+			err := b.flush(ctx, responses)
+			b.bodies = nil
+			if err != nil {
 				return nil, err
 			}
 		} else {

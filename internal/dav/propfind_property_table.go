@@ -134,10 +134,13 @@ var propfindPropertyTable = []propfindPropertySpec{
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.GetContentType = src.GetContentType },
 	},
 	{
+		// A lock-null member (appendLockNullMembers) has a name and a lock
+		// but no stored object, so neither data property is present on it.
 		emptyName:    davName("cal:calendar-data"),
 		dataSelector: true,
 		requested:    func(q *propfindPropQuery) bool { return q.CalendarData != nil },
 		ok:           kindCalendarObject,
+		present:      func(src *prop) bool { return src.CalendarData != "" },
 		copyValue:    func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarData = src.CalendarData },
 	},
 	{
@@ -145,6 +148,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		dataSelector: true,
 		requested:    func(q *propfindPropQuery) bool { return q.AddressData != nil },
 		ok:           kindAddressObject,
+		present:      func(src *prop) bool { return src.AddressData != "" },
 		copyValue: func(dst, src *prop, q *propfindPropQuery) {
 			dst.AddressData = cdataString(filterVCardData(string(src.AddressData), q.AddressData))
 		},

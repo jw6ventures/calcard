@@ -71,6 +71,13 @@ func (p calendarDataProjection) withPool(pool *ical.RequestWork) calendarDataPro
 	return p
 }
 
+// withZone returns the projection sharing every other field, with zone as the
+// RFC 4791 §7.3 zone its recurrence arithmetic resolves floating values in.
+func (p calendarDataProjection) withZone(zone floatingZone) calendarDataProjection {
+	p.zone = zone
+	return p
+}
+
 // withOutputLimit returns the projection sharing every other field, with the
 // output of one resource bounded by maxOctets (calendarDataProjection.maxOctets).
 func (p calendarDataProjection) withOutputLimit(maxOctets int) calendarDataProjection {

@@ -313,6 +313,20 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "principal-property must name exactly one property", http.StatusBadRequest)
 		return
 	}
+	// The member data DAV:prop names is negotiated as the calendaring and
+	// address book reports negotiate it: RFC 4791 §9.6 and §1.3 refuse an
+	// unsupported calendar-data media type with a 403, RFC 6352 §8.6 an
+	// unsupported address-data one with a 415.
+	if request.Prop != nil {
+		if !supportedCalendarDataRequest(request.Prop.CalendarData) {
+			writeCalDAVError(w, http.StatusForbidden, conditionSupportedCalendarData)
+			return
+		}
+		if err := validateAddressDataRequest(request.Prop.AddressData); err != nil {
+			writeCardDAVPrecondition(w, http.StatusUnsupportedMediaType, conditionSupportedAddressData)
+			return
+		}
+	}
 	// principal-match is a collection report (RFC 3744 §9.3); RFC 3253 §3.6
 	// refuses a report a resource does not support with DAV:supported-report.
 	if !h.isDAVCollection(r.Context(), user, cleanPath) {
@@ -321,6 +335,9 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 	}
 	responses, err := h.principalMatchResponses(r, user, cleanPath, request)
 	if err != nil {
+		if h.answerInterruptedReport(w, r, reportNamePrincipalMatch, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden):
 			http.Error(w, "not found", http.StatusNotFound)
@@ -341,8 +358,11 @@ func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request,
 // which the resource type and href decide, the owner for DAV:owner, and for a
 // dead property its value alone, capped at the multistatus ceiling in stored
 // octets across the report. Only a match is built into an answer, with only
-// the properties the request names, and charged to the multistatus byte
-// budget as it is, so the report holds one batch of candidates and the
+// the properties the request names -- the stored bodies of the matched
+// members alone where it names calendar-data or address-data, the calendar
+// data projected by its RFC 4791 §9.6 selection one member at a time against
+// what the answer's byte budget has left -- and charged to the multistatus
+// byte budget as it is, so the report holds one batch of candidates and the
 // answer, which stops at the ceiling with errMultistatusTooLarge.
 func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, cleanPath string, request principalMatchRequest) ([]response, error) {
 	requestHref := ensureCollectionHref(cleanDAVPath(cleanPath))
@@ -371,24 +391,23 @@ func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, c
 		sourceMask:       sourceMask,
 		budget:           h.newMultistatusByteBudget(),
 	}
+	var projection calendarDataProjection
 	if request.Prop != nil {
-		m.selection = &propfindRequest{Prop: &propfindPropQuery{propertySelection: request.Prop.propertySelection}}
+		m.selection = &propfindRequest{Prop: &propfindPropQuery{propertySelection: request.Prop.propertySelection, AddressData: request.Prop.AddressData}}
+		if request.Prop.CalendarData != nil {
+			m.selection.Prop.CalendarData = &struct{}{}
+			// principal-match carries no CALDAV:timezone; each calendar's
+			// own zone is applied as its members are built.
+			projection = newCalendarDataProjection(request.Prop.CalendarData, floatingZone{}).withPool(reportProjectionWork(r.Context()))
+		}
 		m.mask = decorationMaskFor(m.selection)
 		m.mask.deadBudget = m.budget
 	}
-	responses := []response{}
-	err := h.walkPropfindCandidates(r.Context(), cleanPath, depthInfinity, user, func(ctx context.Context, batch []response) error {
-		kept, err := m.batch(ctx, batch)
-		if err != nil {
-			return err
-		}
-		responses = append(responses, kept...)
-		return nil
-	})
-	if err != nil {
+	m.responses = []response{}
+	if err := h.walkPropfindCandidates(r.Context(), cleanPath, depthInfinity, user, m.selection, projection, m.budget, m.batch); err != nil {
 		return nil, err
 	}
-	return responses, nil
+	return m.responses, nil
 }
 
 // principalMatcher holds what a principal-match REPORT compares and builds
@@ -404,17 +423,22 @@ type principalMatcher struct {
 	selection        *propfindRequest
 	mask, sourceMask propDecorationMask
 	budget           *multistatusByteBudget
+	// responses is the answer, finished and charged to budget.
+	responses []response
 }
 
-// batch returns the matches among batch, built and charged to the budget.
-func (m *principalMatcher) batch(ctx context.Context, batch []response) ([]response, error) {
+// batch finishes the matches among batch into the answer, the members among
+// them read with the bodies the selection sends.
+func (m *principalMatcher) batch(ctx context.Context, batch []response, bodies candidateBodies) error {
 	// RFC 3744 §9.3 reports the members of the Request-URI, not the
 	// Request-URI itself, so it is dropped before anything is read for
 	// it: a property it stores is never compared, nor charged.
 	candidates := make([]response, 0, len(batch))
-	for _, candidate := range batch {
+	positions := make([]int, 0, len(batch))
+	for i, candidate := range batch {
 		if href := ensureCollectionHref(normalizeDAVHref(candidate.Href)); href != m.requestHref && len(candidate.Propstat) != 0 {
 			candidates = append(candidates, candidate)
+			positions = append(positions, i)
 		}
 	}
 	var dead map[string][]store.DeadProperty
@@ -422,11 +446,11 @@ func (m *principalMatcher) batch(ctx context.Context, batch []response) ([]respo
 		var err error
 		dead, err = m.h.deadPropertiesForResponses(ctx, m.user, candidates, m.sourceMask)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	var matches []response
-	for _, candidate := range candidates {
+	var kept []int
+	for i, candidate := range candidates {
 		var principalHrefs []string
 		if m.request.Self != nil {
 			if propfindKindOf(candidate) == kindPrincipal {
@@ -436,32 +460,36 @@ func (m *principalMatcher) batch(ctx context.Context, batch []response) ([]respo
 			var err error
 			principalHrefs, err = m.h.principalPropertyHrefs(ctx, m.user, candidate, m.property, dead)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
-		if !slices.ContainsFunc(principalHrefs, func(href string) bool {
+		if slices.ContainsFunc(principalHrefs, func(href string) bool {
 			return ensureCollectionHref(normalizeDAVHref(href)) == m.currentPrincipal
 		}) {
-			continue
-		}
-		if m.selection == nil {
-			matches = append(matches, response{Href: candidate.Href, Status: httpStatusOK})
-		} else {
-			matches = append(matches, candidate)
+			kept = append(kept, positions[i])
 		}
 	}
-	if len(matches) == 0 {
-		return nil, nil
-	}
+	return bodies(ctx, kept, m.finish)
+}
+
+// finish builds a run of matches with the properties the request names, or
+// as their hrefs alone where it names none, and charges them to the budget
+// before adding them to the answer.
+func (m *principalMatcher) finish(ctx context.Context, matches []response) error {
 	if m.selection != nil {
 		if err := m.h.decorateAndFilter(ctx, m.r, m.user, matches, m.selection, m.mask); err != nil {
-			return nil, err
+			return err
+		}
+	} else {
+		for i := range matches {
+			matches[i] = response{Href: matches[i].Href, Status: httpStatusOK}
 		}
 	}
 	if err := m.budget.keep(matches, m.budget.mark()); err != nil {
-		return nil, err
+		return err
 	}
-	return matches, nil
+	m.responses = append(m.responses, matches...)
+	return nil
 }
 
 // principalPropertyHrefs returns the hrefs the candidate's property holds,
@@ -472,7 +500,7 @@ func (m *principalMatcher) batch(ctx context.Context, batch []response) ([]respo
 func (h *DavServer) principalPropertyHrefs(ctx context.Context, user *store.User, candidate response, property xml.Name, dead map[string][]store.DeadProperty) ([]string, error) {
 	switch property {
 	case davReportName("owner"):
-		owner, err := h.ownerPrincipalForPath(ctx, user, candidate.Href)
+		owner, err := h.ownerPrincipalForPath(ctx, user, normalizeDAVHref(candidate.Href))
 		return []string{owner}, err
 	case davReportName("principal-URL"):
 		if propfindKindOf(candidate) == kindPrincipal {
@@ -542,7 +570,7 @@ func (h *DavServer) reportPrincipalPropertySearch(w http.ResponseWriter, r *http
 	// The target is resolved as a Depth: 0 PROPFIND would, without decorating
 	// it: the search answers from the principals alone.
 	targetFound := false
-	err = h.walkPropfindCandidates(r.Context(), cleanPath, "0", user, func(_ context.Context, batch []response) error {
+	err = h.walkPropfindCandidates(r.Context(), cleanPath, "0", user, nil, calendarDataProjection{}, nil, func(_ context.Context, batch []response, _ candidateBodies) error {
 		targetFound = targetFound || len(batch) > 0
 		return nil
 	})
