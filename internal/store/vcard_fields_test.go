@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -57,5 +58,26 @@ func TestDisplayNameIsCutToTheIndexLimit(t *testing.T) {
 func TestUIDLimitMatchesTheStoreLimit(t *testing.T) {
 	if vcard.MaxUIDOctets != MaxIdentifierOctets {
 		t.Fatalf("vcard.MaxUIDOctets = %d, store.MaxIdentifierOctets = %d", vcard.MaxUIDOctets, MaxIdentifierOctets)
+	}
+}
+
+func TestDisplayNameBlankAfterTruncationIsMissing(t *testing.T) {
+	fn := strings.Repeat(" ", maxDisplayNameOctets) + "Alice"
+	if name, _, _ := parseVCardFields("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:" + fn + "\r\nEND:VCARD\r\n"); name != nil {
+		t.Fatalf("display name = %q, want nil", *name)
+	}
+}
+
+func TestScanContactReadsABlankStoredDisplayNameAsMissing(t *testing.T) {
+	scan := func(dest ...any) error {
+		*dest[6].(*sql.NullString) = sql.NullString{String: "  \t", Valid: true}
+		return nil
+	}
+	c, err := scanContact(scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DisplayName != nil {
+		t.Fatalf("display name = %q, want nil", *c.DisplayName)
 	}
 }

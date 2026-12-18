@@ -45,7 +45,7 @@ type birthdayCollectionState struct {
 // change to that moves every resource's body or href without touching an
 // address book, so it is part of the collection's version and a client holding
 // a token from before resynchronizes once.
-const birthdayGeneratorVersion = 4
+const birthdayGeneratorVersion = 5
 
 // tag is the state rendered as one opaque token. updatedAt is carried alongside
 // the counts because a book removed and another added can land on the same pair

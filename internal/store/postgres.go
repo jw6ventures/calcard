@@ -3155,6 +3155,10 @@ func scanContact(scan rowScanner) (Contact, error) {
 	if err := scan(&c.ID, &c.AddressBookID, &c.UID, &c.ResourceName, &c.RawVCard, &c.ETag, &displayName, &primaryEmail, &birthday, &c.LastModified); err != nil {
 		return Contact{}, err
 	}
+	// Rows written before blank names were normalized on write still hold them.
+	if strings.TrimSpace(displayName.String) == "" {
+		displayName.Valid = false
+	}
 	c.DisplayName = nullableString(displayName)
 	c.PrimaryEmail = nullableString(primaryEmail)
 	c.Birthday = nullableTime(birthday)
@@ -3256,11 +3260,12 @@ func recurrenceBoundsFromICal(ical string) (*time.Time, *time.Time) {
 
 // parseVCardFields extracts display_name, primary_email, and birthday from raw
 // vCard data. Each comes from the first FN, EMAIL and BDAY, which is what the
-// contact form shows and a structured edit rewrites.
+// contact form shows and a structured edit rewrites. An FN holding no name is
+// no display name.
 func parseVCardFields(raw string) (*string, *string, *time.Time) {
 	var displayName, primaryEmail *string
 	var birthday *time.Time
-	seenBirthday := false
+	seenFN, seenBirthday := false, false
 
 	for _, contentLine := range vcard.ContentLines(raw) {
 		line, ok := vcard.ParseLine(contentLine)
@@ -3269,8 +3274,11 @@ func parseVCardFields(raw string) (*string, *string, *time.Time) {
 		}
 		switch strings.ToUpper(line.Name) {
 		case "FN":
-			if displayName == nil {
-				displayName = util.StrPtr(truncateUTF8(vcard.UnescapeText(line.Value), maxDisplayNameOctets))
+			if !seenFN {
+				seenFN = true
+				if name := truncateUTF8(vcard.UnescapeText(line.Value), maxDisplayNameOctets); strings.TrimSpace(name) != "" {
+					displayName = util.StrPtr(name)
+				}
 			}
 		case "EMAIL":
 			if primaryEmail == nil {

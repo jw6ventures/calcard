@@ -225,6 +225,19 @@ END:VCARD`
 	}
 }
 
+// An FN with no name in it is no display name: the contact is named by the
+// fallback readers apply to a missing one, never as "".
+func TestParseVCardFieldsTreatsAnEmptyFNAsMissing(t *testing.T) {
+	for name, fn := range map[string]string{"empty": "FN:", "blank": "FN:   ", "escaped line break": `FN:\n`} {
+		t.Run(name, func(t *testing.T) {
+			displayName, _, _ := parseVCardFields("BEGIN:VCARD\r\nVERSION:4.0\r\n" + fn + "\r\nEND:VCARD\r\n")
+			if displayName != nil {
+				t.Errorf("displayName = %q, want nil", *displayName)
+			}
+		})
+	}
+}
+
 func TestParseVCardFieldsWithBirthday(t *testing.T) {
 	testCases := []struct {
 		name      string

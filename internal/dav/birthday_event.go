@@ -52,7 +52,7 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 	}
 
 	displayName := "Unknown"
-	if c.DisplayName != nil {
+	if c.DisplayName != nil && strings.TrimSpace(*c.DisplayName) != "" {
 		displayName = *c.DisplayName
 	}
 
@@ -103,14 +103,16 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 	etag := fmt.Sprintf("%x", sha256.Sum256([]byte(rawICAL)))
 
 	return store.Event{
-		CalendarID:   birthdayCalendarID,
-		UID:          uid,
-		RawICAL:      rawICAL,
-		ETag:         etag,
-		Summary:      &summary,
-		DTStart:      &dtstart,
-		AllDay:       true,
-		LastModified: c.LastModified,
+		CalendarID: birthdayCalendarID,
+		UID:        uid,
+		RawICAL:    rawICAL,
+		ETag:       etag,
+		Summary:    &summary,
+		DTStart:    &dtstart,
+		AllDay:     true,
+		// No LastModified: the body also changes with the generator and the
+		// year, neither of which moves the contact's, so only the ETag can
+		// validate it.
 	}, true
 }
 

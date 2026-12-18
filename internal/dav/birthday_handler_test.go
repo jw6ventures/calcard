@@ -242,3 +242,24 @@ func TestBirthdayEventsUseStableDTStampAndSummary(t *testing.T) {
 		t.Errorf("birthday event ETag must be stable across requests: %q != %q", again[0].ETag, events[0].ETag)
 	}
 }
+
+// A contact whose FN holds no name is "Unknown" in its birthday's summary, as
+// one with no FN is, rather than "🎂 's Birthday".
+func TestBirthdayEventOfANamelessContactSaysUnknown(t *testing.T) {
+	birthday := time.Date(1990, 5, 15, 0, 0, 0, 0, time.UTC)
+	empty, blank := "", "  \t"
+	for name, displayName := range map[string]*string{"no FN": nil, "empty FN": &empty, "blank FN": &blank} {
+		t.Run(name, func(t *testing.T) {
+			event, ok := birthdayEventFor(store.Contact{AddressBookID: 1, UID: "c1", DisplayName: displayName, Birthday: &birthday}, 2026)
+			if !ok {
+				t.Fatal("no birthday event generated")
+			}
+			if event.Summary == nil || *event.Summary != "🎂 Unknown's Birthday" {
+				t.Errorf("summary = %v, want 🎂 Unknown's Birthday", event.Summary)
+			}
+			if !strings.Contains(event.RawICAL, "SUMMARY:🎂 Unknown's Birthday\r\n") {
+				t.Errorf("event lacks the fallback summary:\n%s", event.RawICAL)
+			}
+		})
+	}
+}

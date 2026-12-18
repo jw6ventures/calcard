@@ -552,6 +552,29 @@ func TestBirthdayCalendarTokenCarriesTheGeneratorVersion(t *testing.T) {
 	}
 }
 
+// Version 5 renders a blank FN as "Unknown", so a version-4 token for the
+// same contacts names bodies the generator no longer produces.
+func TestBirthdayCalendarRefusesAVersion4TokenForTheCurrentState(t *testing.T) {
+	user := &store.User{ID: 1}
+	created := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	book := store.AddressBook{ID: 5, UserID: 1, Name: "Contacts", CTag: 4, UpdatedAt: created}
+	h := birthdaySyncServer(book, map[string]*store.Contact{
+		"5:alice": birthdayContact("alice", time.Date(1990, 5, 15, 0, 0, 0, 0, time.UTC), created),
+	})
+	ctag := birthdayCollectionProps(t, h, user).CTag
+	current := fmt.Sprintf("g%d-", birthdayGeneratorVersion)
+	if !strings.HasPrefix(ctag, current) {
+		t.Fatalf("getctag %q, want prefix %q", ctag, current)
+	}
+	if _, _, err := birthdaySyncReport(t, h, user, buildSyncTokenWithState("cal", birthdayCalendarID, created, ctag)); err != nil {
+		t.Fatalf("sync-collection with the current token returned error: %v", err)
+	}
+	v4 := buildSyncTokenWithState("cal", birthdayCalendarID, created, "g4-"+strings.TrimPrefix(ctag, current))
+	if _, _, err := birthdaySyncReport(t, h, user, v4); !errors.Is(err, errInvalidSyncToken) {
+		t.Fatalf("sync-collection with a version-4 token = %v, want errInvalidSyncToken", err)
+	}
+}
+
 // Each generated resource is fetched by the href the collection lists for it.
 func TestBirthdayResourceIsFetchedByItsListedHref(t *testing.T) {
 	created := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
@@ -605,5 +628,34 @@ func TestBirthdayWithAStandInYearAppearsInATimeRange(t *testing.T) {
 		if want := fmt.Sprintf("DTSTART;VALUE=DATE:%04d%02d%02d", birthdayNoYearStartYear, c.Birthday.Month(), c.Birthday.Day()); !icalHasLine(ev.RawICAL, want) {
 			t.Errorf("%s lacks %q:\n%s", c.UID, want, ev.RawICAL)
 		}
+	}
+}
+
+// A generated birthday changes with the generator and the year it is generated
+// for, neither of which moves its contact's LastModified, so the contact's
+// time cannot validate it: a GET carrying only If-Modified-Since from before
+// such a change must not be answered 304 with the old representation.
+func TestBirthdayResourceGetIsNotValidatedByItsContactsTime(t *testing.T) {
+	created := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	blank := "   "
+	contact := birthdayContact("alice", time.Date(1990, 5, 15, 0, 0, 0, 0, time.UTC), created)
+	contact.DisplayName = &blank
+	book := store.AddressBook{ID: 5, UserID: 1, Name: "Contacts", CTag: 4, UpdatedAt: created}
+	h := birthdaySyncServer(book, map[string]*store.Contact{"5:alice": contact})
+
+	href := calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(5, "alice"))
+	req := httptest.NewRequest("GET", href, nil)
+	req.Header.Set("If-Modified-Since", created.Add(time.Hour).Format(http.TimeFormat))
+	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET %s with If-Modified-Since status = %d, want 200", href, rr.Code)
+	}
+	if got := rr.Header().Get("Last-Modified"); got != "" {
+		t.Errorf("Last-Modified = %q, want none", got)
+	}
+	if rr.Header().Get("ETag") == "" {
+		t.Error("GET carried no ETag")
 	}
 }
