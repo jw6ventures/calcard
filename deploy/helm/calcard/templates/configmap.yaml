@@ -18,10 +18,25 @@ data:
          applies its own default, which is the one values.yaml documents. */}}
   {{- with .Values.app.db }}
   {{- if hasKey . "maxOpenConns" }}
-  APP_DB_MAX_OPEN_CONNS: {{ include "calcard.integer" (list "app.db.maxOpenConns" .maxOpenConns 0) | quote }}
+  {{- $maxOpenConns := include "calcard.integer" (list "app.db.maxOpenConns" .maxOpenConns 0) }}
+  {{- if eq $maxOpenConns "1" }}
+  {{- fail "app.db.maxOpenConns must be 0 (no limit) or at least 2 (got 1): DAV reads may hold all but one connection, and one must stay free for sign-in, writes and readiness checks" }}
+  {{- end }}
+  APP_DB_MAX_OPEN_CONNS: {{ $maxOpenConns | quote }}
   {{- end }}
   {{- if hasKey . "maxReadSnapshotConns" }}
-  APP_DB_MAX_READ_SNAPSHOT_CONNS: {{ include "calcard.integer" (list "app.db.maxReadSnapshotConns" .maxReadSnapshotConns 0) | quote }}
+  {{- $readSnapshotConns := include "calcard.integer" (list "app.db.maxReadSnapshotConns" .maxReadSnapshotConns 1) }}
+  {{- /* Mirrors the server's refusal: DAV reads must leave one pooled
+         connection free. An absent maxOpenConns means the server default 25;
+         0 means no pool limit, so there is nothing to stay below. */}}
+  {{- $pool := 25 }}
+  {{- if hasKey . "maxOpenConns" }}
+  {{- $pool = include "calcard.integer" (list "app.db.maxOpenConns" .maxOpenConns 0) | atoi }}
+  {{- end }}
+  {{- if and (gt $pool 0) (ge (atoi $readSnapshotConns) $pool) }}
+  {{- fail (printf "app.db.maxReadSnapshotConns (%s) must be below app.db.maxOpenConns (%d), so DAV reads never hold every database connection" $readSnapshotConns $pool) }}
+  {{- end }}
+  APP_DB_MAX_READ_SNAPSHOT_CONNS: {{ $readSnapshotConns | quote }}
   {{- end }}
   {{- if hasKey . "maxIdleConns" }}
   APP_DB_MAX_IDLE_CONNS: {{ include "calcard.integer" (list "app.db.maxIdleConns" .maxIdleConns 0) | quote }}

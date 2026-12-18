@@ -5,6 +5,7 @@
 package deploy
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,6 +209,68 @@ func TestHelmChartRequiresABaseURL(t *testing.T) {
 	}
 	if !strings.Contains(output, "app.baseUrl is required") {
 		t.Fatalf("expected the render to name app.baseUrl, got:\n%s", output)
+	}
+}
+
+// TestHelmChartRefusesDatabasePoolSizesTheServerRefuses renders with schema
+// validation skipped, so the templates alone must refuse the pool sizes the
+// server would refuse at startup.
+func TestHelmChartRefusesDatabasePoolSizesTheServerRefuses(t *testing.T) {
+	for _, tc := range []struct{ set, want string }{
+		{"app.db.maxOpenConns=1", "app.db.maxOpenConns must be 0 (no limit) or at least 2"},
+		{"app.db.maxReadSnapshotConns=0", "app.db.maxReadSnapshotConns must be an integer of at least 1"},
+	} {
+		t.Run(tc.set, func(t *testing.T) {
+			args := append([]string{"template", "calcard-test", chartPath, "--skip-schema-validation"}, ciValues()...)
+			args = append(args, "--set", tc.set)
+			output, err := runHelm(t, args...)
+			if err == nil {
+				t.Fatalf("chart rendered with %s:\n%s", tc.set, output)
+			}
+			if !strings.Contains(output, tc.want) {
+				t.Fatalf("expected the render to say %q, got:\n%s", tc.want, output)
+			}
+		})
+	}
+}
+
+// TestHelmChartRefusesReadSnapshotConnsAtOrAboveThePool mirrors the server's
+// rule that DAV read snapshots stay below the bounded pool (25 when
+// maxOpenConns is unset, no bound when it is 0), with and without the schema.
+func TestHelmChartRefusesReadSnapshotConnsAtOrAboveThePool(t *testing.T) {
+	for _, tc := range []struct {
+		name, open, read string
+		refused          bool
+	}{
+		{"2/2", "2", "2", true},
+		{"unset/25", "null", "25", true},
+		{"unset/24", "null", "24", false},
+		{"0/500", "0", "500", false},
+		{"10/9", "10", "9", false},
+	} {
+		for _, skipSchema := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/skipSchema=%t", tc.name, skipSchema), func(t *testing.T) {
+				args := []string{"template", "calcard-test", chartPath}
+				if skipSchema {
+					args = append(args, "--skip-schema-validation")
+				}
+				args = append(args, ciValues()...)
+				args = append(args, "--set", "app.db.maxOpenConns="+tc.open, "--set", "app.db.maxReadSnapshotConns="+tc.read)
+				output, err := runHelm(t, args...)
+				if !tc.refused {
+					if err != nil {
+						t.Fatalf("chart refused %s:\n%s", tc.name, output)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("chart rendered %s:\n%s", tc.name, output)
+				}
+				if want := "must be below app.db.maxOpenConns"; !strings.Contains(output, want) {
+					t.Fatalf("expected the render to say %q, got:\n%s", want, output)
+				}
+			})
+		}
 	}
 }
 
