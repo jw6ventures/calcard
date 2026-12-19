@@ -639,3 +639,29 @@ func BenchmarkCalendarQueryOwnerStoreRoundTrips(b *testing.B) {
 	body := propSelectorReports[0].body(`<D:getetag/><C:calendar-data/>`)
 	newOwnerCalendarRoundTripBench(b, 500).run(b, "REPORT", "1", body)
 }
+
+// BenchmarkCalendarPutUpdateOwnerStoreRoundTrips is the owner rewriting an
+// event of about 256 KiB, addressed by calendar id, against PostgreSQL.
+// row-bytes/op is what PostgreSQL returned to the server.
+func BenchmarkCalendarPutUpdateOwnerStoreRoundTrips(b *testing.B) {
+	benchmarkOwnerCalendarPutUpdate(b, 256<<10)
+}
+
+// BenchmarkCalendarDeleteOwnerStoreRoundTrips is the owner deleting an event
+// of a calendar addressed by id, against PostgreSQL.
+func BenchmarkCalendarDeleteOwnerStoreRoundTrips(b *testing.B) {
+	benchmarkOwnerCalendarDelete(b)
+}
+
+// BenchmarkPropfindMemberDepth0OwnerStoreRoundTrips is the owner's PROPFIND
+// Depth: 0 of an event of about 256 KiB for its entity tag and content type,
+// against PostgreSQL.
+func BenchmarkPropfindMemberDepth0OwnerStoreRoundTrips(b *testing.B) {
+	benchmarkOwnerMemberPropfind(b, 256<<10, propfindSelectorBody(`<D:getetag/><D:getcontenttype/>`))
+}
+
+// BenchmarkContactPutUpdateOwnerStoreRoundTrips is the owner rewriting a
+// contact carrying an inline PHOTO of about 256 KiB, against PostgreSQL.
+func BenchmarkContactPutUpdateOwnerStoreRoundTrips(b *testing.B) {
+	benchmarkOwnerContactPutUpdate(b, 256<<10)
+}

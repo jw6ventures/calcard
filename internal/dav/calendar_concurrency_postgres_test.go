@@ -174,6 +174,10 @@ func TestPostgres_BulkConcurrentCalendarPuts(t *testing.T) {
 	}
 }
 
+// eventReadMutation runs mutate after every read that finds an event, with
+// its body (GetByResourceName) or without it (ListMetadataByResourceNames, the
+// read a PUT decides on), so the caller keeps the state it read while the
+// store moves on.
 type eventReadMutation struct {
 	store.EventRepository
 	mutate func(*store.Event) error
@@ -183,12 +187,29 @@ type eventReadMutation struct {
 func (r *eventReadMutation) GetByResourceName(ctx context.Context, calendarID int64, name string) (*store.Event, error) {
 	event, err := r.EventRepository.GetByResourceName(ctx, calendarID, name)
 	if err == nil && event != nil {
-		r.calls++
-		if err := r.mutate(event); err != nil {
+		if err := r.found(event); err != nil {
 			return nil, err
 		}
 	}
 	return event, err
+}
+
+func (r *eventReadMutation) ListMetadataByResourceNames(ctx context.Context, calendarID int64, names []string) ([]store.Event, error) {
+	events, err := r.EventRepository.ListMetadataByResourceNames(ctx, calendarID, names)
+	for i := range events {
+		if err == nil {
+			err = r.found(&events[i])
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func (r *eventReadMutation) found(event *store.Event) error {
+	r.calls++
+	return r.mutate(event)
 }
 
 func TestPostgres_CalendarDeleteRetryChecksCurrentState(t *testing.T) {

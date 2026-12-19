@@ -999,21 +999,6 @@ func TestPropfindRefusalCarriesNoInternalDetail(t *testing.T) {
 	}
 }
 
-func TestBirthdayObjectGetOverTheCandidateRowLimitReturns507(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.DAV.MaxReportCandidateRows = 100
-	h := limitsBirthdayServer(cfg, 400)
-
-	req := httptest.NewRequest("GET", calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(1, "contact-1")), nil)
-	req = req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusInsufficientStorage {
-		t.Fatalf("status = %d, want 507; body: %s", rr.Code, rr.Body.String())
-	}
-}
-
 // principal-match enumerates its target collection at Depth: infinity, so it
 // reaches the generated collection's read the same way the home listing does.
 func TestPrincipalMatchOverTheCandidateRowLimitReturns507(t *testing.T) {

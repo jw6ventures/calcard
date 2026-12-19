@@ -356,8 +356,8 @@ func TestContactPutFailsClosedOnLookupErrors(t *testing.T) {
 			failure: "PUT lookup failure",
 			repo: func() *fakeContactRepo {
 				return &fakeContactRepo{
-					contacts:             map[string]*store.Contact{},
-					getByResourceNameErr: errors.New("resource lookup failed"),
+					contacts:               map[string]*store.Contact{},
+					listByResourceNamesErr: errors.New("resource lookup failed"),
 				}
 			},
 		},
@@ -781,7 +781,8 @@ func TestCalendarPutReauthorizesWhenResourceExistenceChanges(t *testing.T) {
 	t.Run("create authorization cannot become update authorization", func(t *testing.T) {
 		eventRepo := &fakeEventRepo{
 			events:                 map[string]*store.Event{"2:event": existing},
-			resourceLookupSequence: []*store.Event{nil, existing, existing},
+			metadataLookupSequence: []*store.Event{nil, existing},
+			resourceLookupSequence: []*store.Event{existing},
 		}
 		h := newServer(eventRepo, "bind")
 		req := newCalendarPutRequest("/dav/calendars/2/event.ics", strings.NewReader(body))
@@ -796,12 +797,16 @@ func TestCalendarPutReauthorizesWhenResourceExistenceChanges(t *testing.T) {
 		if eventRepo.upsertCalls != 0 {
 			t.Fatalf("PUT updated the appeared resource %d times without write-content", eventRepo.upsertCalls)
 		}
+		if eventRepo.metadataLookupCount != 2 {
+			t.Fatalf("PUT read the target %d times, want 2: the store must have refused the create and the retry re-read it", eventRepo.metadataLookupCount)
+		}
 	})
 
 	t.Run("update authorization cannot become create authorization", func(t *testing.T) {
 		eventRepo := &fakeEventRepo{
 			events:                 map[string]*store.Event{"2:event": existing},
-			resourceLookupSequence: []*store.Event{existing, nil, nil},
+			metadataLookupSequence: []*store.Event{existing, nil},
+			resourceLookupSequence: []*store.Event{nil},
 			uidLookupSequence:      []*store.Event{nil},
 		}
 		h := newServer(eventRepo, "write-content")
@@ -817,6 +822,9 @@ func TestCalendarPutReauthorizesWhenResourceExistenceChanges(t *testing.T) {
 		if eventRepo.upsertCalls != 0 {
 			t.Fatalf("PUT recreated the disappeared resource %d times without bind", eventRepo.upsertCalls)
 		}
+		if eventRepo.metadataLookupCount != 2 {
+			t.Fatalf("PUT read the target %d times, want 2: the store must have refused the update and the retry re-read it", eventRepo.metadataLookupCount)
+		}
 	})
 }
 
@@ -824,7 +832,11 @@ func TestCalendarPutReauthorizesWhenResourceExistenceChanges(t *testing.T) {
 // choose between the DAV:bind and DAV:write-content privilege, and once inside
 // the store's write decision. The second read is not a redundant lookup — on
 // PostgreSQL it happens inside the write transaction, under the advisory locks
-// that make the UID and identity checks hold through to the write.
+// that make the UID and identity checks hold through to the write. The
+// handler's read leaves the body out (ListMetadataByResourceNames); the read
+// with the body here is the in-memory store's own, which
+// TestPutReadsTheExistingMemberOnceWithoutItsBody replaces with a writer to
+// show the handler makes none.
 func TestPutEventFetchesResourceTwice(t *testing.T) {
 	calRepo := &fakeCalendarRepo{
 		accessible: []store.CalendarAccess{
@@ -845,7 +857,7 @@ func TestPutEventFetchesResourceTwice(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT = %d, want 201: %s", rr.Code, rr.Body.String())
 	}
-	if eventRepo.resourceLookupCount != 2 {
-		t.Fatalf("PUT performed %d GetByResourceName lookups, want 2", eventRepo.resourceLookupCount)
+	if eventRepo.metadataLookupCount != 1 || eventRepo.resourceLookupCount != 1 {
+		t.Fatalf("PUT read the target %d times in the handler and %d times in the store, want 1 and 1", eventRepo.metadataLookupCount, eventRepo.resourceLookupCount)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -15,11 +16,32 @@ import (
 
 // roundTripFixture is calendar 1, owned by user 1 with members event-1 to
 // event-3, shared with user 2 by a collection ACL that member event-2's own
-// ACL overrides with a deny of read. User 3 has no access.
+// ACL overrides with a deny of read, and with user 4 by one granting read and
+// write. User 3 has no access.
 type roundTripFixture struct {
 	h         *DavServer
 	calendars *fakeCalendarRepo
+	access    *accessCountingCalendarRepo
+	events    *fakeEventRepo
 	acls      *pathRecordingACLRepo
+}
+
+// accessCountingCalendarRepo counts the GetAccessible reads, each of which
+// reads the calendar row as GetByID does, and how many ACL reads preceded each.
+type accessCountingCalendarRepo struct {
+	*fakeCalendarRepo
+	acls       *pathRecordingACLRepo
+	aclReadsAt []int
+}
+
+func (r *accessCountingCalendarRepo) GetAccessible(ctx context.Context, calendarID, userID int64) (*store.CalendarAccess, error) {
+	r.aclReadsAt = append(r.aclReadsAt, len(r.acls.batches))
+	return r.fakeCalendarRepo.GetAccessible(ctx, calendarID, userID)
+}
+
+// calendarRowReads counts the reads of calendar 1's row, alone or with an access.
+func (f *roundTripFixture) calendarRowReads() int {
+	return f.calendars.getByIDCalls + len(f.access.aclReadsAt)
 }
 
 // pathRecordingACLRepo records the paths of every batched ACL read, so a test
@@ -51,6 +73,7 @@ var (
 	roundTripOwner    = &store.User{ID: 1}
 	roundTripSharee   = &store.User{ID: 2, PrimaryEmail: "sharee@example.com"}
 	roundTripStranger = &store.User{ID: 3}
+	roundTripEditor   = &store.User{ID: 4, PrimaryEmail: "editor@example.com"}
 )
 
 func newRoundTripFixture() *roundTripFixture {
@@ -63,6 +86,14 @@ func newRoundTripFixture() *roundTripFixture {
 				Calendar:           calendar,
 				Shared:             true,
 				Privileges:         store.CalendarPrivileges{Read: true, ReadFreeBusy: true},
+				PrivilegesResolved: true,
+			}},
+			roundTripEditor.ID: {{
+				Calendar: calendar,
+				Shared:   true,
+				Privileges: store.CalendarPrivileges{
+					Read: true, ReadFreeBusy: true, Write: true, WriteContent: true, WriteProperties: true, Bind: true, Unbind: true,
+				},
 				PrivilegesResolved: true,
 			}},
 		},
@@ -85,14 +116,17 @@ func newRoundTripFixture() *roundTripFixture {
 	acls := &pathRecordingACLRepo{fakeACLRepo: &fakeACLRepo{entries: []store.ACLEntry{
 		{ResourcePath: "/dav/calendars/1", PrincipalHref: "/dav/principals/2/", IsGrant: true, Privilege: "read"},
 		{ResourcePath: "/dav/calendars/1/event-2", PrincipalHref: "/dav/principals/2/", IsGrant: false, Privilege: "read"},
+		{ResourcePath: "/dav/calendars/1", PrincipalHref: "/dav/principals/4/", IsGrant: true, Privilege: "read"},
+		{ResourcePath: "/dav/calendars/1", PrincipalHref: "/dav/principals/4/", IsGrant: true, Privilege: "write"},
 	}}}
+	access := &accessCountingCalendarRepo{fakeCalendarRepo: calendars, acls: acls}
 	h := &DavServer{store: &store.Store{
-		Calendars:        calendars,
+		Calendars:        access,
 		Events:           events,
 		ACLEntries:       acls,
 		DeletedResources: tombstones,
 	}}
-	return &roundTripFixture{h: h, calendars: calendars, acls: acls}
+	return &roundTripFixture{h: h, calendars: calendars, access: access, events: events, acls: acls}
 }
 
 // memberListingRequests are the requests that decide read on a page of
@@ -110,8 +144,7 @@ var memberListingRequests = []struct {
 }
 
 // The owner holds every privilege on its calendar's members whatever their
-// ACLs say, so deciding read on them reads none of their ACLs. (A PROPFIND
-// still reads the collection's own ACL for DAV:inherited-acl-set.)
+// ACLs say, so deciding read on them reads none of their ACLs.
 func TestOwnerMemberListingReadsNoMemberACLs(t *testing.T) {
 	for _, tc := range memberListingRequests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,7 +201,8 @@ func TestCalendarAddressedByIDReadsItsRowOnce(t *testing.T) {
 		depth                string
 		// noACLStore leaves the ACL guard of a write nothing to pin, so the
 		// removal decision (calendarRemovalHolding) is the first to read the
-		// calendar; with an ACL store the guard reads its owner by id first.
+		// calendar (TestCalendarMemberWriteReadsCalendarRowOnceForOwner covers
+		// a write guarded by an ACL store).
 		noACLStore bool
 		wantStatus int
 	}{
@@ -205,6 +239,86 @@ func TestCalendarAddressedByIDWithoutAccessStillReadsItsRow(t *testing.T) {
 	}
 	if f.calendars.getByIDCalls == 0 {
 		t.Error("a calendar the requester cannot access was refused without reading its row")
+	}
+}
+
+// A write to a member of a calendar addressed by id reads the calendar row
+// once for its owner: the ACL guard reads the row to find the owner, and the
+// owner's stored access, which GetAccessible derives from that row alone, is
+// taken from it rather than read again. Anyone else's access depends on the
+// ACL and is still read after the guard has pinned the entries, so the
+// decision is never older than the entries the store re-checks. Every
+// requester is answered as before.
+func TestCalendarMemberWriteReadsCalendarRowOnceForOwner(t *testing.T) {
+	updated := buildCalendarObject(buildVEvent("event-1", "DTSTART:20240102T000000Z", "DTEND:20240102T010000Z", "SUMMARY:y"))
+	created := buildCalendarObject(buildVEvent("event-9", "DTSTART:20240102T000000Z", "DTEND:20240102T010000Z", "SUMMARY:y"))
+	const member = roundTripCollection + "event-1.ics"
+	tests := []struct {
+		name                 string
+		user                 *store.User
+		method, target, body string
+		wantStatus           int
+		wantRowReads         int
+	}{
+		{"owner PUT create", roundTripOwner, http.MethodPut, roundTripCollection + "event-9.ics", created, http.StatusCreated, 1},
+		{"owner PUT update", roundTripOwner, http.MethodPut, member, updated, http.StatusNoContent, 1},
+		{"owner DELETE", roundTripOwner, http.MethodDelete, member, "", http.StatusNoContent, 1},
+		{"editor PUT create", roundTripEditor, http.MethodPut, roundTripCollection + "event-9.ics", created, http.StatusCreated, 2},
+		{"editor PUT update", roundTripEditor, http.MethodPut, member, updated, http.StatusNoContent, 2},
+		{"editor DELETE", roundTripEditor, http.MethodDelete, member, "", http.StatusNoContent, 2},
+		{"reader PUT update", roundTripSharee, http.MethodPut, member, updated, http.StatusForbidden, 2},
+		{"reader DELETE", roundTripSharee, http.MethodDelete, member, "", http.StatusForbidden, 2},
+		{"stranger PUT update", roundTripStranger, http.MethodPut, member, updated, http.StatusForbidden, 2},
+		{"stranger DELETE", roundTripStranger, http.MethodDelete, member, "", http.StatusNotFound, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRoundTripFixture()
+			var rr *httptest.ResponseRecorder
+			if tc.method == http.MethodPut {
+				rr = putResource(f.h, tc.user, tc.target, tc.body, nil)
+			} else {
+				rr = serveDirectAs(f.h, tc.user, tc.method, tc.target, "", "")
+			}
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", rr.Code, tc.wantStatus, rr.Body.String())
+			}
+			if got := f.calendarRowReads(); got != tc.wantRowReads {
+				t.Errorf("read calendar 1's row %d times (GetByID %d, GetAccessible %d), want %d",
+					got, f.calendars.getByIDCalls, len(f.access.aclReadsAt), tc.wantRowReads)
+			}
+			if tc.user == roundTripOwner {
+				return
+			}
+			if reads := f.access.aclReadsAt; len(reads) == 0 || reads[len(reads)-1] == 0 {
+				t.Errorf("%s decided on a stored access read before any ACL entries (ACL reads before each access read: %v)", tc.name, reads)
+			}
+		})
+	}
+}
+
+// A PUT retried after the store found its target changed reads the calendar
+// again for the retry, once for the owner, as the retry drops what the
+// request read.
+func TestRetriedCalendarPutReadsCalendarRowOncePerAttempt(t *testing.T) {
+	f := newRoundTripFixture()
+	current := *f.events.events["1:event-1"]
+	changed := current
+	changed.ETag = "etag-changed"
+	// The store's own read on the first attempt finds the target changed.
+	f.events.resourceLookupSequence = []*store.Event{&changed}
+	updated := buildCalendarObject(buildVEvent("event-1", "DTSTART:20240102T000000Z", "DTEND:20240102T010000Z", "SUMMARY:y"))
+
+	rr := putResource(f.h, roundTripOwner, roundTripCollection+"event-1.ics", updated, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204; body: %s", rr.Code, rr.Body.String())
+	}
+	if f.events.metadataLookupCount != 2 || f.events.resourceLookupCount != 2 {
+		t.Fatalf("PUT read its target %d times in the handler and %d in the store, want 2 and 2: the store's check on the first attempt must have failed",
+			f.events.metadataLookupCount, f.events.resourceLookupCount)
+	}
+	if got := f.calendarRowReads(); got != 2 {
+		t.Errorf("two attempts read calendar 1's row %d times (GetByID %d, GetAccessible %d), want 2", got, f.calendars.getByIDCalls, len(f.access.aclReadsAt))
 	}
 }
 

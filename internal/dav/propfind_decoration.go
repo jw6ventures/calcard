@@ -19,6 +19,11 @@ type propDecorationMask struct {
 	acl                     bool
 	currentUserPrivilegeSet bool
 	owner                   bool
+	// inheritedACLSet computes DAV:inherited-acl-set from the ACL a member
+	// inherits from its collection, which DAV:acl reads as well to list its
+	// entries as inherited ACEs. Without either that ACL is not read and the
+	// property is left unset rather than empty.
+	inheritedACLSet bool
 	// deadProperties loads the stored dead properties (RFC 4918 §4.2) of every
 	// response. Only a request that can answer one needs them: DAV:allprop,
 	// DAV:propname, or a DAV:prop naming a property the server does not define.
@@ -71,7 +76,7 @@ func decorationMaskFor(req *propfindRequest) propDecorationMask {
 		return propDecorationMask{deadProperties: true, deadNamesOnly: true}
 	}
 	if req == nil || req.Prop == nil {
-		return propDecorationMask{lockDiscovery: true, acl: true, currentUserPrivilegeSet: true, owner: true, deadProperties: true, deadValuesSent: req != nil}
+		return propDecorationMask{lockDiscovery: true, acl: true, currentUserPrivilegeSet: true, owner: true, inheritedACLSet: true, deadProperties: true, deadValuesSent: req != nil}
 	}
 	custom := req.selected().custom
 	names := make([]store.QName, len(custom))
@@ -83,6 +88,7 @@ func decorationMaskFor(req *propfindRequest) propDecorationMask {
 		acl:                     req.Prop.ACLProp != nil,
 		currentUserPrivilegeSet: req.Prop.CurrentUserPrivilegeSet != nil,
 		owner:                   req.Prop.Owner != nil || req.Prop.ACLProp != nil,
+		inheritedACLSet:         req.Prop.InheritedACLSet != nil,
 		deadProperties:          len(names) > 0,
 		deadNames:               names,
 		deadSelected:            true,
@@ -289,17 +295,19 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 	p.PrincipalCollectionSet = &hrefListProp{Href: []string{principalPrefix + "/"}}
 	p.Group = &hrefProp{}
 	p.ACLRestrictions = &aclRestrictionsProp{NoInvert: &struct{}{}}
-	p.InheritedACLSet = &hrefListProp{}
 	inheritedACLPath := inheritedACLSourcePath(resourcePath)
 	var inheritedEntries []store.ACLEntry
-	if inheritedACLPath != "" && h.hasACLStore() {
-		var err error
-		inheritedEntries, err = h.aclEntriesForResource(ctx, inheritedACLPath)
-		if err != nil {
-			return err
-		}
-		if len(inheritedEntries) != 0 {
-			p.InheritedACLSet.Href = []string{ensureCollectionHref(inheritedACLPath)}
+	if mask.inheritedACLSet || mask.acl {
+		p.InheritedACLSet = &hrefListProp{}
+		if inheritedACLPath != "" && h.hasACLStore() {
+			var err error
+			inheritedEntries, err = h.aclEntriesForResource(ctx, inheritedACLPath)
+			if err != nil {
+				return err
+			}
+			if len(inheritedEntries) != 0 {
+				p.InheritedACLSet.Href = []string{ensureCollectionHref(inheritedACLPath)}
+			}
 		}
 	}
 	if strings.HasPrefix(cleanDAVPath(resourcePath), principalPrefix+"/") {

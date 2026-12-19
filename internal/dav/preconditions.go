@@ -480,12 +480,9 @@ type ifHeaderEvaluator struct {
 	// requestPath is the Request-URI's canonical path, read on first use.
 	requestPath *string
 	states      map[string]ifResourceState
-	// birthday is the birthday calendar's source and the events generated
-	// from it, each read on first use, the source first.
-	birthday       *store.AddressBooksState
-	birthdayRead   bool
-	birthdayEvents []store.Event
-	eventsRead     bool
+	// birthday is the birthday calendar's source, read on first use.
+	birthday     *store.AddressBooksState
+	birthdayRead bool
 }
 
 // stateOf reads the state of the resource tag names, or for no tag the
@@ -775,9 +772,8 @@ func (e *ifHeaderEvaluator) birthdaySource() (*store.AddressBooksState, error) {
 }
 
 // birthdayValidators is the state of the birthday calendar, or of its member
-// at resourcePath, generated from the source birthdaySource read: the
-// collection's version is that source's, and its members are generated once
-// for all the members the header names.
+// at resourcePath: the collection's version is the source birthdaySource
+// read, and a member is read alone (birthdayEvent), as a GET of it is.
 func (e *ifHeaderEvaluator) birthdayValidators(resourcePath, canonicalPath string) (resourceValidators, error) {
 	ctx := e.r.Context()
 	user, _ := auth.UserFromContext(ctx)
@@ -791,18 +787,11 @@ func (e *ifHeaderEvaluator) birthdayValidators(resourcePath, canonicalPath strin
 	if err != nil {
 		return refusedValidators(err)
 	}
-	if !e.eventsRead {
-		if e.birthdayEvents, err = e.h.generateBirthdayEvents(ctx, user.ID); err != nil {
-			return resourceValidators{}, err
-		}
-		e.eventsRead = true
+	event, err := e.h.birthdayEvent(ctx, user, resourceName)
+	if err != nil {
+		return resourceValidators{}, err
 	}
-	for i := range e.birthdayEvents {
-		if e.birthdayEvents[i].UID == resourceName {
-			return eventValidators(&e.birthdayEvents[i]), nil
-		}
-	}
-	return resourceValidators{}, nil
+	return eventValidators(event), nil
 }
 
 // taggedTarget parses a resolved tag the way the dispatcher parses a

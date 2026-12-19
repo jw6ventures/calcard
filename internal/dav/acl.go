@@ -876,6 +876,47 @@ func (h *DavServer) aclGuard(ctx context.Context, user *store.User, resourcePath
 	return store.NewACLGuard(guardedPaths, entries), nil
 }
 
+// calendarMemberWriteGuard is aclGuard for a write of cleanPath, a member of
+// calendar calendarID. The guard reads the calendar's row to find its owner,
+// and the write's privilege decision then reads user's stored access to the
+// calendar (storedCalendarAccess). For the owner that access is what
+// GetAccessible derives from the row alone, so it is taken from the row the
+// guard read (memoizeOwnerCalendarAccess) instead of read again. Anyone
+// else's access depends on the ACL, and is still read after the guard has
+// pinned the entries the decision is checked against.
+func (h *DavServer) calendarMemberWriteGuard(ctx context.Context, user *store.User, calendarID int64, cleanPath string) (*store.ACLGuard, error) {
+	guard, err := h.aclGuard(ctx, user, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	memoizeOwnerCalendarAccess(ctx, user, calendarID)
+	return guard, nil
+}
+
+// memoizeOwnerCalendarAccess records user's stored access to calendarID as
+// Calendars.GetAccessible answers it for the calendar's owner: the row,
+// unshared, the owner's email beside it, and every privilege. It records
+// nothing until the request has read the row, nor for a user the row does not
+// name as owner.
+func memoizeOwnerCalendarAccess(ctx context.Context, user *store.User, calendarID int64) {
+	state := davRequestStateFromContext(ctx)
+	calendar, read := state.calendar(calendarID)
+	if !read || user == nil || calendar.UserID != user.ID {
+		return
+	}
+	key := calendarAccessKey{calendarID: calendarID, userID: user.ID}
+	if _, memoized := state.memoizedCalendarAccess(key); memoized {
+		return
+	}
+	state.memoizeCalendarAccess(key, &store.CalendarAccess{
+		Calendar:           *calendar,
+		OwnerEmail:         user.PrimaryEmail,
+		Editor:             true,
+		Privileges:         store.FullCalendarPrivileges(),
+		PrivilegesResolved: true,
+	})
+}
+
 func isProtectedVirtualDAVRoot(resourcePath string) bool {
 	return isDAVRootPath(cleanDAVPath(resourcePath))
 }

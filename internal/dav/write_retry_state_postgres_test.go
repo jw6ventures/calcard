@@ -13,9 +13,9 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-// contactReadMutation is eventReadMutation for contacts: mutate runs on every
-// GetByResourceName that finds a contact, after the read, so the caller keeps
-// the state it read while the store moves on.
+// contactReadMutation is eventReadMutation for contacts: mutate runs after
+// every read that finds a contact, with its body or without it, so the caller
+// keeps the state it read while the store moves on.
 type contactReadMutation struct {
 	store.ContactRepository
 	mutate func(*store.Contact) error
@@ -25,12 +25,29 @@ type contactReadMutation struct {
 func (r *contactReadMutation) GetByResourceName(ctx context.Context, addressBookID int64, name string) (*store.Contact, error) {
 	contact, err := r.ContactRepository.GetByResourceName(ctx, addressBookID, name)
 	if err == nil && contact != nil {
-		r.calls++
-		if err := r.mutate(contact); err != nil {
+		if err := r.found(contact); err != nil {
 			return nil, err
 		}
 	}
 	return contact, err
+}
+
+func (r *contactReadMutation) ListMetadataByResourceNames(ctx context.Context, addressBookID int64, names []string) ([]store.Contact, error) {
+	contacts, err := r.ContactRepository.ListMetadataByResourceNames(ctx, addressBookID, names)
+	for i := range contacts {
+		if err == nil {
+			err = r.found(&contacts[i])
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return contacts, nil
+}
+
+func (r *contactReadMutation) found(contact *store.Contact) error {
+	r.calls++
+	return r.mutate(contact)
 }
 
 // retryDomain is what a write-retry test needs of calendar or address book

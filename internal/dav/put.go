@@ -158,7 +158,7 @@ func readPutBody(w http.ResponseWriter, r *http.Request, domain davPathDomain) (
 }
 
 func (h *DavServer) putCalendarObject(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, resourceUID, cleanPath string) {
-	aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
+	aclGuard, err := h.calendarMemberWriteGuard(r.Context(), user, calendarID, cleanPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
@@ -312,7 +312,7 @@ func (h *DavServer) retryCalendarPut(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	req.resourceName = resourceName
-	currentACL, err := h.aclGuard(r.Context(), user, req.cleanPath)
+	currentACL, err := h.calendarMemberWriteGuard(r.Context(), user, req.calendarID, req.cleanPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
@@ -416,8 +416,13 @@ func calendarObjectPrecondition(r *http.Request) store.CalendarObjectPreconditio
 	return precondition
 }
 
+// authorizeCalendarObjectTarget decides whether user may write the calendar
+// object at cleanPath, answering the request itself when it may not. It
+// returns the calendar loaded for the write and the event the write would
+// replace, read without its body: the write is decided on the event's
+// identity and validators (store.CalendarObjectStateOf) and replaces the body.
 func (h *DavServer) authorizeCalendarObjectTarget(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, resourceName, cleanPath string) (*store.CalendarAccess, *store.Event, bool) {
-	existing, err := h.store.Events.GetByResourceName(r.Context(), calendarID, resourceName)
+	existing, err := memberReadWithoutBody(h.store.Events.ListMetadataByResourceNames(r.Context(), calendarID, []string{resourceName}))
 	if err != nil {
 		writeServerFailure(w, err, "failed to load event")
 		return nil, nil, false
@@ -547,7 +552,8 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 // authorizeContactObjectTarget decides whether user may write the contact at
 // cleanPath, answering the request itself when it may not. It returns the ACL
 // state the decision read, for the write to re-check, and the contact the
-// write would replace.
+// write would replace, read without its body, which
+// store.ContactDAVResourceState pins by the contact's identity and validators.
 func (h *DavServer) authorizeContactObjectTarget(w http.ResponseWriter, r *http.Request, user *store.User, addressBookID int64, resourceName, cleanPath string) (*store.ACLGuard, *store.Contact, bool) {
 	aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
 	if err != nil {
@@ -559,7 +565,7 @@ func (h *DavServer) authorizeContactObjectTarget(w http.ResponseWriter, r *http.
 		writeResolutionError(w, err, "failed to load address book")
 		return nil, nil, false
 	}
-	existing, err := h.store.Contacts.GetByResourceName(r.Context(), addressBookID, resourceName)
+	existing, err := memberReadWithoutBody(h.store.Contacts.ListMetadataByResourceNames(r.Context(), addressBookID, []string{resourceName}))
 	if err != nil {
 		writeServerFailure(w, err, "failed to load contact")
 		return nil, nil, false
@@ -572,6 +578,16 @@ func (h *DavServer) authorizeContactObjectTarget(w http.ResponseWriter, r *http.
 		return nil, nil, false
 	}
 	return aclGuard, existing, true
+}
+
+// memberReadWithoutBody is the member a metadata read by one resource name
+// returned, or nil for none: a name addresses at most one member of a
+// collection.
+func memberReadWithoutBody[T any](members []T, err error) (*T, error) {
+	if err != nil || len(members) == 0 {
+		return nil, err
+	}
+	return &members[0], nil
 }
 
 // objectWriteRefusal is the refusal a write of the object at cleanPath meets,

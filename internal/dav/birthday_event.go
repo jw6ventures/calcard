@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -26,21 +29,45 @@ func (h *DavServer) generateBirthdayEvents(ctx context.Context, userID int64) ([
 	return events, nil
 }
 
-// birthdayEvent is the generated birthday event whose UID is uid, or nil.
+// birthdayEvent is the generated birthday event whose UID is uid, or nil. It
+// generates that one event, from the contact the name identifies.
 func (h *DavServer) birthdayEvent(ctx context.Context, user *store.User, uid string) (*store.Event, error) {
 	if user == nil {
 		return nil, nil
 	}
-	events, err := h.generateBirthdayEvents(ctx, user.ID)
-	if err != nil {
+	contact, err := h.birthdayEventContact(ctx, user.ID, uid)
+	if err != nil || contact == nil {
 		return nil, err
 	}
-	for i := range events {
-		if events[i].UID == uid {
-			return &events[i], nil
-		}
+	event, ok := birthdayEventFor(*contact, birthdayGenerationYear())
+	if !ok {
+		return nil, nil
 	}
-	return nil, nil
+	return &event, nil
+}
+
+// birthdayEventContact is the contact the collection generates the event
+// named name from, or nil when it generates none by that name.
+//
+// A single member is read alone and is not subject to the row budget that
+// bounds listing the collection, as no member read of a stored collection is.
+// The listing joins only books the user owns, so the book must be one, and it
+// holds the contact by its UID.
+func (h *DavServer) birthdayEventContact(ctx context.Context, userID int64, name string) (*store.Contact, error) {
+	bookID, contactUID, named := parseBirthdayEventUID(name)
+	// PostgreSQL text holds no NUL or invalid UTF-8, so no stored contact has such a UID.
+	if !named || !utf8.ValidString(contactUID) || strings.ContainsRune(contactUID, 0) {
+		return nil, nil
+	}
+	// A store with no address books behind it generates nothing, as readBirthdaySource reads it.
+	if h.store.AddressBooks == nil {
+		return nil, nil
+	}
+	book, err := h.store.AddressBooks.GetByID(ctx, bookID)
+	if err != nil || book == nil || book.UserID != userID {
+		return nil, err
+	}
+	return h.store.Contacts.GetByUID(ctx, bookID, contactUID)
 }
 
 // birthdayEventFor generates the birthday event of contact c in currentYear,
@@ -128,6 +155,35 @@ func birthdayEventFor(c store.Contact, currentYear int) (store.Event, bool) {
 // more (calendarObjectHref), which a request path decodes back to it.
 func birthdayEventUID(addressBookID int64, contactUID string) string {
 	return fmt.Sprintf("birthday-%d-%s@calcard", addressBookID, strings.ReplaceAll(icalSafeUID(contactUID), "/", "%2F"))
+}
+
+// parseBirthdayEventUID is the address book ID and contact UID that
+// birthdayEventUID spells as name, reporting false for a name it never spells.
+// Only that one spelling is accepted, so a name identifies at most one contact
+// -- the one whose generated event carries it.
+func parseBirthdayEventUID(name string) (int64, string, bool) {
+	rest, ok := strings.CutPrefix(name, "birthday-")
+	if !ok {
+		return 0, "", false
+	}
+	rest, ok = strings.CutSuffix(rest, "@calcard")
+	if !ok || rest == "" {
+		return 0, "", false
+	}
+	// The book ID is decimal, so the first '-' past its sign ends it.
+	sep := strings.IndexByte(rest[1:], '-') + 1
+	if sep == 0 {
+		return 0, "", false
+	}
+	bookID, err := strconv.ParseInt(rest[:sep], 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	contactUID, err := url.PathUnescape(rest[sep+1:])
+	if err != nil || birthdayEventUID(bookID, contactUID) != name {
+		return 0, "", false
+	}
+	return bookID, contactUID, true
 }
 
 // birthdayNoYearStartYear anchors the DTSTART of a year-less birthday. It is a

@@ -14,17 +14,21 @@ import (
 type fakeEventRepo struct {
 	// ignoreFilter drops the time-range narrowing the PostgreSQL predicates
 	// apply, so a test can compare the pushdown path against a full scan.
-	ignoreFilter             bool
-	events                   map[string]*store.Event
-	deleted                  []string
-	copyErr                  error
-	moveErr                  error
-	upsertErr                error
-	getByUIDErr              error
-	getByUIDErrKey           string
-	getByResourceNameErr     error
-	getByResourceNameKey     string
-	resourceLookupSequence   []*store.Event
+	ignoreFilter           bool
+	events                 map[string]*store.Event
+	deleted                []string
+	copyErr                error
+	moveErr                error
+	upsertErr              error
+	getByUIDErr            error
+	getByUIDErrKey         string
+	getByResourceNameErr   error
+	getByResourceNameKey   string
+	resourceLookupSequence []*store.Event
+	// metadataLookupSequence, while not empty, answers
+	// ListMetadataByResourceNames in order in place of the stored events, a
+	// nil entry as no event stored under the names.
+	metadataLookupSequence   []*store.Event
 	uidLookupSequence        []*store.Event
 	resourceLookupCount      int
 	upsertCalls              int
@@ -120,6 +124,12 @@ func (f *fakeEventRepo) ReadBodies(ctx context.Context, calendarID int64, ids []
 
 func (f *fakeEventRepo) ListMetadataByResourceNames(ctx context.Context, calendarID int64, resourceNames []string) ([]store.Event, error) {
 	f.metadataLookupCount++
+	if event, ok := nextScriptedLookup(&f.metadataLookupSequence); ok {
+		if event == nil {
+			return []store.Event{}, nil
+		}
+		return fakeEventMetadata([]store.Event{*event}), nil
+	}
 	if f.listByResourceNamesErr != nil {
 		return nil, f.listByResourceNamesErr
 	}

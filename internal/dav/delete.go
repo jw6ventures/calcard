@@ -183,7 +183,7 @@ func collectionRebound(w http.ResponseWriter, bound *int64, collectionID int64) 
 // deleteCalendarObject answers a DELETE of the calendar object stored as uid
 // in calendarID.
 func (h *DavServer) deleteCalendarObject(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, uid, cleanPath string, retries int) {
-	aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
+	aclGuard, err := h.calendarMemberWriteGuard(r.Context(), user, calendarID, cleanPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
