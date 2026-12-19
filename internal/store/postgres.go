@@ -226,6 +226,48 @@ func calendarObjectACLAnyAccessExpr(userParam string) string {
        )`
 }
 
+// aclGrantedCollectionIDsExpr selects, for each grant entry naming the user,
+// the id of the collection whose own ACL path, collectionPrefix || id::text,
+// the entry is stored at, and NULL for an entry stored anywhere else. The cast
+// is guarded so that no stored path can fail the statement: every bigint's text
+// form passes the guards. A tail with leading zeros yields an id whose path it
+// is not; callers only narrow candidates with these ids and leave the decision
+// to the ACL predicates, which compare the full path.
+func aclGrantedCollectionIDsExpr(collectionPrefix, userParam string) string {
+	tail := "substr(g.resource_path, " + strconv.Itoa(len(collectionPrefix)+1) + ")"
+	return `SELECT CASE
+                      WHEN g.resource_path !~ '^` + collectionPrefix + `-?[0-9]{1,19}$' THEN NULL
+                      WHEN ` + tail + `::numeric BETWEEN -9223372036854775808 AND 9223372036854775807 THEN ` + tail + `::bigint
+                  END
+           FROM acl_entries g
+           WHERE g.principal_href IN ` + aclPrincipalListExpr(userParam) + `
+             AND g.is_grant = TRUE`
+}
+
+// calendarObjectGrantedEventsExpr selects column of the events (aliased ge)
+// that a grant entry naming the user is stored at, by their object_acl_path.
+func calendarObjectGrantedEventsExpr(column, userParam string) string {
+	return `SELECT ` + column + `
+           FROM acl_entries g
+           JOIN events ge ON ge.object_acl_path = g.resource_path
+           WHERE g.principal_href IN ` + aclPrincipalListExpr(userParam) + `
+             AND g.is_grant = TRUE`
+}
+
+// sharedCalendarCandidateIDsExpr selects the ids of every calendar on which
+// calendarACLAnyAccessExpr, calendarObjectACLAnyAccessExpr or
+// calendarEventACLAllowsWithCollectionFallbackExpr can hold for the user, and
+// possibly of others. Each predicate reads only entries naming one of the
+// user's principal hrefs and holds only through a grant among them, stored at
+// the calendar's own path or at the object_acl_path of one of its events. A
+// listing that narrows to these ids before the predicates decide reads the
+// calendars the user's entries name instead of every tenant's.
+func sharedCalendarCandidateIDsExpr(userParam string) string {
+	return aclGrantedCollectionIDsExpr("/dav/calendars/", userParam) + `
+           UNION ALL
+           ` + calendarObjectGrantedEventsExpr("ge.calendar_id", userParam)
+}
+
 func (r *calendarRepo) ListByUser(ctx context.Context, userID int64) ([]Calendar, error) {
 	const q = `SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE user_id=$1 ORDER BY created_at`
 	defer observeDB(ctx, "calendars.list_by_user")()
@@ -275,8 +317,7 @@ func (r *calendarRepo) GetByID(ctx context.Context, id int64) (*Calendar, error)
 	return &c, nil
 }
 
-func (r *calendarRepo) ListAccessible(ctx context.Context, userID int64) ([]CalendarAccess, error) {
-	q := `
+var listAccessibleCalendarsQuery = `
 SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
        u.primary_email as owner_email,
        CASE WHEN c.user_id = $1 THEN FALSE ELSE TRUE END as shared,
@@ -289,16 +330,25 @@ SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.tim
 		CASE WHEN c.user_id = $1 THEN TRUE ELSE ` + calendarACLBooleanExpr("$1", "unbind", "write", "all") + ` END as can_unbind
 FROM calendars c
 JOIN users u ON u.id = c.user_id
-WHERE c.user_id = $1
-   OR (
-       c.user_id <> $1
-       AND (` + calendarACLAnyAccessExpr("$1") + `
-            OR ` + calendarObjectACLAnyAccessExpr("$1") + `)
-   )
+WHERE c.id IN (
+          SELECT owned.id FROM calendars owned WHERE owned.user_id = $1
+          UNION ALL
+          ` + sharedCalendarCandidateIDsExpr("$1") + `
+      )
+  AND (
+      c.user_id = $1
+      OR (
+          c.user_id <> $1
+          AND (` + calendarACLAnyAccessExpr("$1") + `
+               OR ` + calendarObjectACLAnyAccessExpr("$1") + `)
+      )
+  )
 ORDER BY shared, name
 `
+
+func (r *calendarRepo) ListAccessible(ctx context.Context, userID int64) ([]CalendarAccess, error) {
 	defer observeDB(ctx, "calendars.list_accessible")()
-	rows, err := r.pool.QueryContext(ctx, q, userID)
+	rows, err := r.pool.QueryContext(ctx, listAccessibleCalendarsQuery, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -910,18 +960,51 @@ func (r *eventRepo) ListForCalendarPaginated(ctx context.Context, calendarID int
 	}, nil
 }
 
+// ListRecentByUser walks each calendar the user owns or holds a collection
+// grant on newest first along idx_events_change_stream, at most limit readable
+// events each, adds the events reachable through their own grant entries, and
+// keeps the newest limit of those: every event the access predicate admits is
+// in one of the two sets, so the newest limit of them are too. Events modified
+// at the same instant are ordered by id, newest first, so a larger limit
+// extends a smaller one.
 func (r *eventRepo) ListRecentByUser(ctx context.Context, userID int64, limit int) ([]Event, error) {
+	readable := `c.user_id = $1
+                   OR (
+                       c.user_id <> $1
+                       AND ` + calendarEventACLAllowsWithCollectionFallbackExpr("$1", "read", "all") + `
+                   )`
 	q := `
 SELECT e.id, e.calendar_id, e.uid, e.resource_name, e.raw_ical, e.etag, e.summary, e.description, e.location, e.dtstart, e.dtend, e.all_day, e.last_modified
-FROM events e
-JOIN calendars c ON c.id = e.calendar_id
-WHERE c.user_id = $1
-   OR (
-       c.user_id <> $1
-       AND ` + calendarEventACLAllowsWithCollectionFallbackExpr("$1", "read", "all") + `
-   )
-ORDER BY e.last_modified DESC
-LIMIT $2
+FROM (
+    SELECT candidate.id, candidate.last_modified
+    FROM (
+        SELECT recent.id, recent.last_modified
+        FROM calendars c
+        CROSS JOIN LATERAL (
+            SELECT e.id, e.last_modified
+            FROM events e
+            WHERE e.calendar_id = c.id
+              AND (` + readable + `)
+            ORDER BY e.last_modified DESC, e.id DESC
+            LIMIT $2
+        ) recent
+        WHERE c.id IN (
+                  SELECT owned.id FROM calendars owned WHERE owned.user_id = $1
+                  UNION ALL
+                  ` + aclGrantedCollectionIDsExpr("/dav/calendars/", "$1") + `
+              )
+        UNION
+        SELECT e.id, e.last_modified
+        FROM events e
+        JOIN calendars c ON c.id = e.calendar_id
+        WHERE e.id IN (` + calendarObjectGrantedEventsExpr("ge.id", "$1") + `)
+          AND (` + readable + `)
+    ) candidate
+    ORDER BY candidate.last_modified DESC, candidate.id DESC
+    LIMIT $2
+) newest
+JOIN events e ON e.id = newest.id
+ORDER BY e.last_modified DESC, e.id DESC
 `
 	defer observeDB(ctx, "events.list_recent_by_user")()
 	rows, err := r.pool.QueryContext(ctx, q, userID, limit)
@@ -1171,22 +1254,35 @@ func (r *addressBookRepo) ListAccessible(ctx context.Context, userID int64) ([]A
 	q := `
 SELECT b.id, b.user_id, b.name, b.display_name, b.description, b.ctag, b.created_at, b.updated_at
 FROM address_books b
-WHERE b.user_id=$1
-   OR (
-       b.user_id<>$1
-       AND (
-           ` + addressBookACLBooleanExpr("$1", "read", "all") + `
-           OR EXISTS (
-               SELECT 1
-               FROM acl_entries g0
-               JOIN contacts c ON c.address_book_id=b.id AND c.object_acl_path=g0.resource_path
-               WHERE g0.principal_href IN ` + aclPrincipalListExpr("$1") + `
-                 AND g0.is_grant=TRUE
-                 AND g0.privilege IN ('read', 'all')
-                 AND ` + contactACLBooleanExpr("$1", "read", "all") + `
-           )
-       )
-   )
+WHERE b.id IN (
+          SELECT owned.id FROM address_books owned WHERE owned.user_id = $1
+          UNION ALL
+          ` + aclGrantedCollectionIDsExpr("/dav/addressbooks/", "$1") + `
+          UNION ALL
+          SELECT gc.address_book_id
+          FROM acl_entries g
+          JOIN contacts gc ON gc.object_acl_path = g.resource_path
+          WHERE g.principal_href IN ` + aclPrincipalListExpr("$1") + `
+            AND g.is_grant = TRUE
+      )
+  AND (
+      b.user_id=$1
+      OR (
+          b.user_id<>$1
+          AND (
+              ` + addressBookACLBooleanExpr("$1", "read", "all") + `
+              OR EXISTS (
+                  SELECT 1
+                  FROM acl_entries g0
+                  JOIN contacts c ON c.address_book_id=b.id AND c.object_acl_path=g0.resource_path
+                  WHERE g0.principal_href IN ` + aclPrincipalListExpr("$1") + `
+                    AND g0.is_grant=TRUE
+                    AND g0.privilege IN ('read', 'all')
+                    AND ` + contactACLBooleanExpr("$1", "read", "all") + `
+              )
+          )
+      )
+  )
 ORDER BY (b.user_id<>$1), COALESCE(b.display_name, b.name)`
 	defer observeDB(ctx, "address_books.list_accessible")()
 	rows, err := r.pool.QueryContext(ctx, q, userID)

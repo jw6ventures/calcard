@@ -325,7 +325,7 @@ func TestCalendarAccessibleReposIncludeReadFreeBusyOnlyCalendars(t *testing.T) {
 	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.user_id = \$1.*read-free-busy.*ORDER BY shared, name`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id IN \(\s*SELECT owned.id FROM calendars owned WHERE owned.user_id = \$1.*read-free-busy.*ORDER BY shared, name`).
 		WithArgs(int64(4)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
 			AddRow(int64(7), int64(9), "Busy Only", nil, nil, nil, nil, nil, nil, int64(5), now, now, "owner@example.com", true, false, true, false, false, false, false, false))
@@ -381,7 +381,7 @@ func TestCalendarAccessibleReposIncludeBindOnlyCalendars(t *testing.T) {
 	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.user_id = \$1.*bind.*ORDER BY shared, name`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id IN \(\s*SELECT owned.id FROM calendars owned WHERE owned.user_id = \$1.*bind.*ORDER BY shared, name`).
 		WithArgs(int64(4)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
 			AddRow(int64(8), int64(9), "Inbox", nil, nil, nil, nil, nil, nil, int64(6), now, now, "owner@example.com", true, false, false, false, false, false, true, false))
@@ -798,7 +798,7 @@ func TestEventAndAddressBookListQueries(t *testing.T) {
 		t.Fatalf("ListForCalendarPageAfter(limit 0) = %#v", emptyPage)
 	}
 
-	mock.ExpectQuery(`(?s)SELECT e.id, e.calendar_id, e.uid, e.resource_name, e.raw_ical, e.etag, e.summary, e.description, e.location, e.dtstart, e.dtend, e.all_day, e.last_modified.*FROM events e.*acl_entries.*ORDER BY e.last_modified DESC.*LIMIT \$2`).
+	mock.ExpectQuery(`(?s)SELECT e.id, e.calendar_id, e.uid, e.resource_name, e.raw_ical, e.etag, e.summary, e.description, e.location, e.dtstart, e.dtend, e.all_day, e.last_modified.*FROM calendars c\s+CROSS JOIN LATERAL.*FROM events e.*ORDER BY e.last_modified DESC, e.id DESC\s+LIMIT \$2.*JOIN events ge ON ge.object_acl_path = g.resource_path.*LIMIT \$2.*ORDER BY e.last_modified DESC, e.id DESC`).
 		WithArgs(int64(4), 2).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "calendar_id", "uid", "resource_name", "raw_ical", "etag", "summary", "description", "location", "dtstart", "dtend", "all_day", "last_modified"}).
 			AddRow(int64(3), int64(8), "uid-3", "uid-3.ics", "BEGIN:VCALENDAR", "etag-3", nil, nil, nil, nil, nil, false, now))
