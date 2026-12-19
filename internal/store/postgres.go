@@ -3263,11 +3263,20 @@ type aclTouchedMembers struct {
 }
 
 // touchCalendarACLStateTx stamps the touched members of the calendar with
-// their triggers leaving its row alone, then moves its CTag once. The move has
-// to come last: each stamp is kept past the sync token the calendar held when
-// the member was written, so only a token taken after every member write is
-// past every stamp.
+// their triggers leaving its row alone, then moves its CTag once. It holds the
+// calendar's row before the first stamp, as every member write does
+// (lockCollectionRowsTx), so no other write moves the sync token between a
+// stamp and the commit. The move has to come last: each stamp is kept past the
+// sync token the calendar held when the member was written, so only a token
+// taken after every member write is past every stamp. An ACL whose calendar is
+// gone, or never existed, has nothing to touch.
 func touchCalendarACLStateTx(ctx context.Context, tx *sql.Tx, calendarID int64, members *aclTouchedMembers) error {
+	if err := lockCollectionRowsTx(ctx, tx, "calendars", calendarID); err != nil {
+		if errors.Is(err, ErrResourceStateChanged) {
+			return nil
+		}
+		return err
+	}
 	if err := deferCalendarCTagTx(ctx, tx, calendarID, func() error {
 		return touchACLMembersTx(ctx, tx, "events", "calendar_id", calendarID, members)
 	}); err != nil {
@@ -3280,6 +3289,12 @@ func touchCalendarACLStateTx(ctx context.Context, tx *sql.Tx, calendarID int64, 
 // touchAddressBookACLStateTx is touchCalendarACLStateTx for the contacts of
 // an address book.
 func touchAddressBookACLStateTx(ctx context.Context, tx *sql.Tx, addressBookID int64, members *aclTouchedMembers) error {
+	if err := lockCollectionRowsTx(ctx, tx, "address_books", addressBookID); err != nil {
+		if errors.Is(err, ErrResourceStateChanged) {
+			return nil
+		}
+		return err
+	}
 	if err := deferAddressBookCTagTx(ctx, tx, addressBookID, func() error {
 		return touchACLMembersTx(ctx, tx, "contacts", "address_book_id", addressBookID, members)
 	}); err != nil {

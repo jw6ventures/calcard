@@ -38,7 +38,9 @@ const (
 // that write and not the batch. A batch of more than MaxContactObjectBatch
 // writes is refused with ErrContactBatchTooLarge. Every write gets what
 // PutContactObject gives it: the lock, ACL and state preconditions checked under lock, and the
-// CTag, ETag and sync stamps the database assigns. The identity locks of the
+// CTag step, ETag and sync stamp the database assigns, the CTag steps of a
+// batch taken together after its writes where they can be
+// (writeAdmittedContactObjectsTx). The identity locks of the
 // whole batch are taken in sorted order before the collection row, as a DAV
 // write takes its own, so a batch cannot deadlock with one.
 //
@@ -128,18 +130,50 @@ func (s *Store) PutContactObjects(ctx context.Context, writes []ContactObjectWri
 	}
 
 	if len(admitted) > 0 {
-		if _, err := tx.ExecContext(ctx, contactBatchSavepoint); err != nil {
+		if err := writeAdmittedContactObjectsTx(ctx, tx, batch, admitted, rows, outcomes); err != nil {
 			return nil, err
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return outcomes, nil
+}
+
+// writeAdmittedContactObjectsTx writes the admitted writes of batch and
+// reports each in outcomes. The contacts' triggers leave the book's row alone
+// and moveContactBatchCTagTx moves it once, after them all, unless a write
+// relies on the state of a resource: that state may be the book's version,
+// which such a write meets as each write before it moved it, so the triggers
+// move the row as they do for a write alone.
+func writeAdmittedContactObjectsTx(ctx context.Context, tx *sql.Tx, batch []ContactObjectWrite, admitted []int, rows *contactBatchRows, outcomes []ContactObjectOutcome) error {
+	write := func() error { return writeContactBatchTx(ctx, tx, batch, admitted, rows, outcomes) }
+	if slices.ContainsFunc(admitted, func(i int) bool { return reliesOnResourceState(batch[i].LockPreconditions) }) {
+		return write()
+	}
+	addressBookID := batch[admitted[0]].AddressBookID
+	// The deferral is set before the batch savepoint is first established: a
+	// setting made under the savepoint would be undone by rolling back to it.
+	if err := deferAddressBookCTagTx(ctx, tx, addressBookID, write); err != nil {
+		return err
+	}
+	return moveContactBatchCTagTx(ctx, tx, addressBookID, outcomes)
+}
+
+// writeContactBatchTx writes the admitted writes of batch, each under the
+// batch savepoint, and reports each in outcomes.
+func writeContactBatchTx(ctx context.Context, tx *sql.Tx, batch []ContactObjectWrite, admitted []int, rows *contactBatchRows, outcomes []ContactObjectOutcome) error {
+	if _, err := tx.ExecContext(ctx, contactBatchSavepoint); err != nil {
+		return err
+	}
 	pending, err := createIndependentContactObjectsTx(ctx, tx, batch, admitted, rows, outcomes)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, i := range pending {
 		refusal, err := contactWriteStateRefusalTx(ctx, tx, batch[i])
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if refusal != nil {
 			outcomes[i].Err = refusal
@@ -154,27 +188,39 @@ func (s *Store) PutContactObjects(ctx context.Context, writes []ContactObjectWri
 			// the transaction until it commits, so the batch's size, not this
 			// statement, bounds how many a transaction holds.
 			if _, err := tx.ExecContext(ctx, contactBatchRelease+"; "+contactBatchSavepoint); err != nil {
-				return nil, err
+				return err
 			}
 			continue
 		}
 		if !isContactBatchRefusal(err) {
-			return nil, err
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, contactBatchRollback); err != nil {
-			return nil, err
+			return err
 		}
 		outcomes[i] = ContactObjectOutcome{Result: result, Err: err}
 	}
-	if len(admitted) > 0 {
-		if _, err := tx.ExecContext(ctx, contactBatchRelease); err != nil {
-			return nil, err
+	_, err = tx.ExecContext(ctx, contactBatchRelease)
+	return err
+}
+
+// moveContactBatchCTagTx moves the CTag of the address book a batch wrote, its
+// contact triggers deferred, as far as the contacts it stored would have one
+// by one. The move has to follow them: each contact was stamped past the sync
+// token the book held when it was written, and the update moves the token
+// past every stamp. A batch that stored nothing leaves the book alone.
+func moveContactBatchCTagTx(ctx context.Context, tx *sql.Tx, addressBookID int64, outcomes []ContactObjectOutcome) error {
+	written := 0
+	for _, outcome := range outcomes {
+		if outcome.Err == nil {
+			written++
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	if written == 0 {
+		return nil
 	}
-	return outcomes, nil
+	_, err := tx.ExecContext(ctx, `UPDATE address_books SET ctag = ctag + $2 WHERE id = $1`, addressBookID, written)
+	return err
 }
 
 // contactWriteStateRefusalTx checks the state pins and the ACL guard of write
@@ -224,9 +270,8 @@ func lockContactWritesTx(ctx context.Context, tx *sql.Tx, addressBookID int64, s
 // them once is what selecting them write by write
 // would find because the batch holds its address book's row before it
 // selects: every contact writer locks that row before it writes a contact
-// (lockCollectionRowsTx, lockRepositoryCollectionsTx), and every change of a
-// contact row moves the book's CTag through the trigger's UPDATE of
-// address_books, which waits for the same lock. No other transaction changes a
+// (lockCollectionRowsTx, lockRepositoryCollectionsTx), and the rows it selects
+// stay locked until it commits. No other transaction changes a
 // contact of the book until the batch commits.
 type contactBatchRows struct {
 	byName map[string]*Contact
@@ -291,8 +336,8 @@ func (r *contactBatchRows) record(contact *Contact) {
 // by state the writes before it in the batch do not change (see
 // independentContactCreates), so creating it ahead of them is what writing
 // them in order would do; its ACL guard is checked here, where it is written.
-// Each created row still moves the CTag and takes its own sync stamp through
-// the contacts triggers. When the statement fails or a row of it conflicts,
+// Each created row takes its own sync stamp through the contacts triggers, and
+// its CTag step from moveContactBatchCTagTx. When the statement fails or a row of it conflicts,
 // it is rolled back to the savepoint and every write it held is left to be
 // written one at a time, which refuses each write that cannot be stored for
 // its own reason and keeps the others. The statement takes one subtransaction

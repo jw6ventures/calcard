@@ -518,6 +518,7 @@ func TestSetACLAndStateTakesOneOrderedLockSet(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at) VALUES ($1, $2, $3, $4, $5, $6)`)).
 				WithArgs(resourcePath, "/dav/principals/2/", true, "read", 0, sqlmock.AnyArg()).
 				WillReturnResult(sqlmock.NewResult(1, 1))
+			expectCollectionRowLock(mock, "address_books", addressBookID)
 			mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('calcard.defer_address_book_ctag', $1::bigint::text, true)`)).
 				WithArgs(addressBookID).
 				WillReturnResult(sqlmock.NewResult(0, 1))
@@ -577,6 +578,7 @@ func TestRevokePrincipalGrantsTouchesMembersInOneBatch(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM acl_entries WHERE`)).
 		WithArgs(principals, collectionPath, `/dav/calendars/4/%`, privileges).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	expectCollectionRowLock(mock, "calendars", 4)
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('calcard.defer_calendar_ctag', $1::bigint::text, true)`)).
 		WithArgs(int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
