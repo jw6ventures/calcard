@@ -3277,15 +3277,16 @@ func touchCalendarACLStateTx(ctx context.Context, tx *sql.Tx, calendarID int64, 
 	return err
 }
 
-// touchAddressBookACLStateTx moves the address book's CTag, then stamps its
-// touched members. The contacts trigger cannot defer its CTag move, so each
-// stamped member moves the book's row again, which also leaves the book's sync
-// token past every stamp.
+// touchAddressBookACLStateTx is touchCalendarACLStateTx for the contacts of
+// an address book.
 func touchAddressBookACLStateTx(ctx context.Context, tx *sql.Tx, addressBookID int64, members *aclTouchedMembers) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE address_books SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`, addressBookID); err != nil {
+	if err := deferAddressBookCTagTx(ctx, tx, addressBookID, func() error {
+		return touchACLMembersTx(ctx, tx, "contacts", "address_book_id", addressBookID, members)
+	}); err != nil {
 		return err
 	}
-	return touchACLMembersTx(ctx, tx, "contacts", "address_book_id", addressBookID, members)
+	_, err := tx.ExecContext(ctx, `UPDATE address_books SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`, addressBookID)
+	return err
 }
 
 func touchACLMembersTx(ctx context.Context, tx *sql.Tx, memberTable, collectionColumn string, collectionID int64, members *aclTouchedMembers) error {

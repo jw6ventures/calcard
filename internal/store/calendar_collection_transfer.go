@@ -400,6 +400,19 @@ func deferCalendarCTagTx(ctx context.Context, tx *sql.Tx, calendarID int64, writ
 	return err
 }
 
+// deferAddressBookCTagTx is deferCalendarCTagTx for the contacts of address
+// book addressBookID.
+func deferAddressBookCTagTx(ctx context.Context, tx *sql.Tx, addressBookID int64, write func() error) error {
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('calcard.defer_address_book_ctag', $1::bigint::text, true)`, addressBookID); err != nil {
+		return err
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `SELECT set_config('calcard.defer_address_book_ctag', '', true)`)
+	return err
+}
+
 // moveTransferredCalendarCTagTx moves the CTag of calendar calendarID, which a
 // transfer created and wrote written members into, as far as those member
 // writes would have one by one, and past the CTag of the calendar it replaced
@@ -841,6 +854,33 @@ func validateLocksBelowTx(ctx context.Context, tx *sql.Tx, roots []string, preco
 	return rows.Err()
 }
 
+// treeStateBounds is the byte range [low, high) holding exactly the paths
+// beneath root, those starting with root + "/": they sort at or after it and
+// before root + "0", "0" being the byte after "/". root is taken as it is,
+// trailing slash included.
+func treeStateBounds(root string) (low, high string) {
+	return root + "/", root + "0"
+}
+
+// treeStateScope selects the rows of table at $1 and beneath it, given $2 and
+// $3 as treeStateBounds gives them for $1. The ~>=~ and ~<~ operators compare
+// byte-wise, as the table's text_pattern_ops index on resource_path orders,
+// so the range is read from that index under a generic plan as well as a
+// custom one, and a %, _ or \ in a path is only itself.
+const treeStateScope = `resource_path = $1 OR (resource_path ~>=~ $2 AND resource_path ~<~ $3)`
+
+func treeStateDeleteQuery(table string) string {
+	return `DELETE FROM ` + table + ` WHERE ` + treeStateScope
+}
+
+// treeStateMoveQuery rebinds the rows treeStateScope selects to the same
+// place beneath $4.
+func treeStateMoveQuery(table string) string {
+	return `UPDATE ` + table + `
+SET resource_path = CASE WHEN resource_path = $1 THEN $4 ELSE $4 || SUBSTRING(resource_path FROM LENGTH($1) + 1) END
+WHERE ` + treeStateScope
+}
+
 func deleteCalendarTreeStateTx(ctx context.Context, tx execContext, root string, deleteLocks bool) error {
 	if root == "" {
 		return nil
@@ -849,9 +889,9 @@ func deleteCalendarTreeStateTx(ctx context.Context, tx execContext, root string,
 	if deleteLocks {
 		tables = append(tables, "locks")
 	}
+	low, high := treeStateBounds(root)
 	for _, table := range tables {
-		query := `DELETE FROM ` + table + ` WHERE resource_path=$1 OR resource_path LIKE $2`
-		if _, err := tx.ExecContext(ctx, query, root, root+"/%"); err != nil {
+		if _, err := tx.ExecContext(ctx, treeStateDeleteQuery(table), root, low, high); err != nil {
 			return err
 		}
 	}
@@ -870,11 +910,9 @@ func moveCalendarTreeStateTx(ctx context.Context, tx execContext, fromRoot, toRo
 	if fromRoot == "" || toRoot == "" || fromRoot == toRoot {
 		return nil
 	}
+	low, high := treeStateBounds(fromRoot)
 	for _, table := range []string{"acl_entries", "dav_dead_properties"} {
-		query := `UPDATE ` + table + `
-SET resource_path = CASE WHEN resource_path=$1 THEN $2 ELSE $2 || SUBSTRING(resource_path FROM LENGTH($1) + 1) END
-WHERE resource_path=$1 OR resource_path LIKE $1 || '/%'`
-		if _, err := tx.ExecContext(ctx, query, fromRoot, toRoot); err != nil {
+		if _, err := tx.ExecContext(ctx, treeStateMoveQuery(table), fromRoot, low, high, toRoot); err != nil {
 			return err
 		}
 	}

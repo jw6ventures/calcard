@@ -518,11 +518,16 @@ func TestSetACLAndStateTakesOneOrderedLockSet(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at) VALUES ($1, $2, $3, $4, $5, $6)`)).
 				WithArgs(resourcePath, "/dav/principals/2/", true, "read", 0, sqlmock.AnyArg()).
 				WillReturnResult(sqlmock.NewResult(1, 1))
-			mock.ExpectExec(regexp.QuoteMeta(`UPDATE address_books SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`)).
+			mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('calcard.defer_address_book_ctag', $1::bigint::text, true)`)).
 				WithArgs(addressBookID).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec(regexp.QuoteMeta(`UPDATE contacts SET last_modified = NOW() WHERE address_book_id = $1 AND object_acl_path = ANY($2)`)).
 				WithArgs(addressBookID, pq.Array([]string{resourcePath})).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('calcard.defer_address_book_ctag', '', true)`)).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(regexp.QuoteMeta(`UPDATE address_books SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`)).
+				WithArgs(addressBookID).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectCommit()
 

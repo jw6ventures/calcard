@@ -533,14 +533,7 @@ func boundCollectionTx(ctx context.Context, tx *sql.Tx, binding URLBinding) (int
 		}
 		return ids[0], rows.Err()
 	}
-	// The candidates are those ListAccessible lists that the segment could
-	// name by slug or name.
-	query := `
-SELECT c.id, c.user_id = $1, c.slug, c.name
-FROM calendars c
-WHERE (c.slug = $3 OR c.name = $2)
-  AND (c.user_id = $1 OR ` + calendarACLAnyAccessExpr("$1") + ` OR ` + calendarObjectACLAnyAccessExpr("$1") + `)`
-	rows, err := tx.QueryContext(ctx, query, binding.UserID, binding.Segment, strings.ToLower(binding.Segment))
+	rows, err := tx.QueryContext(ctx, boundCalendarCandidatesQuery, binding.UserID, binding.Segment, strings.ToLower(binding.Segment))
 	if err != nil {
 		return 0, err
 	}
@@ -567,6 +560,23 @@ WHERE (c.slug = $3 OR c.name = $2)
 	}
 	return named, rows.Err()
 }
+
+// boundCalendarCandidatesQuery reads the calendars a segment ($2, lowercased
+// $3) could name for user $1 by slug or name among those ListAccessible
+// lists. Like that listing, it narrows to the calendars the user owns or a
+// grant entry naming them is stored at (sharedCalendarCandidateIDsExpr)
+// before the access predicates decide, so a segment every tenant has a
+// calendar of does not evaluate them for each of those calendars.
+var boundCalendarCandidatesQuery = `
+SELECT c.id, c.user_id = $1, c.slug, c.name
+FROM calendars c
+WHERE c.id IN (
+          SELECT owned.id FROM calendars owned WHERE owned.user_id = $1
+          UNION ALL
+          ` + sharedCalendarCandidateIDsExpr("$1") + `
+      )
+  AND (c.slug = $3 OR c.name = $2)
+  AND (c.user_id = $1 OR ` + calendarACLAnyAccessExpr("$1") + ` OR ` + calendarObjectACLAnyAccessExpr("$1") + `)`
 
 // CalendarSegmentBinding ranks how a collection segment that is not an ID
 // names a calendar a user can reach, strongest first. A slug is the URL a

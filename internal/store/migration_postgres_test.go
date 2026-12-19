@@ -27,7 +27,19 @@ import (
 // exec would use.
 func applyV120Migration(t *testing.T, pool *sql.DB) {
 	t.Helper()
-	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "v1.2.0.sql"))
+	applyMigrationFile(t, pool, "v1.2.0.sql", "1.2.0")
+}
+
+// applyV130Migration runs v1.3.0.sql as the runner runs it, as
+// applyV120Migration runs v1.2.0.sql.
+func applyV130Migration(t *testing.T, pool *sql.DB) {
+	t.Helper()
+	applyMigrationFile(t, pool, "v1.3.0.sql", "v1.3.0")
+}
+
+func applyMigrationFile(t *testing.T, pool *sql.DB, name, version string) {
+	t.Helper()
+	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
 	if err != nil {
 		t.Fatalf("read migration: %v", err)
 	}
@@ -38,9 +50,9 @@ func applyV120Migration(t *testing.T, pool *sql.DB) {
 	}
 	if _, err := tx.Exec(string(migration)); err != nil {
 		tx.Rollback()
-		t.Fatalf("apply migration: %v", err)
+		t.Fatalf("apply %s: %v", name, err)
 	}
-	if _, err := tx.Exec(`UPDATE application SET value = $1 WHERE key = 'version'`, "1.2.0"); err != nil {
+	if _, err := tx.Exec(`UPDATE application SET value = $1 WHERE key = 'version'`, version); err != nil {
 		tx.Rollback()
 		t.Fatalf("update database version: %v", err)
 	}
@@ -1612,7 +1624,9 @@ WHERE NOT t.tgisinternal
 
 // An upgraded installation has to stamp sync changes exactly as a fresh one
 // does: a trigger the upgrade left on NOW() would stamp a write behind a token
-// handed out before it committed, and that change would never be reported.
+// handed out before it committed, and that change would never be reported. A
+// v1.1.9 database takes v1.2.0.sql and then v1.3.0.sql, each applied twice, as
+// the runner may apply a file again after a run it did not stamp.
 func TestPostgres_V120MigrationStampsSyncChangesLikeBaselineSchema(t *testing.T) {
 	want := syncStampDefinitions(t, newPostgresPool(t))
 	if len(want) != 12 {
@@ -1627,6 +1641,8 @@ func TestPostgres_V120MigrationStampsSyncChangesLikeBaselineSchema(t *testing.T)
 	pool := newV119ReleasePool(t)
 	applyV120Migration(t, pool)
 	applyV120Migration(t, pool)
+	applyV130Migration(t, pool)
+	applyV130Migration(t, pool)
 	got := syncStampDefinitions(t, pool)
 	for name, definition := range want {
 		if got[name] != definition {
@@ -1636,6 +1652,58 @@ func TestPostgres_V120MigrationStampsSyncChangesLikeBaselineSchema(t *testing.T)
 	for name := range got {
 		if _, ok := want[name]; !ok {
 			t.Errorf("the upgrade leaves %s, which a fresh install does not have: %s", name, got[name])
+		}
+	}
+}
+
+// v130IndexDefinitions reads the definitions of the indexes v1.3.0.sql builds,
+// keyed by name, with the schema qualifier removed.
+func v130IndexDefinitions(t *testing.T, pool *sql.DB) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(`
+SELECT indexname, replace(indexdef, schemaname || '.', '')
+FROM pg_indexes
+WHERE schemaname = current_schema()
+  AND indexname IN ('idx_calendars_user_id', 'idx_contacts_list_order', 'idx_dav_dead_properties_resource_path_pattern')`)
+	if err != nil {
+		t.Fatalf("read index definitions: %v", err)
+	}
+	defer rows.Close()
+	definitions := map[string]string{}
+	for rows.Next() {
+		var name, definition string
+		if err := rows.Scan(&name, &definition); err != nil {
+			t.Fatalf("scan index definition: %v", err)
+		}
+		definitions[name] = definition
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read index definitions: %v", err)
+	}
+	return definitions
+}
+
+// A v1.2.0 database, a v1.1.9 one that took v1.2.0.sql, gains through
+// v1.3.0.sql exactly the indexes a fresh install creates, and applying the
+// file again changes none of them.
+func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
+	want := v130IndexDefinitions(t, newPostgresPool(t))
+	if len(want) != 3 {
+		t.Fatalf("db.sql carries %d of the v1.3.0 indexes, want 3: %v", len(want), want)
+	}
+
+	pool := newV119ReleasePool(t)
+	applyV120Migration(t, pool)
+	if before := v130IndexDefinitions(t, pool); len(before) != 0 {
+		t.Fatalf("a v1.2.0 database already has %v", before)
+	}
+	for run := 1; run <= 2; run++ {
+		applyV130Migration(t, pool)
+		got := v130IndexDefinitions(t, pool)
+		for name, definition := range want {
+			if got[name] != definition {
+				t.Errorf("after run %d, %s = %q, want %q", run, name, got[name], definition)
+			}
 		}
 	}
 }

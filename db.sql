@@ -545,16 +545,29 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- A contact write moves its address book's CTag, except while its transaction
+-- has set calcard.defer_address_book_ctag to that book's id. A transaction
+-- does that around writes of many contacts of one book and then moves the CTag
+-- once itself: each update of one row within a transaction leaves a version
+-- that later reads of the row step over, so a move per contact would make the
+-- write quadratic in its contact count. Any other value defers nothing, and
+-- set_config(..., true) ends the setting with the transaction.
 CREATE OR REPLACE FUNCTION increment_address_book_ctag()
 RETURNS TRIGGER AS $$
+DECLARE
+    deferred TEXT := current_setting('calcard.defer_address_book_ctag', true);
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        UPDATE address_books SET ctag = ctag + 1 WHERE id = OLD.address_book_id;
+        IF deferred IS DISTINCT FROM OLD.address_book_id::text THEN
+            UPDATE address_books SET ctag = ctag + 1 WHERE id = OLD.address_book_id;
+        END IF;
         INSERT INTO deleted_resources (resource_type, collection_id, uid, resource_name)
         VALUES ('contact', OLD.address_book_id, OLD.uid, OLD.resource_name);
         RETURN OLD;
     ELSE
-        UPDATE address_books SET ctag = ctag + 1 WHERE id = NEW.address_book_id;
+        IF deferred IS DISTINCT FROM NEW.address_book_id::text THEN
+            UPDATE address_books SET ctag = ctag + 1 WHERE id = NEW.address_book_id;
+        END IF;
         RETURN NEW;
     END IF;
 END;
@@ -585,3 +598,21 @@ DROP TRIGGER IF EXISTS trg_deleted_resources_stamp ON deleted_resources;
 CREATE TRIGGER trg_deleted_resources_stamp
 BEFORE INSERT ON deleted_resources
 FOR EACH ROW EXECUTE FUNCTION stamp_deleted_resource();
+
+-- The calendars a user owns, read by owner: the calendar-home and dashboard
+-- listings, the calendars page, the default-calendar check at sign-in, and
+-- the cascade when a user is deleted.
+CREATE INDEX IF NOT EXISTS idx_calendars_user_id ON calendars (user_id);
+
+-- The contact list's order, read a page at a time. The expressions have to
+-- match the ORDER BY of ListForBookPaginated, ListForBookFiltered and
+-- ContactListing.Page (internal/store) verbatim or the page sorts the whole
+-- book again.
+CREATE INDEX IF NOT EXISTS idx_contacts_list_order
+    ON contacts (address_book_id, LOWER(COALESCE(display_name, '')), id);
+
+-- Serves the scans for every dead property at and beneath a collection, when
+-- the collection is deleted, moved or replaced, whatever the database's
+-- collation, as idx_acl_resource_path_pattern does for ACL entries.
+CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
+    ON dav_dead_properties (resource_path text_pattern_ops);

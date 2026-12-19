@@ -19,6 +19,7 @@ type aclTouchFixture struct {
 	collectionCol  string
 	id             int64
 	members        int
+	memberPath     func(n int) string
 	changesAfter   func(ctx context.Context, after SyncCursor, limit int) (members int, more bool, err error)
 }
 
@@ -37,9 +38,11 @@ func newCalendarACLTouchFixture(t *testing.T, members int) *aclTouchFixture {
 	if err := seedACLTouchEvents(ctx, pool, calendarID, members); err != nil {
 		t.Fatalf("seed events: %v", err)
 	}
+	collectionPath := "/dav/calendars/" + strconv.FormatInt(calendarID, 10)
 	return &aclTouchFixture{
 		s: s, pool: pool, table: "calendars", memberTable: "events", collectionCol: "calendar_id", id: calendarID, members: members,
-		collectionPath: "/dav/calendars/" + strconv.FormatInt(calendarID, 10),
+		collectionPath: collectionPath,
+		memberPath:     func(n int) string { return collectionPath + "/event-" + strconv.Itoa(n) + ".ics" },
 		changesAfter: func(ctx context.Context, after SyncCursor, limit int) (int, bool, error) {
 			page, err := s.Events.ListChangesAfter(ctx, calendarID, after, true, limit)
 			return len(page.Members), page.More, err
@@ -63,9 +66,11 @@ SELECT $1, 'card-' || n, 'card-' || n, 'BEGIN:VCARD' || chr(13) || chr(10) || 'V
 FROM generate_series(1, $2) AS n`, bookID, members); err != nil {
 		t.Fatalf("seed contacts: %v", err)
 	}
+	collectionPath := "/dav/addressbooks/" + strconv.FormatInt(bookID, 10)
 	return &aclTouchFixture{
 		s: s, pool: pool, table: "address_books", memberTable: "contacts", collectionCol: "address_book_id", id: bookID, members: members,
-		collectionPath: "/dav/addressbooks/" + strconv.FormatInt(bookID, 10),
+		collectionPath: collectionPath,
+		memberPath:     func(n int) string { return collectionPath + "/card-" + strconv.Itoa(n) },
 		changesAfter: func(ctx context.Context, after SyncCursor, limit int) (int, bool, error) {
 			page, err := s.Contacts.ListChangesAfter(ctx, bookID, after, true, limit)
 			return len(page.Members), page.More, err
@@ -197,47 +202,65 @@ func TestPostgres_CollectionACLChangeReportsEveryMemberOnceToSync(t *testing.T) 
 // A change to one member's ACL, or a revocation of grants on some members,
 // tells sync clients of those members alone.
 func TestPostgres_MemberACLChangeReportsOnlyItsMembersToSync(t *testing.T) {
-	f := newCalendarACLTouchFixture(t, aclTouchMembers)
-	ctx := context.Background()
-	const sharee = "/dav/principals/78/"
-	member := func(n int) string { return f.collectionPath + "/event-" + strconv.Itoa(n) + ".ics" }
+	for name, newFixture := range map[string]func(*testing.T, int) *aclTouchFixture{
+		"calendar":     newCalendarACLTouchFixture,
+		"address book": newAddressBookACLTouchFixture,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, aclTouchMembers)
+			ctx := context.Background()
+			const sharee = "/dav/principals/78/"
 
-	ctagBefore, tokenBefore := f.version(t)
-	if err := f.s.ACLEntries.SetACL(ctx, member(1), []ACLEntry{{PrincipalHref: sharee, IsGrant: true, Privilege: "read"}}); err != nil {
-		t.Fatalf("SetACL on a member: %v", err)
-	}
-	tokenBefore = f.checkSyncAfterChange(t, "sharing one member", ctagBefore, tokenBefore, 1)
+			ctagBefore, tokenBefore := f.version(t)
+			if err := f.s.ACLEntries.SetACL(ctx, f.memberPath(1), []ACLEntry{{PrincipalHref: sharee, IsGrant: true, Privilege: "read"}}); err != nil {
+				t.Fatalf("SetACL on a member: %v", err)
+			}
+			f.checkSyncAfterChange(t, "sharing one member", ctagBefore, tokenBefore, 1)
 
-	for n := 2; n <= 5; n++ {
-		if err := f.s.ACLEntries.SetACL(ctx, member(n), []ACLEntry{{PrincipalHref: sharee, IsGrant: true, Privilege: "read"}}); err != nil {
-			t.Fatalf("SetACL on member %d: %v", n, err)
-		}
+			for n := 2; n <= 5; n++ {
+				if err := f.s.ACLEntries.SetACL(ctx, f.memberPath(n), []ACLEntry{{PrincipalHref: sharee, IsGrant: true, Privilege: "read"}}); err != nil {
+					t.Fatalf("SetACL on member %d: %v", n, err)
+				}
+			}
+			ctagBefore, tokenBefore = f.version(t)
+			if err := f.s.ACLEntries.RevokePrincipalGrants(ctx, f.collectionPath, sharee, []string{"read"}); err != nil {
+				t.Fatalf("RevokePrincipalGrants: %v", err)
+			}
+			f.checkSyncAfterChange(t, "revoking grants on five members", ctagBefore, tokenBefore, 5)
+		})
 	}
-	ctagBefore, tokenBefore = f.version(t)
-	if err := f.s.ACLEntries.RevokePrincipalGrants(ctx, f.collectionPath, sharee, []string{"read"}); err != nil {
-		t.Fatalf("RevokePrincipalGrants: %v", err)
-	}
-	f.checkSyncAfterChange(t, "revoking grants on five members", ctagBefore, tokenBefore, 5)
 }
 
 // An ACL change touching many members of a calendar writes the calendar's row
 // once rather than once per member: each write within the transaction leaves a
 // version of the row that every later read of it steps over.
 func TestPostgres_CalendarACLChangeWritesTheCalendarRowOnce(t *testing.T) {
-	f := newCalendarACLTouchFixture(t, aclTouchMembers)
+	newCalendarACLTouchFixture(t, aclTouchMembers).checkACLChangesWriteTheCollectionRowOnce(t)
+}
+
+// TestPostgres_CalendarACLChangeWritesTheCalendarRowOnce for an address book.
+func TestPostgres_AddressBookACLChangeWritesTheBookRowOnce(t *testing.T) {
+	newAddressBookACLTouchFixture(t, aclTouchMembers).checkACLChangesWriteTheCollectionRowOnce(t)
+}
+
+// checkACLChangesWriteTheCollectionRowOnce counts the updates of the
+// collection's row that sharing it, revoking that share, and revoking grants
+// held on every member each make, and wants one apiece.
+func (f *aclTouchFixture) checkACLChangesWriteTheCollectionRowOnce(t *testing.T) {
+	t.Helper()
 	ctx := context.Background()
 	for _, statement := range []string{
-		`CREATE TABLE calendar_writes (calendar_id BIGINT)`,
-		`CREATE FUNCTION count_calendar_write() RETURNS TRIGGER AS $$
+		`CREATE TABLE collection_writes (collection_id BIGINT)`,
+		`CREATE FUNCTION count_collection_write() RETURNS TRIGGER AS $$
 BEGIN
-    INSERT INTO calendar_writes VALUES (NEW.id);
+    INSERT INTO collection_writes VALUES (NEW.id);
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql`,
-		`CREATE TRIGGER trg_count_calendar_write AFTER UPDATE ON calendars FOR EACH ROW EXECUTE FUNCTION count_calendar_write()`,
+		`CREATE TRIGGER trg_count_collection_write AFTER UPDATE ON ` + f.table + ` FOR EACH ROW EXECUTE FUNCTION count_collection_write()`,
 	} {
 		if _, err := f.pool.ExecContext(ctx, statement); err != nil {
-			t.Fatalf("count calendar writes: %v", err)
+			t.Fatalf("count %s writes: %v", f.table, err)
 		}
 	}
 	const sharee = "/dav/principals/79/"
@@ -246,35 +269,34 @@ $$ LANGUAGE plpgsql`,
 		name  string
 		apply func() error
 	}{
-		{name: "sharing the calendar", apply: func() error { return f.s.ACLEntries.SetACL(ctx, f.collectionPath, grant) }},
-		{name: "revoking the calendar share", apply: func() error {
+		{name: "sharing the collection", apply: func() error { return f.s.ACLEntries.SetACL(ctx, f.collectionPath, grant) }},
+		{name: "revoking the collection share", apply: func() error {
 			return f.s.ACLEntries.RevokePrincipalGrants(ctx, f.collectionPath, sharee, []string{"read"})
 		}},
 		{name: "revoking grants on every member", apply: func() error {
 			for n := 1; n <= f.members; n++ {
-				path := f.collectionPath + "/event-" + strconv.Itoa(n) + ".ics"
-				if err := f.s.ACLEntries.SetACL(ctx, path, grant); err != nil {
+				if err := f.s.ACLEntries.SetACL(ctx, f.memberPath(n), grant); err != nil {
 					return err
 				}
 			}
-			if _, err := f.pool.ExecContext(ctx, `DELETE FROM calendar_writes`); err != nil {
+			if _, err := f.pool.ExecContext(ctx, `DELETE FROM collection_writes`); err != nil {
 				return err
 			}
 			return f.s.ACLEntries.RevokePrincipalGrants(ctx, f.collectionPath, sharee, []string{"read"})
 		}},
 	} {
-		if _, err := f.pool.ExecContext(ctx, `DELETE FROM calendar_writes`); err != nil {
+		if _, err := f.pool.ExecContext(ctx, `DELETE FROM collection_writes`); err != nil {
 			t.Fatal(err)
 		}
 		if err := change.apply(); err != nil {
 			t.Fatalf("%s: %v", change.name, err)
 		}
 		var writes int
-		if err := f.pool.QueryRowContext(ctx, `SELECT COUNT(*) FROM calendar_writes WHERE calendar_id = $1`, f.id).Scan(&writes); err != nil {
+		if err := f.pool.QueryRowContext(ctx, `SELECT COUNT(*) FROM collection_writes WHERE collection_id = $1`, f.id).Scan(&writes); err != nil {
 			t.Fatal(err)
 		}
 		if writes != 1 {
-			t.Errorf("%s over %d members wrote the calendar's row %d times, want once", change.name, f.members, writes)
+			t.Errorf("%s over %d members wrote the %s row %d times, want once", change.name, f.members, f.table, writes)
 		}
 	}
 }
