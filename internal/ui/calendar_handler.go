@@ -869,13 +869,12 @@ func (h *Handler) GetCalendarEventsJSON(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Fetch all events for the calendar
-	allEvents, err := h.store.Events.ListForCalendar(r.Context(), id)
+	candidates, err := h.calendarEventCandidates(r.Context(), id, rangeStart, rangeEndExclusive)
 	if err != nil {
 		writeServerFailure(w, err, "failed to load events")
 		return
 	}
-	allEvents, err = h.filterReadableCalendarEvents(r.Context(), user, cal, allEvents)
+	readable, err := h.filterReadableCalendarEvents(r.Context(), user, cal, candidates)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate event access")
 		return
@@ -883,7 +882,7 @@ func (h *Handler) GetCalendarEventsJSON(w http.ResponseWriter, r *http.Request) 
 
 	// Filter events relevant to the requested range (end is inclusive here).
 	rangeEnd := rangeEndExclusive.Add(-time.Nanosecond)
-	relevantEvents := filterEventsForMonth(allEvents, rangeStart, rangeEnd)
+	relevantEvents := filterEventsForMonth(readable, rangeStart, rangeEnd)
 
 	// Build JSON response
 	viewStart, viewEnd := eventViewWindow(rangeStart, rangeEndExclusive)
@@ -995,6 +994,55 @@ const eventsJSONEventWork = 10_000
 // midnight of the same date.
 func eventViewWindow(start, endExclusive time.Time) (time.Time, time.Time) {
 	return start.Add(-maxUTCOffset), endExclusive.Add(maxUTCOffset)
+}
+
+// calendarEventCandidates reads the events of calendarID that filterEventsForMonth
+// can keep for the dates [rangeStart, rangeEndExclusive) (eventCandidateWindow),
+// and some it will not, in the order ListForCalendar lists the whole calendar:
+// most recently modified first. A listing spends its work budget in that
+// order, so which events the budget runs out on does not depend on how much
+// of the calendar was read.
+func (h *Handler) calendarEventCandidates(ctx context.Context, calendarID int64, rangeStart, rangeEndExclusive time.Time) ([]store.Event, error) {
+	start, end := eventCandidateWindow(rangeStart, rangeEndExclusive)
+	events, err := h.store.Events.ListForCalendarFiltered(ctx, calendarID, store.EventFilter{Start: &start, End: &end})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(events, func(a, b store.Event) int { return b.LastModified.Compare(a.LastModified) })
+	return events, nil
+}
+
+// A value written on the date D, whatever its time and zone, names an instant
+// after D-1d and before D+writtenInstantLatest: its wall clock lies within the
+// 24 hours of D, read at an offset under a day, the most ical.ParseUTCOffset
+// reads. Two readings of one written value therefore name instants less than
+// writtenInstantSpread apart.
+const (
+	writtenInstantLatest = 2 * 24 * time.Hour
+	writtenInstantSpread = 3 * 24 * time.Hour
+)
+
+// eventCandidateWindow is the span of stored instants ListForCalendarFiltered
+// reads the candidates for the dates [start, endExclusive) from, each given
+// as its UTC midnight. filterEventsForMonth compares dates as written,
+// widened by their reach, while the columns hold the instants the store
+// reads those values as:
+//
+//   - End: the filter keeps an event starting on D only when D less its reach,
+//     at most instantReach+1 days, is a date of the range, and the stored start
+//     is before D+writtenInstantLatest.
+//   - Start: it keeps an event ending on D only when D plus its reach reaches
+//     start, and the stored end is after D-1d. It keeps a series unless its
+//     UNTIL plus maxUTCOffset and the length of an instance falls before
+//     start; the store ends it at its own readings of the UNTIL and of that
+//     length, each less than writtenInstantSpread from the filter's.
+//
+// No window returns two classes the filter keeps: a series bounded by COUNT,
+// for every range after its last instance, which shows nothing there; and a
+// VEVENT that does not recur but carries an override, which the stored bounds
+// cover by the override alone (ical.ConservativeRecurrenceBounds).
+func eventCandidateWindow(start, endExclusive time.Time) (time.Time, time.Time) {
+	return start.Add(-maxUTCOffset - 2*writtenInstantSpread), endExclusive.Add((instantReach+1)*24*time.Hour + writtenInstantLatest)
 }
 
 // calendarEventInstance is one instance of a series in the view model, as
@@ -1121,7 +1169,7 @@ func (h *Handler) GetAllCalendarEventsJSON(w http.ResponseWriter, r *http.Reques
 		if r.Context().Err() != nil {
 			return
 		}
-		allEvents, err := h.store.Events.ListForCalendar(r.Context(), cal.ID)
+		allEvents, err := h.calendarEventCandidates(r.Context(), cal.ID, rangeStart, rangeEndExclusive)
 		if err != nil {
 			continue
 		}

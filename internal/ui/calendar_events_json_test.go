@@ -87,7 +87,10 @@ func BenchmarkCalendarEventsJSONOutlookZone(b *testing.B) {
 // BenchmarkCalendarEventsJSONLargeCalendar measures one month view of a
 // calendar of 5000 single events, one a day from 2014, of which the month
 // holds 31: the view's cost should follow what it shows rather than what the
-// calendar holds.
+// calendar holds. rows/op is how many events the store hands the handler;
+// the fake store reads no window, so it hands over the whole calendar, and
+// BenchmarkCalendarEventsJSONLargeCalendarPostgres measures the window the
+// database reads.
 func BenchmarkCalendarEventsJSONLargeCalendar(b *testing.B) {
 	const n = 5000
 	events := make(map[string]*store.Event, n)
@@ -103,20 +106,24 @@ func BenchmarkCalendarEventsJSONLargeCalendar(b *testing.B) {
 		start, end := day, day.Add(time.Hour)
 		events["1:"+uid] = &store.Event{ID: int64(i + 1), CalendarID: 1, UID: uid, ResourceName: uid + ".ics", RawICAL: raw, ETag: "e", DTStart: &start, DTEnd: &end}
 	}
+	counted := &rowCountingEventRepo{EventRepository: &fakeEventRepo{events: events}}
 	s := &store.Store{
 		Calendars: &fakeCalendarRepo{calendars: map[int64]*store.Calendar{1: {ID: 1, UserID: 100, Name: "Work"}}},
-		Events:    &fakeEventRepo{events: events},
+		Events:    counted,
 	}
 	handler := NewHandler(&config.Config{}, s, nil, dav.ValidateCalendarObject, dav.EventInstances)
 	user := &store.User{ID: 100}
 	b.ReportAllocs()
+	requests := 0
 	for b.Loop() {
 		w := httptest.NewRecorder()
 		handler.GetCalendarEventsJSON(w, march2024EventsRequest(user))
 		if w.Code != http.StatusOK {
 			b.Fatalf("events JSON status = %d", w.Code)
 		}
+		requests++
 	}
+	b.ReportMetric(float64(counted.rows)/float64(requests), "rows/op")
 }
 
 // BenchmarkCalendarEventsJSONSeriesSince2000 is the same month view of series
