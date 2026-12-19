@@ -212,7 +212,9 @@ func (d *batchedObjectACLDecider) collectionMember(p memberPolicy, privilege str
 
 // prefetchMemberACLEntries loads the ACL entries of the collection at
 // collectionPath and of its members names in one query, so a REPORT, sync or
-// transfer does not issue one ACL query per member.
+// transfer does not issue one ACL query per member. It reads every path from
+// the store, whatever the request's ACL cache holds: a collection transfer
+// builds its ACL guard from what it answers.
 func (h *DavServer) prefetchMemberACLEntries(ctx context.Context, user *store.User, collectionPath string, names []string) (map[string][]store.ACLEntry, error) {
 	relevant := make([]string, 0, 1+len(names))
 	relevant = append(relevant, collectionPath)
@@ -220,6 +222,65 @@ func (h *DavServer) prefetchMemberACLEntries(ctx context.Context, user *store.Us
 		relevant = append(relevant, objectStatePath(collectionPath, name))
 	}
 	return h.prefetchACLEntries(ctx, user, relevant)
+}
+
+// cachedMemberACLEntries is prefetchMemberACLEntries through the request's
+// ACL cache: it reads only the paths the cache does not hold, and leaves what
+// it read there for the decoration of the same resources, the collection's
+// entries for the rest of the request and the members' until the next batch
+// (aclEntryCache.putMemberBatch). A path aclCacheKey does not admit is read
+// every time and never cached.
+func (h *DavServer) cachedMemberACLEntries(ctx context.Context, user *store.User, collectionPath string, names []string) (map[string][]store.ACLEntry, error) {
+	cache := aclEntryCacheFromContext(ctx)
+	if cache == nil {
+		return h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
+	}
+	if !h.hasACLStore() || user == nil {
+		return nil, nil
+	}
+	byPath := make(map[string][]store.ACLEntry, 1+len(names))
+	members := make(map[string][]store.ACLEntry, len(names))
+	var queryPaths []string
+	need := func(resourcePath string, member bool) {
+		if _, seen := byPath[resourcePath]; seen {
+			return
+		}
+		if aclCacheKey(resourcePath) {
+			if entries, cached := cache.get(resourcePath); cached {
+				byPath[resourcePath] = entries
+				if member {
+					members[resourcePath] = entries
+				}
+				return
+			}
+		}
+		byPath[resourcePath] = nil
+		queryPaths = append(queryPaths, resourcePath)
+	}
+	need(collectionPath, false)
+	for _, name := range names {
+		need(objectStatePath(collectionPath, name), true)
+	}
+	if len(queryPaths) != 0 {
+		entries, err := h.store.ACLEntries.ListByResources(ctx, queryPaths)
+		if err != nil {
+			return nil, err
+		}
+		read := groupACLEntriesByPath(entries, len(queryPaths))
+		for _, resourcePath := range queryPaths {
+			byPath[resourcePath] = read[resourcePath]
+			if !aclCacheKey(resourcePath) {
+				continue
+			}
+			if resourcePath == collectionPath {
+				cache.put(resourcePath, read[resourcePath])
+			} else {
+				members[resourcePath] = read[resourcePath]
+			}
+		}
+	}
+	cache.putMemberBatch(members)
+	return byPath, nil
 }
 
 // memberNames is the name of each row.
@@ -255,7 +316,7 @@ func (h *DavServer) memberACLDecider(ctx context.Context, user *store.User, owne
 	if user != nil && user.ID == ownerID {
 		return newBatchedObjectACLDecider(user, ownerID, collectionPath, nil), nil
 	}
-	entries, err := h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
+	entries, err := h.cachedMemberACLEntries(ctx, user, collectionPath, names)
 	if err != nil {
 		return nil, err
 	}

@@ -44,6 +44,34 @@ func (h *DavServer) accessibleCalendars(ctx context.Context, user *store.User) (
 	return calendars, nil
 }
 
+// prepareCalendarListingDecisions readies the privilege decisions a listing
+// of cals, as accessibleCalendars returned them to user, makes on each
+// calendar: it memoizes each one's access as storedCalendarAccess's, and reads
+// the ACLs of the calendars shared with user in one query where each decision
+// would read its own. Calendars.ListAccessible answers each calendar it lists
+// as Calendars.GetAccessible does, the same columns of the same predicates, so
+// it may only be called where the two would read the same state: a read
+// request, whose reads share one snapshot. A write request resolves names
+// through accessibleCalendars before its ACL guard, and must read a sharee's
+// access after it (calendarMemberWriteGuard).
+func (h *DavServer) prepareCalendarListingDecisions(ctx context.Context, user *store.User, cals []store.CalendarAccess) error {
+	if user == nil {
+		return nil
+	}
+	state := davRequestStateFromContext(ctx)
+	shared := make([]string, 0, len(cals))
+	for i := range cals {
+		key := calendarAccessKey{calendarID: cals[i].ID, userID: user.ID}
+		if _, memoized := state.memoizedCalendarAccess(key); !memoized {
+			state.memoizeCalendarAccess(key, &cals[i])
+		}
+		if cals[i].UserID != user.ID {
+			shared = append(shared, calendarCollectionResourcePath(cals[i].ID))
+		}
+	}
+	return h.cacheACLEntries(ctx, shared)
+}
+
 // calendarRemovalHolding is what user holds at decisionPath, a member of
 // calendarID or the calendar itself, for a removal from it, with the calendar
 // it read, nil when there is none.

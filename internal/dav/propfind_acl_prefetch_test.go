@@ -49,8 +49,9 @@ const aclPrefetchSharee = int64(2)
 
 // aclPrefetchServer serves user 2 a calendar of its own, 20, and calendars 11
 // to 16 of user 1 shared with it: the odd ones for reading, the even ones for
-// writing as well. Calendar 12 holds events a and b, b denying user 2 read.
-// User 2 may read the principals of users 1 and 3 as well as its own.
+// writing as well. Calendar 12 holds the members aclPrefetchMembers lists,
+// some with entries of their own. User 2 may read the principals of users 1
+// and 3 as well as its own.
 func aclPrefetchServer() (*DavServer, *aclPathReadCounter) {
 	calendars := map[int64]*store.Calendar{20: {ID: 20, UserID: aclPrefetchSharee, Name: "Own"}}
 	accessible := []store.CalendarAccess{{Calendar: *calendars[20], Editor: true}}
@@ -67,13 +68,16 @@ func aclPrefetchServer() (*DavServer, *aclPathReadCounter) {
 		}
 		accessible = append(accessible, store.CalendarAccess{Calendar: calendar, OwnerEmail: "owner@example.com", Shared: true, Editor: id%2 == 0, Privileges: privileges, PrivilegesResolved: true})
 	}
+	events := map[string]*store.Event{}
+	for _, member := range aclPrefetchMembers {
+		events["12:"+member.uid] = &store.Event{CalendarID: 12, UID: member.uid, ResourceName: member.resourceName, RawICAL: buildCalendarObject(buildVEvent(member.uid)), ETag: "etag-" + member.uid}
+		if member.ace != nil {
+			entries = append(entries, *member.ace)
+		}
+	}
 	entries = append(entries, delegateACE("/dav/calendars/12/b.ics", "read", false),
 		principalReadGrant(1, "DAV:authenticated", 0), principalReadGrant(3, "/dav/principals/2/", 0))
 	acls := newACLPathReadCounter(entries)
-	events := map[string]*store.Event{}
-	for _, uid := range []string{"a", "b"} {
-		events["12:"+uid] = &store.Event{CalendarID: 12, UID: uid, ResourceName: uid, RawICAL: buildCalendarObject(buildVEvent(uid)), ETag: "etag-" + uid}
-	}
 	h := NewDavServer(Options{Store: &store.Store{
 		Users: newPrincipalSearchUserRepo(
 			store.User{ID: 1, PrimaryEmail: "owner@example.com", FullName: "Owner"},
@@ -88,23 +92,49 @@ func aclPrefetchServer() (*DavServer, *aclPathReadCounter) {
 	return h, acls
 }
 
+// aclPrefetchMember is a member of calendar 12 and the entry, if any, stored
+// at its path.
+type aclPrefetchMember struct {
+	uid, resourceName string
+	ace               *store.ACLEntry
+}
+
+func aclPrefetchMemberACE(resourceName, privilege string, grant bool) *store.ACLEntry {
+	ace := delegateACE("/dav/calendars/12/"+resourceName, privilege, grant)
+	return &ace
+}
+
+// aclPrefetchMembers are calendar 12's members: one with no entry of its own,
+// one its entry denies user 2 read, and ones whose entries grant it more than
+// the collection does under a plain name, a name its href escapes, a name
+// holding the extension, and the UID of a legacy row stored with no name. The
+// last is served at no URL, its name cleaning to a's path, and its entry,
+// stored under the uncleaned path, denies what a's grants.
+var aclPrefetchMembers = []aclPrefetchMember{
+	{uid: "a", resourceName: "a"},
+	{uid: "b", resourceName: "b", ace: aclPrefetchMemberACE("b", "read", false)},
+	{uid: "c", resourceName: "c", ace: aclPrefetchMemberACE("c", "write", true)},
+	{uid: "spaced", resourceName: "with space", ace: aclPrefetchMemberACE("with space", "write", true)},
+	{uid: "d", resourceName: "d.ics", ace: aclPrefetchMemberACE("d.ics", "write-content", true)},
+	{uid: "legacy-uid", ace: aclPrefetchMemberACE("legacy-uid", "write", true)},
+	{uid: "unaddressable", resourceName: "team/../a", ace: aclPrefetchMemberACE("team/../a", "read", false)},
+}
+
 type aclPrefetchRequest struct {
 	name, method, target, depth, body string
-	// membersDecidedInBatch marks a request over calendar 12's members, which
-	// the walk authorizes through memberACLDecider: its read of the
-	// collection's and members' ACLs does not fill the request's ACL cache,
-	// so decoration reads the members' ACLs again.
-	membersDecidedInBatch bool
 }
 
 func propfindOf(props string) string {
 	return `<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop>` + props + `</D:prop></D:propfind>`
 }
 
-// multigetOf is a calendar-multiget of calendar 12's events for props.
+// multigetOf is a calendar-multiget of calendar 12's addressable events for
+// props.
 func multigetOf(props string) string {
-	return `<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop>` + props +
-		`</D:prop><D:href>/dav/calendars/12/a.ics</D:href><D:href>/dav/calendars/12/b.ics</D:href></C:calendar-multiget>`
+	return `<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop>` + props + `</D:prop>` +
+		`<D:href>/dav/calendars/12/a.ics</D:href><D:href>/dav/calendars/12/b.ics</D:href><D:href>/dav/calendars/12/c.ics</D:href>` +
+		`<D:href>/dav/calendars/12/with%20space.ics</D:href><D:href>/dav/calendars/12/d.ics.ics</D:href><D:href>/dav/calendars/12/legacy-uid.ics</D:href>` +
+		`</C:calendar-multiget>`
 }
 
 var aclPrefetchRequests = func() []aclPrefetchRequest {
@@ -119,13 +149,13 @@ var aclPrefetchRequests = func() []aclPrefetchRequest {
 		for _, selection := range selections {
 			requests = append(requests, aclPrefetchRequest{
 				name: target.name + " Depth:1 " + selection.name, method: "PROPFIND", target: target.path, depth: "1", body: selection.body,
-				membersDecidedInBatch: target.path != "/dav/calendars/",
 			})
 		}
 	}
 	requests = append(requests,
+		aclPrefetchRequest{name: "multiget etag", method: "REPORT", target: "/dav/calendars/12/", body: multigetOf(`<D:getetag/>`)},
 		aclPrefetchRequest{name: "multiget privileges", method: "REPORT", target: "/dav/calendars/12/",
-			body: multigetOf(`<D:getetag/><D:current-user-privilege-set/><D:acl/>`), membersDecidedInBatch: true},
+			body: multigetOf(`<D:getetag/><D:current-user-privilege-set/><D:acl/>`)},
 		aclPrefetchRequest{name: "principal search acl", method: "REPORT", target: "/dav/principals/", body: principalSearchRequestBody("anyof", `<d:displayname/><d:acl/><d:current-user-privilege-set/>`,
 			principalSearchTerm{searchDisplayName, "e"}, principalSearchTerm{searchEmail, "example"})},
 	)
@@ -133,16 +163,12 @@ var aclPrefetchRequests = func() []aclPrefetchRequest {
 }()
 
 // TestDecorationReadsEachACLPathOnce holds a request to one read of each
-// ACL path, however many of its answers name or inherit it and whatever
-// properties it asks for. Requests whose members memberACLDecider decides
-// are left out (membersDecidedInBatch); TestDecorationAnswersMatchGolden
-// still holds their answers.
+// ACL path, however many of its answers name or inherit it, whatever
+// properties it asks for, and whether the members' ACLs were read for the
+// batched decision on them (memberACLDecider) or for their decoration.
 func TestDecorationReadsEachACLPathOnce(t *testing.T) {
 	sharee := &store.User{ID: aclPrefetchSharee, PrimaryEmail: "sharee@example.com", FullName: "Sharee"}
 	for _, request := range aclPrefetchRequests {
-		if request.membersDecidedInBatch {
-			continue
-		}
 		t.Run(request.name, func(t *testing.T) {
 			h, acls := aclPrefetchServer()
 
@@ -158,30 +184,43 @@ func TestDecorationReadsEachACLPathOnce(t *testing.T) {
 	}
 }
 
-// TestDecorationReadsNoCachedCollectionACLAgain holds requests over calendar
-// 12's members to the reads of the collection's ACL the same request makes
-// without asking for an ACL property: decoration finds it in the cache.
-func TestDecorationReadsNoCachedCollectionACLAgain(t *testing.T) {
+// TestCalendarHomeListingReadsSharedCalendarsInOneQuery holds a sharee's
+// PROPFIND Depth: 1 of its calendar home to as many ACL queries with two
+// calendars shared with it as with six, and to no single-calendar access
+// resolution (GetAccessible) besides the listing (ListAccessible) that found
+// them, whatever properties it asks for.
+func TestCalendarHomeListingReadsSharedCalendarsInOneQuery(t *testing.T) {
 	sharee := &store.User{ID: aclPrefetchSharee, PrimaryEmail: "sharee@example.com", FullName: "Sharee"}
-	collectionReads := func(t *testing.T, method, depth, body string) int {
+	// serve answers the request listing the sharee's own calendar and the
+	// first shared of the six calendars aclPrefetchServer shares with it.
+	serve := func(t *testing.T, request aclPrefetchRequest, shared int) (aclQueries int, reads map[string]int) {
 		t.Helper()
-		h, acls := aclPrefetchServer()
-		if rr := serveDirectAs(h, sharee, method, "/dav/calendars/12/", depth, body); rr.Code != http.StatusMultiStatus {
+		h, counter := aclPrefetchServer()
+		fake := h.store.Calendars.(*fakeCalendarRepo)
+		fake.accessibleByUser[aclPrefetchSharee] = fake.accessibleByUser[aclPrefetchSharee][:1+shared]
+		acls := &aclPathCountingRepo{ACLRepository: counter}
+		calendars := &calendarAccessCountingRepo{CalendarRepository: fake}
+		h.store.ACLEntries, h.store.Calendars = acls, calendars
+
+		rr := serveDirectAs(h, sharee, request.method, request.target, request.depth, request.body)
+
+		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("status = %d, want 207: %s", rr.Code, rr.Body.String())
 		}
-		return acls.reads["/dav/calendars/12"]
+		if calendars.getAccessible != 0 {
+			t.Errorf("%d shared: GetAccessible calls = %d, want 0 after ListAccessible", shared, calendars.getAccessible)
+		}
+		return acls.queries, counter.reads
 	}
 	for _, request := range aclPrefetchRequests {
-		if !request.membersDecidedInBatch {
+		if request.target != "/dav/calendars/" {
 			continue
 		}
 		t.Run(request.name, func(t *testing.T) {
-			without := propfindOf(`<D:displayname/>`)
-			if request.method == "REPORT" {
-				without = multigetOf(`<D:getetag/>`)
-			}
-			if got, want := collectionReads(t, request.method, request.depth, request.body), collectionReads(t, request.method, request.depth, without); got != want {
-				t.Errorf("collection ACL reads = %d, want %d as without ACL properties", got, want)
+			few, fewReads := serve(t, request, 2)
+			many, manyReads := serve(t, request, 6)
+			if few != many {
+				t.Errorf("ACL queries = %d with 2 shared calendars (%v), %d with 6 (%v); want as many", few, fewReads, many, manyReads)
 			}
 		})
 	}

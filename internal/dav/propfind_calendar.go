@@ -31,6 +31,9 @@ func (b *propfindBuild) calendarHomeResponses(ctx context.Context, depth string,
 		if err != nil {
 			return nil, err
 		}
+		if err := h.prepareCalendarListingDecisions(ctx, user, cals); err != nil {
+			return nil, err
+		}
 		principalHref := aclutil.PrincipalHref(user.ID)
 
 		birthdayHref := birthdayCalendarHref()
