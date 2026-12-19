@@ -51,6 +51,11 @@ func (r *aclReportUserRepo) ListActive(context.Context) ([]store.User, error) {
 	return result, nil
 }
 
+func (r *aclReportUserRepo) ListActiveContaining(ctx context.Context, search store.ActiveUserSearch) ([]store.User, error) {
+	users, _ := r.ListActive(ctx)
+	return activeUsersContaining(users, search)
+}
+
 func (r *aclReportUserRepo) MarkOnboardingComplete(context.Context, int64) error { return nil }
 
 func (r *aclReportUserRepo) SetWeekStart(context.Context, int64, time.Weekday) error { return nil }

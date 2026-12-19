@@ -11,6 +11,11 @@ type UserRepository interface {
 	GetByID(ctx context.Context, id int64) (*User, error)
 	GetByEmail(ctx context.Context, email string) (*User, error)
 	ListActive(ctx context.Context) ([]User, error)
+	// ListActiveContaining returns, in ListActive's order, exactly the active
+	// users one of whose fields, lowered by strings.ToLower, holds one of the
+	// terms search gives for that field (ActiveUserSearch). Terms must be
+	// lowercase ASCII without NUL.
+	ListActiveContaining(ctx context.Context, search ActiveUserSearch) ([]User, error)
 	MarkOnboardingComplete(ctx context.Context, userID int64) error
 	SetWeekStart(ctx context.Context, userID int64, weekStart time.Weekday) error
 }
@@ -94,6 +99,14 @@ type ContactRepository interface {
 	// each contact carrying its identity, ETag, LastModified and BodySize, and
 	// no RawVCard or derived columns.
 	ListMetadataForBookPageAfter(ctx context.Context, addressBookID, afterID int64, limit int) ([]Contact, error)
+	// ListMetadataForBookPageAfterWithTerms reads the page
+	// ListMetadataForBookPageAfter reads, every row of it, each contact marked
+	// with whether its body may hold one of terms. MayHoldTerm is false only
+	// when the body -- its folded lines unfolded as vcard.ContentLines unfolds
+	// them and its ASCII letters lowercased -- contains none of terms with
+	// their ASCII letters lowercased, so no property value of a contact marked
+	// false holds a term, ASCII case aside. Terms are valid UTF-8 without NUL.
+	ListMetadataForBookPageAfterWithTerms(ctx context.Context, addressBookID, afterID int64, limit int, terms []string) ([]ContactTermRow, error)
 	ListForBookFiltered(ctx context.Context, addressBookID int64, f ContactFilter) ([]Contact, error)
 	ListForBookPaginated(ctx context.Context, addressBookID int64, limit, offset int) (*PaginatedResult[Contact], error)
 	// ListMetadataByUIDs reads the contacts holding the UIDs, as

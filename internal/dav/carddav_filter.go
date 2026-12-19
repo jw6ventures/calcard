@@ -2,7 +2,9 @@ package dav
 
 import (
 	"errors"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jw6ventures/calcard/internal/store"
 	"github.com/jw6ventures/calcard/internal/vcard"
@@ -258,4 +260,99 @@ func matchesCardParamFilter(prop *vcardProperty, filter *cardParamFilter) bool {
 		}
 	}
 	return false
+}
+
+// cardFilterBodyTerms names text the stored body of every card filter
+// matches holds: the body, unfolded and with its ASCII letters lowercased,
+// contains one of terms with theirs lowercased, which is what
+// store.ContactRepository.ListMetadataForBookPageAfterWithTerms tests. A
+// property value is a substring of its unfolded content line
+// (vcard.ContentLines, vcard.ParseLine), so a value matching a text-match
+// puts the match's term in the body. ok is false for a filter that can match
+// a card holding no such term: one matching by a property's absence, by a
+// negated or empty text-match, by a parameter alone, or by text the store
+// cannot compare as the collation folds it.
+func cardFilterBodyTerms(filter *cardFilter) (terms []string, ok bool) {
+	if filter == nil || len(filter.PropFilter) == 0 {
+		return nil, false
+	}
+	if filter.allOf {
+		// A match satisfies every prop-filter, so the terms of one suffice.
+		for i := range filter.PropFilter {
+			if terms, ok := cardPropFilterBodyTerms(&filter.PropFilter[i]); ok {
+				return terms, true
+			}
+		}
+		return nil, false
+	}
+	for i := range filter.PropFilter {
+		propTerms, ok := cardPropFilterBodyTerms(&filter.PropFilter[i])
+		if !ok {
+			return nil, false
+		}
+		terms = append(terms, propTerms...)
+	}
+	slices.Sort(terms)
+	return slices.Compact(terms), true
+}
+
+// cardPropFilterBodyTerms is cardFilterBodyTerms for one prop-filter, which
+// only a text-match every matching property satisfies constrains.
+func cardPropFilterBodyTerms(filter *cardPropFilter) ([]string, bool) {
+	if filter.IsNotDefined != nil || filter.TextMatch == nil || (!filter.allOf && len(filter.ParamFilter) > 0) {
+		return nil, false
+	}
+	return textMatchBodyTerms(filter.TextMatch)
+}
+
+// textMatchBodyTerms names what a value matching match holds. Every match
+// type requires the folded value to contain the folded text. Under
+// i;ascii-casemap the fold maps ASCII letters alone, so the value contains
+// the text ASCII case aside. Under i;unicode-casemap the text is pushed down
+// only when it folds to ASCII: cases.Fold maps one character at a time, each
+// ASCII character to its lowercase form and every non-ASCII character but
+// those of unicodeFoldsIntoASCII to non-empty non-ASCII text, so the run of
+// the folded value holding the text is the fold of a run of the value made
+// of ASCII characters and of those characters. Either the value holds the
+// text ASCII case aside, or it holds one of those characters whose fold
+// shares a character with the text.
+func textMatchBodyTerms(match *textMatch) ([]string, bool) {
+	text := match.foldedText
+	if match.negate || text == "" || !utf8.ValidString(text) || strings.IndexByte(text, 0) >= 0 {
+		return nil, false
+	}
+	if match.asciiFold {
+		return []string{text}, true
+	}
+	if !isASCII(text) {
+		return nil, false
+	}
+	terms := []string{text}
+	for _, char := range unicodeFoldsIntoASCII {
+		if strings.ContainsAny(foldText(char, false), text) {
+			terms = append(terms, char)
+		}
+	}
+	return terms, true
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// unicodeFoldsIntoASCII lists every non-ASCII character whose Unicode case
+// folding (cases.Fold) holds an ASCII character or is empty: KELVIN SIGN
+// folds to "k", LONG S to "s", the sharp s to "ss", the dotted capital I to
+// "i" and a combining dot, the Latin ligatures to their letters. A value
+// holding one may match ASCII text it does not hold.
+var unicodeFoldsIntoASCII = []string{
+	"\u00DF", "\u0130", "\u0149", "\u017F", "\u01F0",
+	"\u1E96", "\u1E97", "\u1E98", "\u1E99", "\u1E9A", "\u1E9E",
+	"\u212A",
+	"\uFB00", "\uFB01", "\uFB02", "\uFB03", "\uFB04", "\uFB05", "\uFB06",
 }

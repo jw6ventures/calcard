@@ -3,7 +3,9 @@ package dav
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -26,6 +28,9 @@ type fakeContactRepo struct {
 	// bodies: ListMetadataForBookPageAfter, ListMetadataByResourceNames and
 	// ListChangesAfter.
 	metadataLookupCount int
+	// termPageLookupCount counts the ListMetadataForBookPageAfterWithTerms
+	// calls, which metadataLookupCount and pageLookupCount count too.
+	termPageLookupCount int
 	// bodyPageLookupCount counts the ListForBookPageAfter calls, whose page
 	// carries every contact's body; pageLookupCount counts them beside the
 	// ListMetadataForBookPageAfter calls.
@@ -274,6 +279,49 @@ func (f *fakeContactRepo) ListMetadataForBookPageAfter(ctx context.Context, book
 	f.metadataLookupCount++
 	contacts, err := f.pageAfter(ctx, bookID, afterID, limit)
 	return fakeContactMetadata(contacts), err
+}
+
+func (f *fakeContactRepo) ListMetadataForBookPageAfterWithTerms(ctx context.Context, bookID, afterID int64, limit int, terms []string) ([]store.ContactTermRow, error) {
+	f.metadataLookupCount++
+	f.termPageLookupCount++
+	contacts, err := f.pageAfter(ctx, bookID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]store.ContactTermRow, len(contacts))
+	for i := range contacts {
+		rows[i].MayHoldTerm = fakeBodyHoldsTerm(contacts[i].RawVCard, terms)
+	}
+	for i, contact := range fakeContactMetadata(contacts) {
+		rows[i].Contact = contact
+	}
+	return rows, nil
+}
+
+var fakeFoldBreak = regexp.MustCompile("\n[ \t]")
+
+// fakeBodyHoldsTerm is the store's term match: the body, with CRLF and a bare
+// CR read as LF, each LF followed by a space or tab dropped with it, and its
+// ASCII letters lowercased, contains one of terms lowercased the same way.
+func fakeBodyHoldsTerm(body string, terms []string) bool {
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
+	body = fakeASCIILower(fakeFoldBreak.ReplaceAllString(body, ""))
+	for _, term := range terms {
+		if strings.Contains(body, fakeASCIILower(term)) {
+			return true
+		}
+	}
+	return false
+}
+
+func fakeASCIILower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 func (f *fakeContactRepo) pageAfter(ctx context.Context, bookID, afterID int64, limit int) ([]store.Contact, error) {

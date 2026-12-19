@@ -4521,6 +4521,18 @@ func (f *fakeContactRepo) ListMetadataForBookPageAfter(ctx context.Context, book
 	return contactsWithoutBodies(contacts), err
 }
 
+// ListMetadataForBookPageAfterWithTerms reads ListMetadataForBookPageAfter's
+// page with every contact marked as possibly holding a term, which the
+// interface allows of any body.
+func (f *fakeContactRepo) ListMetadataForBookPageAfterWithTerms(ctx context.Context, bookID, afterID int64, limit int, _ []string) ([]store.ContactTermRow, error) {
+	contacts, err := f.ListMetadataForBookPageAfter(ctx, bookID, afterID, limit)
+	rows := make([]store.ContactTermRow, len(contacts))
+	for i, contact := range contacts {
+		rows[i] = store.ContactTermRow{Contact: contact, MayHoldTerm: true}
+	}
+	return rows, err
+}
+
 func contactsWithoutBodies(contacts []store.Contact) []store.Contact {
 	result := make([]store.Contact, len(contacts))
 	for i, contact := range contacts {
@@ -4618,6 +4630,10 @@ func (f *fakeUserRepo) ListActive(ctx context.Context) ([]store.User, error) {
 		result = append(result, *user)
 	}
 	return result, nil
+}
+
+func (f *fakeUserRepo) ListActiveContaining(context.Context, store.ActiveUserSearch) ([]store.User, error) {
+	return nil, nil
 }
 
 func (f *fakeUserRepo) MarkOnboardingComplete(ctx context.Context, userID int64) error {

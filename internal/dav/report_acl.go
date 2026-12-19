@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	aclutil "github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -620,16 +621,19 @@ func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, requ
 	if h.store == nil || h.store.Users == nil {
 		return nil, errors.New("principal repository unavailable")
 	}
-	principals, err := h.store.Users.ListActive(ctx)
+	principals, err := h.principalSearchCandidates(ctx, request.Searches)
 	if err != nil {
 		return nil, err
 	}
-	responses := make([]response, 0, len(principals))
-	for i := range principals {
-		principal := &principals[i]
-		if !principalMatchesSearches(principal, request.Searches, request.Test == "anyof") {
-			continue
-		}
+	matches := slices.DeleteFunc(principals, func(principal store.User) bool {
+		return !principalMatchesSearches(&principal, request.Searches, request.Test == "anyof")
+	})
+	if err := h.prefetchPrincipalACLEntries(ctx, matches); err != nil {
+		return nil, err
+	}
+	responses := make([]response, 0, len(matches))
+	for i := range matches {
+		principal := &matches[i]
 		href := aclutil.PrincipalHref(principal.ID)
 		allowed, err := h.checkACLPrivilege(ctx, user, href, "read")
 		if err != nil {
@@ -645,6 +649,85 @@ func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, requ
 		}
 	}
 	return responses, nil
+}
+
+// principalSearchCandidates lists, in ListActive's order, principals holding
+// every one the searches match: those holding the text of a search in the
+// field principalSearchTerms names for it, or, where it cannot name the
+// text, every active principal. principalMatchesSearches decides each.
+func (h *DavServer) principalSearchCandidates(ctx context.Context, searches []principalPropertySearchElement) ([]store.User, error) {
+	if terms, ok := principalSearchTerms(searches); ok {
+		return h.store.Users.ListActiveContaining(ctx, terms)
+	}
+	return h.store.Users.ListActive(ctx)
+}
+
+// principalSearchTerms names, for each search, its text in the field of its
+// first property, lowered as principalMatchesSearch lowers it. A search
+// matches only a principal each property of which holds its text, and none
+// at all when one of them is not searched, so whether the searches are ANDed
+// or ORed, a principal they match holds the text of one of them in that
+// field. The display name is the full name, the email or "Principal <id>"
+// (principalDisplayName), trimmed, and so a run of the characters of a text
+// ActiveUserSearch.DisplayName names, which strings.ToLower lowers one
+// character at a time. ok is false when such a text lowers to non-ASCII,
+// which the store cannot look for as strings.ToLower lowers it.
+func principalSearchTerms(searches []principalPropertySearchElement) (terms store.ActiveUserSearch, ok bool) {
+	for _, search := range searches {
+		if len(search.Prop.Properties) == 0 {
+			continue
+		}
+		var field *[]string
+		switch search.Prop.Properties[0].XMLName {
+		case principalSearchProperties[0].name:
+			field = &terms.DisplayName
+		case principalSearchProperties[1].name:
+			field = &terms.Email
+		case principalSearchProperties[2].name:
+			field = &terms.MailtoEmail
+		default:
+			continue
+		}
+		text := strings.ToLower(search.Match)
+		if strings.IndexFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			return store.ActiveUserSearch{}, false
+		}
+		*field = append(*field, text)
+	}
+	return terms, true
+}
+
+// prefetchPrincipalACLEntries reads, in one query, the ACL of each of
+// principals into the request's ACL cache, from which checkACLPrivilege then
+// decides read on each. That ACL is all the decision reads: a principal
+// resource is canonical as it is named, and is a member of no collection
+// whose ACL it inherits (aclDecisionPaths). The decision does not read the
+// requester's own, which it owns, but decorating its answer with DAV:acl or
+// DAV:current-user-privilege-set does, so it is read along with the rest.
+func (h *DavServer) prefetchPrincipalACLEntries(ctx context.Context, principals []store.User) error {
+	cache := aclEntryCacheFromContext(ctx)
+	if !h.hasACLStore() || cache == nil {
+		return nil
+	}
+	paths := make([]string, 0, len(principals))
+	for _, principal := range principals {
+		resourcePath := cleanDAVPath(aclutil.PrincipalHref(principal.ID))
+		if _, cached := cache.get(resourcePath); !cached {
+			paths = append(paths, resourcePath)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	entries, err := h.store.ACLEntries.ListByResources(ctx, paths)
+	if err != nil {
+		return err
+	}
+	byPath := groupACLEntriesByPath(entries, len(paths))
+	for _, resourcePath := range paths {
+		cache.put(resourcePath, byPath[resourcePath])
+	}
+	return nil
 }
 
 // principalMatchesSearches applies the RFC 3744 §9.4 conjunction: a principal

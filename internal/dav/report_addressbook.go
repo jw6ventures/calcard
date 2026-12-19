@@ -70,22 +70,14 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 	query := h.newAddressBookQueryRun(user, book, filter, reqProp, addressDataReq, func(contact store.Contact) string {
 		return addressObjectHref(baseHref, contactResourceName(contact))
 	}, stopAfter, certain)
-	// A filter matching nothing costs the same parse per contact as one
-	// matching everything, so the row budget is what bounds a query whose
+	// A filter matching nothing examines as many contacts as one matching
+	// everything, so the row budget is what bounds a query whose
 	// response count never grows. A page reaching past the budget is trimmed
 	// to what is left of it rather than dropped, so no candidate row the
 	// budget allows goes unexamined -- dropping it would answer nothing at
 	// all for a budget shorter than one page. The query then stops reading
 	// and reports what it has under the §8.6.2 truncation marker.
-	truncated, err := pageThroughMetadata(ctx, rowLimit, overflowTrims, func() bool { return query.matches < stopAfter },
-		func(ctx context.Context, afterID int64) ([]store.Contact, error) {
-			contacts, err := h.store.Contacts.ListMetadataForBookPageAfter(ctx, book.ID, afterID, multistatusPageSize)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list contacts: %w", err)
-			}
-			return contacts, nil
-		},
-		func(contact store.Contact) int64 { return contact.ID }, query.page)
+	truncated, err := h.scanAddressBook(ctx, book.ID, rowLimit, query)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +120,47 @@ func (h *DavServer) addressBookQuery(ctx context.Context, user *store.User, book
 		})
 	}
 	return responses, nil
+}
+
+// scanAddressBook pages through the metadata of the address book bookID for
+// query, the row budget counting every row read. When the filter names terms
+// a matching card's body holds (cardFilterBodyTerms), the store marks each
+// row whose body may hold one, and the others, which the filter cannot
+// match, are passed over without their bodies being read. They still count
+// against the budget, so the rows a query examines and where it truncates
+// are those of judging every card.
+func (h *DavServer) scanAddressBook(ctx context.Context, bookID int64, rowLimit int, query *addressBookQueryRun) (bool, error) {
+	more := func() bool { return query.matches < query.stopAfter }
+	terms, ok := cardFilterBodyTerms(query.filter)
+	if !ok {
+		return pageThroughMetadata(ctx, rowLimit, overflowTrims, more,
+			func(ctx context.Context, afterID int64) ([]store.Contact, error) {
+				contacts, err := h.store.Contacts.ListMetadataForBookPageAfter(ctx, bookID, afterID, multistatusPageSize)
+				if err != nil {
+					return nil, fmt.Errorf("failed to list contacts: %w", err)
+				}
+				return contacts, nil
+			},
+			func(contact store.Contact) int64 { return contact.ID }, query.page)
+	}
+	return pageThroughMetadata(ctx, rowLimit, overflowTrims, more,
+		func(ctx context.Context, afterID int64) ([]store.ContactTermRow, error) {
+			rows, err := h.store.Contacts.ListMetadataForBookPageAfterWithTerms(ctx, bookID, afterID, multistatusPageSize, terms)
+			if err != nil {
+				return nil, fmt.Errorf("failed to list contacts: %w", err)
+			}
+			return rows, nil
+		},
+		func(row store.ContactTermRow) int64 { return row.ID },
+		func(ctx context.Context, rows []store.ContactTermRow) error {
+			candidates := make([]store.Contact, 0, len(rows))
+			for _, row := range rows {
+				if row.MayHoldTerm {
+					candidates = append(candidates, row.Contact)
+				}
+			}
+			return query.page(ctx, candidates)
+		})
 }
 
 // addressBookQueryRun is one addressbook-query over a collection's pages.
@@ -394,12 +427,10 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 		}
 	}
 	if len(names) > 0 {
-		collectionPath := addressBookCollectionResourcePath(book.ID)
-		entriesByPath, err := h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
+		decider, err := h.memberACLDecider(ctx, user, book.UserID, addressBookCollectionResourcePath(book.ID), names)
 		if err != nil {
 			return nil, "", err
 		}
-		decider := newBatchedObjectACLDecider(user, book.UserID, collectionPath, entriesByPath)
 		removed := make(map[string]struct{}, len(names))
 		for _, name := range names {
 			if decider.member(addressBookMemberPolicy, name, "read") != memberAccessGranted {

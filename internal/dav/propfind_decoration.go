@@ -230,51 +230,51 @@ func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, 
 	return nil
 }
 
+// prefetchPropfindACLEntries reads, in one query, the ACL of each response's
+// resource and, for a member, of its collection, into the request's ACL cache
+// under the key aclEntriesForResource looks it up by. A path the cache already
+// holds is not read again: the cache holds what ListByResources answered for
+// it earlier in the request, and every write that changes an ACL drops the
+// cache (invalidateDAVRequestState), so the path is then read again.
 func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.User, responses []response) error {
-	if !h.hasACLStore() {
+	cache := aclEntryCacheFromContext(ctx)
+	if !h.hasACLStore() || cache == nil {
 		return nil
 	}
-	canonicalSeen := make(map[string]struct{})
-	var canonicalPaths []string
-	addCanonical := func(resourcePath string) {
+	seen := make(map[string]struct{})
+	var queryPaths []string
+	add := func(resourcePath string) {
 		resourcePath = cleanDAVPath(resourcePath)
-		if resourcePath == "" {
+		if resourcePath == "" || isProtectedVirtualDAVRoot(resourcePath) {
 			return
 		}
-		if _, ok := canonicalSeen[resourcePath]; ok {
+		if _, ok := seen[resourcePath]; ok {
 			return
 		}
-		canonicalSeen[resourcePath] = struct{}{}
-		canonicalPaths = append(canonicalPaths, resourcePath)
+		seen[resourcePath] = struct{}{}
+		if _, cached := cache.get(resourcePath); !cached {
+			queryPaths = append(queryPaths, resourcePath)
+		}
 	}
 	for _, response := range responses {
 		resourcePath, err := h.canonicalDAVHref(ctx, user, response.Href)
 		if err != nil {
 			return err
 		}
-		addCanonical(resourcePath)
+		add(resourcePath)
 		if target := parseDAVTarget(resourcePath); target.Valid && target.Resource {
-			addCanonical(path.Dir(resourcePath))
+			add(path.Dir(resourcePath))
 		}
 	}
-
-	// Cache each resource under the key aclEntriesForResource looks it up by.
-	queryPaths := make([]string, 0, len(canonicalPaths))
-	for _, resourcePath := range canonicalPaths {
-		if !isProtectedVirtualDAVRoot(resourcePath) {
-			queryPaths = append(queryPaths, resourcePath)
-		}
+	if len(queryPaths) == 0 {
+		return nil
 	}
 	entries, err := h.store.ACLEntries.ListByResources(ctx, queryPaths)
 	if err != nil {
 		return err
 	}
 	byPath := groupACLEntriesByPath(entries, len(queryPaths))
-	cache := aclEntryCacheFromContext(ctx)
-	if cache == nil {
-		return nil
-	}
-	for _, resourcePath := range canonicalPaths {
+	for _, resourcePath := range queryPaths {
 		cache.put(resourcePath, byPath[resourcePath])
 	}
 	return nil
