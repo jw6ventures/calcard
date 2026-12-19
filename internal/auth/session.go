@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/config"
@@ -17,6 +18,15 @@ import (
 const (
 	sessionCookieName = "calcard_session"
 	sessionDuration   = 7 * 24 * time.Hour
+
+	// lastSeenThrottle is the minimum age of last_seen_at before a request
+	// rewrites it. The column only feeds the Sessions page, which shows it at
+	// minute resolution, and no expiry or idle timeout is derived from it, so
+	// a minute of staleness is invisible.
+	lastSeenThrottle = time.Minute
+	// lastSeenTouchTimeout bounds the background write so a slow database
+	// cannot pile up goroutines waiting on pool connections.
+	lastSeenTouchTimeout = 5 * time.Second
 )
 
 type SessionManager struct {
@@ -24,6 +34,14 @@ type SessionManager struct {
 	store          *store.Store
 	secure         bool
 	trustedProxies clientip.TrustedProxies
+
+	// touchMu guards the touch claims: session ID to when this process last
+	// started a last_seen_at write for it. Every request for one stale session
+	// loads the same stale row, and the claim makes only the first of them write.
+	touchMu            sync.Mutex
+	touchClaims        map[string]time.Time
+	touchClaimsSweptAt time.Time
+	pendingTouches     sync.WaitGroup
 }
 
 func NewSessionManager(cfg *config.Config, st *store.Store) *SessionManager {
@@ -112,11 +130,65 @@ func (m *SessionManager) GetSession(ctx context.Context, r *http.Request) (*stor
 		return nil, nil
 	}
 
-	go func() {
-		_ = m.store.Sessions.TouchLastSeen(context.Background(), session.ID)
-	}()
+	m.touchLastSeenThrottled(session)
 
 	return session, nil
+}
+
+// touchLastSeenThrottled records session activity off the request path, at
+// most once per lastSeenThrottle per session. The write runs on a context
+// detached from the request, which has usually finished by then, but bounded so
+// it cannot hold a connection indefinitely.
+func (m *SessionManager) touchLastSeenThrottled(session *store.Session) {
+	now := time.Now()
+	if now.Sub(session.LastSeenAt) < lastSeenThrottle {
+		return
+	}
+	id := session.ID
+	if !m.claimTouch(id, now) {
+		return
+	}
+	m.pendingTouches.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), lastSeenTouchTimeout)
+		defer cancel()
+		if err := m.store.Sessions.TouchLastSeen(ctx, id); err != nil {
+			m.releaseTouch(id, now)
+		}
+	})
+}
+
+// claimTouch reports whether the caller should write last_seen_at for id, and
+// if so records the claim. Claims older than lastSeenThrottle are swept at most
+// once per throttle period, so the map holds only sessions touched recently.
+func (m *SessionManager) claimTouch(id string, now time.Time) bool {
+	m.touchMu.Lock()
+	defer m.touchMu.Unlock()
+	if claimedAt, ok := m.touchClaims[id]; ok && now.Sub(claimedAt) < lastSeenThrottle {
+		return false
+	}
+	if m.touchClaims == nil {
+		m.touchClaims = make(map[string]time.Time)
+	}
+	if now.Sub(m.touchClaimsSweptAt) >= lastSeenThrottle {
+		for claimedID, claimedAt := range m.touchClaims {
+			if now.Sub(claimedAt) >= lastSeenThrottle {
+				delete(m.touchClaims, claimedID)
+			}
+		}
+		m.touchClaimsSweptAt = now
+	}
+	m.touchClaims[id] = now
+	return true
+}
+
+// releaseTouch drops the claim a failed write made, so the next request retries
+// instead of waiting out the throttle on a write that never happened.
+func (m *SessionManager) releaseTouch(id string, claimedAt time.Time) {
+	m.touchMu.Lock()
+	defer m.touchMu.Unlock()
+	if m.touchClaims[id].Equal(claimedAt) {
+		delete(m.touchClaims, id)
+	}
 }
 
 // CurrentUserID returns the user and session r's session cookie names, and ok

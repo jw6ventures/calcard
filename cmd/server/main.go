@@ -119,6 +119,9 @@ func runServer(ctx context.Context, opts ServerOptions) error {
 	// The retention window is measured in weeks, so an hourly pass keeps the
 	// table bounded without the prune ever being the reason a query is slow.
 	go store.StartDeletedResourceCleanup(ctx, stor.DeletedResources, time.Hour, cfg.DAV.SyncHistoryRetention)
+	// Sessions live for days and lookups already ignore expired ones, so an
+	// hourly pass only has to keep the table from growing.
+	go store.StartSessionCleanup(ctx, stor.Sessions, time.Hour)
 
 	if opts.Router.Logger == nil {
 		opts.Router.Logger = &jw6utils

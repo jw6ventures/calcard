@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +19,13 @@ type ctxKey string
 const (
 	routeLabelKey   ctxKey = "metrics_route"
 	requestIDCtxKey ctxKey = "metrics_request_id"
+)
+
+// Route labels are always registered chi patterns or one of these constants,
+// never a request path, so the series count stays bounded by the route table.
+const (
+	unmatchedRoute = "unmatched"
+	unknownRoute   = "unknown"
 )
 
 var (
@@ -46,14 +53,19 @@ var (
 )
 
 // Middleware records request metrics and enriches the context with labels for downstream instrumentation.
+// The route label is the chi pattern the request matched, resolved once the
+// handler chain has run, so the middleware may be installed with Use on the
+// root mux, before routing happens.
 func Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			route := routePattern(r)
-			reqID := middleware.GetReqID(r.Context())
-
+			route := &requestRoute{live: chi.RouteContext(r.Context())}
+			// Sealing must also happen when the handler panics: the recovering
+			// middleware sits outside this one, and chi pools the route context
+			// after it.
+			defer route.seal()
 			ctx := context.WithValue(r.Context(), routeLabelKey, route)
-			if reqID != "" {
+			if reqID := middleware.GetReqID(r.Context()); reqID != "" {
 				ctx = context.WithValue(ctx, requestIDCtxKey, reqID)
 			}
 
@@ -62,15 +74,16 @@ func Middleware() func(http.Handler) http.Handler {
 
 			next.ServeHTTP(ww, r.WithContext(ctx))
 
+			label := route.seal()
 			status := ww.Status()
 			method := r.Method
 			duration := time.Since(start).Seconds()
 			statusCode := strconv.Itoa(status)
 
-			httpRequestsTotal.WithLabelValues(method, route).Inc()
-			httpRequestDuration.WithLabelValues(method, route, statusCode).Observe(duration)
+			httpRequestsTotal.WithLabelValues(method, label).Inc()
+			httpRequestDuration.WithLabelValues(method, label, statusCode).Observe(duration)
 			if status >= http.StatusInternalServerError {
-				httpErrorsTotal.WithLabelValues(method, route, statusCode).Inc()
+				httpErrorsTotal.WithLabelValues(method, label, statusCode).Inc()
 			}
 		})
 	}
@@ -96,17 +109,47 @@ func RequestIDFromContext(ctx context.Context) string {
 }
 
 func routeFromContext(ctx context.Context) string {
-	if route, ok := ctx.Value(routeLabelKey).(string); ok && route != "" {
-		return route
+	if route, ok := ctx.Value(routeLabelKey).(*requestRoute); ok {
+		return route.label()
 	}
-	return "unknown"
+	return unknownRoute
 }
 
-func routePattern(r *http.Request) string {
-	if rctx := chi.RouteContext(r.Context()); rctx != nil {
-		if pattern := strings.TrimSpace(rctx.RoutePattern()); pattern != "" {
-			return pattern
-		}
+// requestRoute resolves the route label for observations made with a request's
+// context. chi resets its route context and returns it to a pool once the root
+// mux's handler chain returns, but a goroutine may still hold the request's
+// context after that. The middleware seals the final label before it returns,
+// and readers consult the live route context only until then.
+type requestRoute struct {
+	mu     sync.Mutex
+	live   *chi.Context
+	final  string
+	sealed bool
+}
+
+func (r *requestRoute) label() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sealed {
+		return r.final
 	}
-	return r.URL.Path
+	return patternLabel(r.live)
+}
+
+func (r *requestRoute) seal() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.sealed {
+		r.final = patternLabel(r.live)
+		r.sealed = true
+		r.live = nil
+	}
+	return r.final
+}
+
+func patternLabel(rctx *chi.Context) string {
+	if pattern := rctx.RoutePattern(); pattern != "" {
+		return pattern
+	}
+	return unmatchedRoute
 }

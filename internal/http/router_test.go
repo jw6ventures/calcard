@@ -22,6 +22,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/http/clientip"
 	"github.com/jw6ventures/calcard/internal/http/ratelimit"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/time/rate"
 )
@@ -429,6 +430,48 @@ func TestNewRouterMetricsCanBeDisabled(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("/metrics status = %d", rec.Code)
+	}
+}
+
+func TestNewRouterLabelsMetricsByRoutePatternNotPath(t *testing.T) {
+	db, _, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	r := NewRouter(&config.Config{BaseURL: "http://localhost:8080"}, store.New(db), nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dav/calendars/123/abc.ics", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /dav/calendars/123/abc.ics = %d", rec.Code)
+	}
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	sawDAVPattern := false
+	for _, mf := range families {
+		if !strings.HasPrefix(mf.GetName(), "calcard_") {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() != "route" {
+					continue
+				}
+				if strings.Contains(lp.GetValue(), "123") {
+					t.Errorf("%s has a series labelled route=%q", mf.GetName(), lp.GetValue())
+				}
+				if mf.GetName() == "calcard_http_requests_total" && lp.GetValue() == "/dav/*" {
+					sawDAVPattern = true
+				}
+			}
+		}
+	}
+	if !sawDAVPattern {
+		t.Fatal(`calcard_http_requests_total has no series labelled route="/dav/*"`)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,6 +140,151 @@ func TestSessionManagerCurrentUserIDReadsSessionAndTouchesLastSeen(t *testing.T)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("TouchLastSeen() was not called")
+	}
+}
+
+type touchCall struct {
+	sessionID   string
+	hasDeadline bool
+	ctxErr      error
+}
+
+// touchRecorder records each TouchLastSeen received by the manager
+// newTouchRecordingManager builds.
+type touchRecorder struct {
+	mu       sync.Mutex
+	calls    []touchCall
+	touchErr error
+}
+
+func (r *touchRecorder) recorded() []touchCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]touchCall(nil), r.calls...)
+}
+
+func newTouchRecordingManager(lastSeenAt time.Time, touchErr error) (*SessionManager, *touchRecorder) {
+	recorder := &touchRecorder{touchErr: touchErr}
+	manager := NewSessionManager(&config.Config{BaseURL: "https://calcard.example"}, &store.Store{
+		Sessions: &sessionRepoMock{
+			getByIDFn: func(_ context.Context, id string) (*store.Session, error) {
+				return &store.Session{ID: id, UserID: 55, LastSeenAt: lastSeenAt}, nil
+			},
+			touchLastSeenFn: func(ctx context.Context, id string) error {
+				_, hasDeadline := ctx.Deadline()
+				recorder.mu.Lock()
+				defer recorder.mu.Unlock()
+				recorder.calls = append(recorder.calls, touchCall{sessionID: id, hasDeadline: hasDeadline, ctxErr: ctx.Err()})
+				return recorder.touchErr
+			},
+		},
+	})
+	return manager, recorder
+}
+
+func getSessionWithCookie(t *testing.T, ctx context.Context, manager *SessionManager, sessionID string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/calendars/events.json", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessionID})
+	session, err := manager.GetSession(ctx, req)
+	if err != nil || session == nil || session.ID != sessionID {
+		t.Errorf("GetSession() = (%#v, %v), want session %q", session, err, sessionID)
+	}
+}
+
+func TestSessionManagerGetSessionSkipsTouchWhenLastSeenIsRecent(t *testing.T) {
+	manager, recorder := newTouchRecordingManager(time.Now().Add(-5*time.Second), nil)
+
+	getSessionWithCookie(t, context.Background(), manager, "session-55")
+	manager.pendingTouches.Wait()
+
+	if calls := recorder.recorded(); len(calls) != 0 {
+		t.Fatalf("TouchLastSeen() calls = %+v, want none for a session seen seconds ago", calls)
+	}
+}
+
+// The touch outlives the request that triggered it, so it must not inherit the
+// request's cancellation, but a database that stops answering must not leave
+// it holding a pool connection forever either.
+func TestSessionManagerGetSessionTouchesStaleSessionOnceWithDeadline(t *testing.T) {
+	manager, recorder := newTouchRecordingManager(time.Now().Add(-time.Hour), nil)
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	cancelRequest()
+
+	getSessionWithCookie(t, requestCtx, manager, "session-55")
+	manager.pendingTouches.Wait()
+
+	calls := recorder.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("TouchLastSeen() calls = %+v, want exactly one", calls)
+	}
+	if calls[0].sessionID != "session-55" {
+		t.Fatalf("TouchLastSeen() id = %q, want session-55", calls[0].sessionID)
+	}
+	if !calls[0].hasDeadline {
+		t.Fatal("TouchLastSeen() context has no deadline")
+	}
+	if calls[0].ctxErr != nil {
+		t.Fatalf("TouchLastSeen() context error = %v, want it detached from the finished request", calls[0].ctxErr)
+	}
+}
+
+// A page load fires several XHRs at once and each loads the same stale
+// last_seen_at, so without coalescing every one of them would issue the UPDATE.
+// Requests that loaded the row before the first touch committed must not
+// write again either.
+func TestSessionManagerGetSessionCoalescesTouchesOfOneStaleSession(t *testing.T) {
+	manager, recorder := newTouchRecordingManager(time.Now().Add(-time.Hour), nil)
+
+	const requests = 32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			<-start
+			getSessionWithCookie(t, context.Background(), manager, "session-55")
+		})
+	}
+	close(start)
+	wg.Wait()
+	manager.pendingTouches.Wait()
+
+	getSessionWithCookie(t, context.Background(), manager, "session-55")
+	manager.pendingTouches.Wait()
+
+	if calls := recorder.recorded(); len(calls) != 1 {
+		t.Fatalf("TouchLastSeen() calls = %d, want 1 for %d requests of one stale session", len(calls), requests+1)
+	}
+}
+
+func TestSessionManagerGetSessionTouchesEachStaleSession(t *testing.T) {
+	manager, recorder := newTouchRecordingManager(time.Now().Add(-time.Hour), nil)
+
+	getSessionWithCookie(t, context.Background(), manager, "session-a")
+	getSessionWithCookie(t, context.Background(), manager, "session-b")
+	manager.pendingTouches.Wait()
+
+	touched := map[string]int{}
+	for _, call := range recorder.recorded() {
+		touched[call.sessionID]++
+	}
+	if touched["session-a"] != 1 || touched["session-b"] != 1 || len(touched) != 2 {
+		t.Fatalf("TouchLastSeen() calls per session = %v, want one each", touched)
+	}
+}
+
+// A touch that failed recorded nothing, so the next request must try again
+// rather than wait out the throttle on a write that never happened.
+func TestSessionManagerGetSessionRetriesTouchAfterFailure(t *testing.T) {
+	manager, recorder := newTouchRecordingManager(time.Now().Add(-time.Hour), errors.New("connection refused"))
+
+	getSessionWithCookie(t, context.Background(), manager, "session-55")
+	manager.pendingTouches.Wait()
+	getSessionWithCookie(t, context.Background(), manager, "session-55")
+	manager.pendingTouches.Wait()
+
+	if calls := recorder.recorded(); len(calls) != 2 {
+		t.Fatalf("TouchLastSeen() calls = %d, want a retry after the failed touch", len(calls))
 	}
 }
 

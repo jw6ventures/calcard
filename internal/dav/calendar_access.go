@@ -133,7 +133,9 @@ func calendarAccessFromContext(user *store.User, cal *store.Calendar, pc *privil
 
 // storedCalendarAccess returns the store's resolution of user's access to
 // calendar id. It depends on neither the path nor the privilege being decided,
-// so a request reads it once however many members it decides.
+// so a request reads it once however many members it decides. The calendar
+// row it carries is the one GetByID reads, so getCalendar serves it from then
+// on rather than reading it again.
 func (h *DavServer) storedCalendarAccess(ctx context.Context, user *store.User, id int64) (*store.CalendarAccess, error) {
 	if user == nil || h.store == nil || h.store.Calendars == nil {
 		return nil, nil
@@ -148,6 +150,9 @@ func (h *DavServer) storedCalendarAccess(ctx context.Context, user *store.User, 
 		return nil, err
 	}
 	state.memoizeCalendarAccess(key, access)
+	if access != nil {
+		state.putCalendar(&access.Calendar)
+	}
 	return access, nil
 }
 

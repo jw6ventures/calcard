@@ -232,20 +232,34 @@ func memberNames[T any](rows []T, name func(T) string) []string {
 }
 
 // authorizeMembers decides privilege on each row of the collection at
-// collectionPath, owned by ownerID, from one prefetch of their ACL entries,
-// settling what the entries leave undecided by policy.
+// collectionPath, owned by ownerID, from at most one read of their ACL
+// entries, settling what the entries leave undecided by policy.
 func authorizeMembers[T any](ctx context.Context, h *DavServer, user *store.User, ownerID int64, collectionPath string, rows []T, name func(T) string, policy memberPolicy, privilege string) ([]memberAccess, error) {
 	names := memberNames(rows, name)
-	entries, err := h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
+	decider, err := h.memberACLDecider(ctx, user, ownerID, collectionPath, names)
 	if err != nil {
 		return nil, err
 	}
-	decider := newBatchedObjectACLDecider(user, ownerID, collectionPath, entries)
 	access := make([]memberAccess, len(rows))
 	for i := range names {
 		access[i] = decider.member(policy, names[i], privilege)
 	}
 	return access, nil
+}
+
+// memberACLDecider is the batched decider of the members names of the
+// collection at collectionPath, owned by ownerID. The owner is granted every
+// privilege on every addressable member whatever the entries say, and no
+// decision of the owner's reads them, so they are read only for anyone else.
+func (h *DavServer) memberACLDecider(ctx context.Context, user *store.User, ownerID int64, collectionPath string, names []string) (*batchedObjectACLDecider, error) {
+	if user != nil && user.ID == ownerID {
+		return newBatchedObjectACLDecider(user, ownerID, collectionPath, nil), nil
+	}
+	entries, err := h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
+	if err != nil {
+		return nil, err
+	}
+	return newBatchedObjectACLDecider(user, ownerID, collectionPath, entries), nil
 }
 
 // objectEntries returns the ACL of the member resourceName in ACE order.

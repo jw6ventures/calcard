@@ -2,6 +2,7 @@ package dav
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/xml"
 	"fmt"
 	"math"
@@ -17,6 +18,8 @@ import (
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
+	"github.com/jw6ventures/calcard/internal/testutil/pgtest"
+	"github.com/lib/pq"
 )
 
 const propSelectorTestNamespace = "urn:x"
@@ -562,4 +565,77 @@ func BenchmarkCalendarQueryNormalRequest(b *testing.B) {
 	for b.Loop() {
 		propSelectorCalendarReport(b, h, body)
 	}
+}
+
+// ownerCalendarRoundTripBench is a PostgreSQL store whose connections count
+// every statement, holding one calendar of members events read by its owner.
+type ownerCalendarRoundTripBench struct {
+	h          *DavServer
+	owner      *store.User
+	collection string
+	queries    *davQueryCounter
+}
+
+func newOwnerCalendarRoundTripBench(b *testing.B, members int) *ownerCalendarRoundTripBench {
+	b.Helper()
+	connector, err := pq.NewConnector(pgtest.Schema(b, "calcard_dav_bench"))
+	if err != nil {
+		b.Fatalf("open PostgreSQL schema: %v", err)
+	}
+	queries := &davQueryCounter{}
+	pool := sql.OpenDB(countingConnector{base: connector, counter: queries})
+	b.Cleanup(func() { pool.Close() })
+	pgtest.ApplyFile(b, pool, pgtest.RepoPath(b, "db.sql"))
+	database := store.New(pool)
+	ctx := b.Context()
+	owner, err := database.Users.UpsertOAuthUser(ctx, "bench-owner", "bench-owner@example.test", "Bench Owner", "Bench")
+	if err != nil {
+		b.Fatalf("create user: %v", err)
+	}
+	calendar, err := database.Calendars.Create(ctx, store.Calendar{UserID: owner.ID, Name: "Bench"})
+	if err != nil {
+		b.Fatalf("create calendar: %v", err)
+	}
+	for i := range members {
+		uid := fmt.Sprintf("event-%d", i)
+		raw := buildCalendarObject(buildVEvent(uid, "DTSTART:20240101T000000Z", "DTEND:20240101T010000Z", "SUMMARY:x"))
+		if _, err := database.Events.Upsert(ctx, store.Event{CalendarID: calendar.ID, UID: uid, ResourceName: uid, RawICAL: raw, ETag: "e-" + uid}); err != nil {
+			b.Fatalf("create event %s: %v", uid, err)
+		}
+	}
+	return &ownerCalendarRoundTripBench{
+		h:          NewDavServer(Options{Store: database}),
+		owner:      owner,
+		collection: fmt.Sprintf("/dav/calendars/%d/", calendar.ID),
+		queries:    queries,
+	}
+}
+
+// run serves the owner's request once to check it succeeds, then reports the
+// statements each further one sends to PostgreSQL.
+func (bench *ownerCalendarRoundTripBench) run(b *testing.B, method, depth, body string) {
+	if rr := serveDirectAs(bench.h, bench.owner, method, bench.collection, depth, body); rr.Code != http.StatusMultiStatus {
+		b.Fatalf("%s status = %d, want 207: %s", method, rr.Code, rr.Body.String())
+	}
+	bench.queries.reset()
+	b.ReportAllocs()
+	for b.Loop() {
+		serveDirectAs(bench.h, bench.owner, method, bench.collection, depth, body)
+	}
+	b.ReportMetric(float64(bench.queries.count())/float64(b.N), "queries/op")
+}
+
+// BenchmarkPropfindDepth1OwnerStoreRoundTrips is BenchmarkPropfindDepth1NormalRequest
+// against PostgreSQL, the owner listing a calendar of more members than one
+// authorization page holds.
+func BenchmarkPropfindDepth1OwnerStoreRoundTrips(b *testing.B) {
+	body := propfindSelectorBody(`<D:getetag/><D:getcontenttype/><D:resourcetype/><D:displayname/><D:sync-token/><X:a/><X:b/>`)
+	newOwnerCalendarRoundTripBench(b, 500).run(b, "PROPFIND", "1", body)
+}
+
+// BenchmarkCalendarQueryOwnerStoreRoundTrips is BenchmarkCalendarQueryNormalRequest
+// against PostgreSQL.
+func BenchmarkCalendarQueryOwnerStoreRoundTrips(b *testing.B) {
+	body := propSelectorReports[0].body(`<D:getetag/><C:calendar-data/>`)
+	newOwnerCalendarRoundTripBench(b, 500).run(b, "REPORT", "1", body)
 }
