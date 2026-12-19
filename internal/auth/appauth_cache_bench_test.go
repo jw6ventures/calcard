@@ -1,10 +1,15 @@
 package auth
 
 import (
+	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jw6ventures/calcard/internal/store"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // BenchmarkAuthCacheKey measures the SHA-256 derivation run on every app-password
@@ -52,4 +57,63 @@ func BenchmarkAuthCachePut(b *testing.B) {
 			}
 		})
 	}
+}
+
+// BenchmarkValidateAppPassword_ConcurrentMiss is a DAV client's parallel sync
+// burst landing on an expired cache entry: each iteration clears the cache and
+// fires a burst of validations of one credential at once. lookups/op counts
+// the GetByEmail calls per burst; each one is followed by FindValidByUser and
+// a bcrypt comparison, so it is also the number of bcrypt checks. rowchecks/op
+// counts StillValid reads. The hash uses bcrypt.MinCost to keep the run short,
+// which understates the cost each saved lookup represents at DefaultCost.
+func BenchmarkValidateAppPassword_ConcurrentMiss(b *testing.B) {
+	const (
+		email    = "user@example.com"
+		password = "app-secret"
+		burst    = 8
+	)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		b.Fatalf("GenerateFromPassword() error = %v", err)
+	}
+	now := time.Now()
+	token := store.AppPassword{ID: 3, UserID: 7, TokenHash: string(hash), LastUsedAt: &now}
+	var lookups, rowChecks atomic.Int64
+	s := &Service{cfg: testAuthConfig("https://calcard.example"), store: &store.Store{
+		Users: &userRepoMock{getByEmailFn: func(context.Context, string) (*store.User, error) {
+			lookups.Add(1)
+			return &store.User{ID: 7, PrimaryEmail: email}, nil
+		}},
+		AppPasswords: &appPasswordRepoMock{
+			findValidByUserFn: func(context.Context, int64) ([]store.AppPassword, error) {
+				return []store.AppPassword{token}, nil
+			},
+			stillValidFn: func(context.Context, int64, int64, string, string) (bool, error) {
+				rowChecks.Add(1)
+				return true, nil
+			},
+		},
+	}}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		s.authMu.Lock()
+		s.authCache = nil
+		s.authMu.Unlock()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range burst {
+			wg.Go(func() {
+				<-start
+				if _, err := s.ValidateAppPassword(context.Background(), email, password); err != nil {
+					b.Error(err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+	}
+	b.ReportMetric(float64(lookups.Load())/float64(b.N), "lookups/op")
+	b.ReportMetric(float64(rowChecks.Load())/float64(b.N), "rowchecks/op")
 }

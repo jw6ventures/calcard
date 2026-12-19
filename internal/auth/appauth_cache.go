@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"runtime/debug"
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -26,6 +28,12 @@ const (
 	// lastUsedThrottle is the minimum age of last_used_at before we issue
 	// another touch_last_used write, keeping that UPDATE off the hot path.
 	lastUsedThrottle = 5 * time.Minute
+
+	// appPasswordFlightTimeout bounds one shared full validation. It runs
+	// detached from the cancellation of the request that started it, so it
+	// needs a limit of its own; it matches the package's other detached store
+	// work.
+	appPasswordFlightTimeout = 5 * time.Second
 )
 
 type authCacheEntry struct {
@@ -40,6 +48,49 @@ type authCacheEntry struct {
 func authCacheKey(username, password string) string {
 	sum := sha256.Sum256([]byte(username + "\x00" + password))
 	return hex.EncodeToString(sum[:])
+}
+
+// awaitAppPasswordMatch runs matchAppPassword for these credentials, sharing a
+// single run among every concurrent request that presents them: a DAV client
+// syncing sends several requests at once, and each would otherwise repeat the
+// lookups and the bcrypt comparisons. joined reports that the run was started
+// by another request. Nothing outlives the run, so a failure is not
+// remembered: the next request after it validates afresh.
+//
+// A request whose context ends stops waiting with its own error, classified as
+// no verdict on the credential, while the run continues for the rest.
+func (s *Service) awaitAppPasswordMatch(ctx context.Context, cacheKey, username, password string) (match authCacheEntry, joined bool, err error) {
+	led := false
+	flight := s.appPasswordFlights.DoChan(cacheKey, func() (any, error) {
+		led = true
+		return s.runAppPasswordFlight(ctx, cacheKey, username, password)
+	})
+	select {
+	case <-ctx.Done():
+		return authCacheEntry{}, false, credentialLookupError(ctx.Err())
+	case result := <-flight:
+		if result.Err != nil {
+			return authCacheEntry{}, false, result.Err
+		}
+		return result.Val.(authCacheEntry), !led, nil
+	}
+}
+
+// runAppPasswordFlight is the shared run behind awaitAppPasswordMatch. Others
+// may be waiting on it after the request that started it has gone, so it keeps
+// that request's values but not its cancellation. A panic becomes an error:
+// singleflight re-raises a panic from DoChan on a goroutine nobody can
+// recover, which would take the process down rather than fail the requests.
+func (s *Service) runAppPasswordFlight(ctx context.Context, cacheKey, username, password string) (match any, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.logger().Error("dav_auth", "app password validation panicked: %v\n%s", recovered, debug.Stack())
+			match, err = nil, fmt.Errorf("%w: app password validation panicked: %v", errCredentialLookup, recovered)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appPasswordFlightTimeout)
+	defer cancel()
+	return s.matchAppPassword(ctx, cacheKey, username, password)
 }
 
 // authCacheGet returns the bcrypt match cached under key. The caller must still

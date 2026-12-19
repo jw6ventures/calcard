@@ -20,6 +20,7 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
+	"golang.org/x/sync/singleflight"
 )
 
 // Service encapsulates authentication flows for OAuth and app passwords.
@@ -34,6 +35,10 @@ type Service struct {
 
 	authMu    sync.Mutex
 	authCache map[string]authCacheEntry
+
+	// appPasswordFlights shares one full validation among concurrent cache
+	// misses for the same credentials, keyed by authCacheKey.
+	appPasswordFlights singleflight.Group
 
 	digestMu             sync.Mutex
 	digestKey            []byte
@@ -212,12 +217,14 @@ func (s *Service) ValidateAppPassword(ctx context.Context, username, password st
 	// short-lived cache lets us skip the GetByEmail/FindValidByUser reads and,
 	// crucially, the per-request bcrypt comparison (the dominant CPU cost). A
 	// hit is confirmed against the shared row, because a revocation served by
-	// another replica cannot clear this process's cache.
+	// another replica cannot clear this process's cache. The check runs per
+	// request, on the request's own context, outside the shared validation
+	// below: one request's row read must never vouch for another request.
 	cacheKey := authCacheKey(username, password)
 	if entry, ok := s.authCacheGet(cacheKey); ok {
-		valid, err := s.store.AppPasswords.StillValid(ctx, entry.tokenID, entry.user.ID, username, entry.tokenHash)
+		valid, err := s.appPasswordRowStillValid(ctx, username, entry)
 		if err != nil {
-			return nil, credentialLookupError(err)
+			return nil, err
 		}
 		if valid {
 			return entry.user, nil
@@ -225,17 +232,53 @@ func (s *Service) ValidateAppPassword(ctx context.Context, username, password st
 		s.authCacheDelete(cacheKey)
 	}
 
+	match, joined, err := s.awaitAppPasswordMatch(ctx, cacheKey, username, password)
+	if err != nil {
+		return nil, err
+	}
+	if !joined {
+		return match.user, nil
+	}
+	// A request that joined another's validation may have arrived after that
+	// validation read the row, so, like a cache hit, it confirms the row
+	// itself: a revocation committed before a request arrived always refuses
+	// it.
+	valid, err := s.appPasswordRowStillValid(ctx, username, match)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		s.authCacheDelete(cacheKey)
+		return nil, errors.New("invalid app password")
+	}
+	return match.user, nil
+}
+
+// appPasswordRowStillValid re-reads the app_passwords row a bcrypt match was
+// made against and reports whether it still authenticates username.
+func (s *Service) appPasswordRowStillValid(ctx context.Context, username string, match authCacheEntry) (bool, error) {
+	valid, err := s.store.AppPasswords.StillValid(ctx, match.tokenID, match.user.ID, username, match.tokenHash)
+	if err != nil {
+		return false, credentialLookupError(err)
+	}
+	return valid, nil
+}
+
+// matchAppPassword is the full validation behind a cache miss: it looks the
+// user up, finds the password among their valid app passwords by bcrypt and,
+// on a match, records it and caches it.
+func (s *Service) matchAppPassword(ctx context.Context, cacheKey, username, password string) (authCacheEntry, error) {
 	user, err := s.store.Users.GetByEmail(ctx, username)
 	if err != nil {
-		return nil, credentialLookupError(err)
+		return authCacheEntry{}, credentialLookupError(err)
 	}
 	if user == nil {
-		return nil, errors.New("unknown user")
+		return authCacheEntry{}, errors.New("unknown user")
 	}
 
 	tokens, err := s.store.AppPasswords.FindValidByUser(ctx, user.ID)
 	if err != nil {
-		return nil, credentialLookupError(err)
+		return authCacheEntry{}, credentialLookupError(err)
 	}
 
 	for _, t := range tokens {
@@ -249,11 +292,11 @@ func (s *Service) ValidateAppPassword(ctx context.Context, username, password st
 			s.backfillDigestCredentials(ctx, user, t, password)
 			s.touchLastUsedThrottled(t)
 			s.authCachePut(cacheKey, user, t)
-			return user, nil
+			return authCacheEntry{user: user, tokenID: t.ID, tokenHash: t.TokenHash}, nil
 		}
 	}
 
-	return nil, errors.New("invalid app password")
+	return authCacheEntry{}, errors.New("invalid app password")
 }
 
 // backfillDigestCredentials brings an app password's stored HA1s in line with

@@ -3126,53 +3126,81 @@ func touchACLDependentStates(ctx context.Context, tx *sql.Tx, resourcePaths []st
 		kind string
 		id   int64
 	}
-	type touched struct {
-		whole bool
-		paths []string
-	}
 	var order []collectionKey
-	byCollection := make(map[collectionKey]*touched)
+	byCollection := make(map[collectionKey]*aclTouchedMembers)
 	for _, resourcePath := range resourcePaths {
 		kind, id, isCollection, ok := aclResourceIdentity(resourcePath)
 		if !ok {
 			continue
 		}
 		key := collectionKey{kind: kind, id: id}
-		entry, seen := byCollection[key]
+		members, seen := byCollection[key]
 		if !seen {
-			entry = &touched{}
-			byCollection[key] = entry
+			members = &aclTouchedMembers{}
+			byCollection[key] = members
 			order = append(order, key)
 		}
 		if isCollection {
-			entry.whole = true
+			members.whole = true
 			continue
 		}
-		entry.paths = append(entry.paths, resourcePath)
+		members.paths = append(members.paths, resourcePath)
 	}
 
 	for _, key := range order {
-		entry := byCollection[key]
-		collectionTable, memberTable, memberCollection := "calendars", "events", "calendar_id"
+		touch := touchCalendarACLStateTx
 		if key.kind == CollectionKindAddressBook {
-			collectionTable, memberTable, memberCollection = "address_books", "contacts", "address_book_id"
+			touch = touchAddressBookACLStateTx
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE `+collectionTable+` SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`, key.id); err != nil {
-			return err
-		}
-		if entry.whole {
-			if _, err := tx.ExecContext(ctx, `UPDATE `+memberTable+` SET last_modified = NOW() WHERE `+memberCollection+` = $1`, key.id); err != nil {
-				return err
-			}
-			continue
-		}
-		slices.Sort(entry.paths)
-		paths := slices.Compact(entry.paths)
-		if _, err := tx.ExecContext(ctx, `UPDATE `+memberTable+` SET last_modified = NOW() WHERE `+memberCollection+` = $1 AND object_acl_path = ANY($2)`, key.id, pq.Array(paths)); err != nil {
+		if err := touch(ctx, tx, key.id, byCollection[key]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// aclTouchedMembers names the members of one collection an ACL change
+// touches: all of them when whole is set, else those at paths.
+type aclTouchedMembers struct {
+	whole bool
+	paths []string
+}
+
+// touchCalendarACLStateTx stamps the touched members of the calendar with
+// their triggers leaving its row alone, then moves its CTag once. The move has
+// to come last: each stamp is kept past the sync token the calendar held when
+// the member was written, so only a token taken after every member write is
+// past every stamp.
+func touchCalendarACLStateTx(ctx context.Context, tx *sql.Tx, calendarID int64, members *aclTouchedMembers) error {
+	if err := deferCalendarCTagTx(ctx, tx, calendarID, func() error {
+		return touchACLMembersTx(ctx, tx, "events", "calendar_id", calendarID, members)
+	}); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE calendars SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`, calendarID)
+	return err
+}
+
+// touchAddressBookACLStateTx moves the address book's CTag, then stamps its
+// touched members. The contacts trigger cannot defer its CTag move, so each
+// stamped member moves the book's row again, which also leaves the book's sync
+// token past every stamp.
+func touchAddressBookACLStateTx(ctx context.Context, tx *sql.Tx, addressBookID int64, members *aclTouchedMembers) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE address_books SET ctag = ctag + 1, updated_at = NOW() WHERE id = $1`, addressBookID); err != nil {
+		return err
+	}
+	return touchACLMembersTx(ctx, tx, "contacts", "address_book_id", addressBookID, members)
+}
+
+func touchACLMembersTx(ctx context.Context, tx *sql.Tx, memberTable, collectionColumn string, collectionID int64, members *aclTouchedMembers) error {
+	if members.whole {
+		_, err := tx.ExecContext(ctx, `UPDATE `+memberTable+` SET last_modified = NOW() WHERE `+collectionColumn+` = $1`, collectionID)
+		return err
+	}
+	slices.Sort(members.paths)
+	paths := slices.Compact(members.paths)
+	_, err := tx.ExecContext(ctx, `UPDATE `+memberTable+` SET last_modified = NOW() WHERE `+collectionColumn+` = $1 AND object_acl_path = ANY($2)`, collectionID, pq.Array(paths))
+	return err
 }
 
 // aclResourceIdentity reads the collection an ACL path belongs to, and whether
