@@ -1037,10 +1037,8 @@ const (
 //     start; the store ends it at its own readings of the UNTIL and of that
 //     length, each less than writtenInstantSpread from the filter's.
 //
-// No window returns two classes the filter keeps: a series bounded by COUNT,
-// for every range after its last instance, which shows nothing there; and a
-// VEVENT that does not recur but carries an override, which the stored bounds
-// cover by the override alone (ical.ConservativeRecurrenceBounds).
+// No window returns one class the filter keeps: a series bounded by COUNT,
+// for every range after its last instance, which shows nothing there.
 func eventCandidateWindow(start, endExclusive time.Time) (time.Time, time.Time) {
 	return start.Add(-maxUTCOffset - 2*writtenInstantSpread), endExclusive.Add((instantReach+1)*24*time.Hour + writtenInstantLatest)
 }

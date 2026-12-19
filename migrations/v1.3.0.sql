@@ -59,4 +59,79 @@ CREATE INDEX IF NOT EXISTS idx_contacts_list_order
 CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
     ON dav_dead_properties (resource_path text_pattern_ops);
 
+-- Widen the recurrence bounds of every object whose master does not recur
+-- but carries an override, so they cover the master.
+--
+-- The reports match a VEVENT carrying no RRULE or RDATE beside an override of
+-- its UID at its own DTSTART as well as at the override's, whether or not the
+-- override names that DTSTART, and so do the calendar views. Earlier writes
+-- bounded such an object by its overrides alone, so the time-range narrowing
+-- on COALESCE(recurrence_start, dtstart, ...) and COALESCE(recurrence_until,
+-- dtend, ...) dropped it from every range holding the master but no override.
+-- A write now bounds it by both (ical.ConservativeRecurrenceBoundsOf); the
+-- rows written before are widened here to cover the master as dtstart and
+-- dtend record it, and the next write of each stores its exact bounds.
+--
+-- Every object of the class carries an override, and its bounds miss its
+-- master, so a row is widened when its body carries RECURRENCE-ID and its
+-- columns show the bounds can miss what they hold:
+--   - recurrence_start later than dtstart, or recurrence_until earlier than
+--     dtend: dtstart and dtend are the master's own, read as the bounds are;
+--   - no dtend, which a DURATION leaves to the body: a finite
+--     recurrence_until is opened to the sentinel;
+--   - no dtstart -- a VTODO or VJOURNAL, which the columns do not describe,
+--     or a master whose DTSTART does not resolve -- and bounds other than the
+--     sentinels: both are opened.
+-- A series already bounds its master's dtstart and dtend, so a row whose
+-- master recurs is widened only in the last two shapes, which only keeps it
+-- a candidate for more ranges. The body is unfolded first, as the v1.2.0
+-- recurrence repair reads it, so a fold inside the property name still
+-- names it; RECURRENCE-ID quoted in a value admits a row that needed nothing.
+-- The CASE tests the columns before the body is unfolded, so only the rows
+-- the columns admit are read. A widened row no longer meets any of the
+-- tests, so the statement can run again.
+--
+-- Only the bounds change: the object, its ETag and its last_modified stay as
+-- they are, so trg_events_touch_last_modified is off while the rows are
+-- widened and no client syncing by token fetches an object it already holds.
+-- trg_events_increment_ctag is off too, and each calendar widened is moved
+-- once afterwards, as the v1.2.0 repairs move theirs: a client that checks
+-- the CTag before asking for a time range asks again and finds the master.
+-- The move also moves the sync token, past which no member is stamped, so a
+-- client syncing from the old token is told of nothing. The statement and
+-- both trigger changes are one statement, so no trigger is left off.
+DO $single_instance_bounds$
+BEGIN
+ALTER TABLE events DISABLE TRIGGER trg_events_touch_last_modified;
+ALTER TABLE events DISABLE TRIGGER trg_events_increment_ctag;
+
+WITH widened AS (
+    UPDATE events
+        SET recurrence_start = CASE WHEN dtstart IS NULL THEN '1900-01-01T00:00:00Z'
+                                    ELSE LEAST(recurrence_start, dtstart) END,
+            recurrence_until = CASE WHEN dtstart IS NULL OR dtend IS NULL THEN '9999-12-31T23:59:59Z'
+                                    ELSE GREATEST(recurrence_until, dtend) END
+        WHERE recurrence_start IS NOT NULL
+          AND CASE
+              WHEN CASE
+                  WHEN dtstart IS NULL THEN recurrence_start <> '1900-01-01T00:00:00Z'
+                                            OR recurrence_until <> '9999-12-31T23:59:59Z'
+                  WHEN dtend IS NULL THEN recurrence_start > dtstart
+                                          OR recurrence_until <> '9999-12-31T23:59:59Z'
+                  ELSE recurrence_start > dtstart OR recurrence_until < dtend
+              END THEN regexp_replace(raw_ical, E'(?:\\r\\n?|\\n)[ \\t]', '', 'g') ~* 'RECURRENCE-ID'
+              ELSE FALSE
+          END
+        RETURNING calendar_id
+)
+UPDATE calendars
+    SET ctag = ctag + 1,
+        updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
+    WHERE id IN (SELECT calendar_id FROM widened);
+
+ALTER TABLE events ENABLE TRIGGER trg_events_increment_ctag;
+ALTER TABLE events ENABLE TRIGGER trg_events_touch_last_modified;
+END
+$single_instance_bounds$;
+
 UPDATE application SET value = 'v1.3.0' WHERE key = 'version';

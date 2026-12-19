@@ -40,6 +40,11 @@ func ConservativeRecurrenceBoundsFromUnfoldedLines(lines []string) RecurrenceBou
 
 // ConservativeRecurrenceBoundsOf computes the same safe bounds for the object
 // times reads, resolving its dates as times does.
+//
+// A component that does not recur, in an object another component makes
+// recur, is bounded as the instance it is: the reports read a master
+// carrying no RRULE or RDATE beside its overrides as an event of its own at
+// its own DTSTART, even where an override names that DTSTART.
 func ConservativeRecurrenceBoundsOf(times *ObjectTimes) RecurrenceBounds {
 	components := recurringComponentsFromLines(times)
 	var bounds RecurrenceBounds
@@ -62,7 +67,7 @@ func ConservativeRecurrenceBoundsOf(times *ObjectTimes) RecurrenceBounds {
 		}
 
 		if component.recurrenceID != nil && component.rrule == "" && !component.hasRDate {
-			until := component.overrideUntil()
+			until := component.instanceUntil()
 			if until == nil {
 				bounds.UntilUnknown = true
 			} else {
@@ -89,7 +94,29 @@ func ConservativeRecurrenceBoundsOf(times *ObjectTimes) RecurrenceBounds {
 			setMaximumTime(&bounds.Until, *until)
 		}
 	}
+	if bounds.Recurring {
+		for _, component := range components {
+			if !component.hasRecurrence() {
+				bounds.addSingleInstance(component.read(times))
+			}
+		}
+	}
 	return bounds
+}
+
+// addSingleInstance widens bounds to the one instance component stands for.
+func (bounds *RecurrenceBounds) addSingleInstance(component recurringComponent) {
+	if component.dtstart == nil || component.unsafeStart {
+		bounds.StartUnknown = true
+	} else {
+		setMinimumTime(&bounds.Start, *component.dtstart)
+	}
+	until := component.instanceUntil()
+	if until == nil || component.unsafeUntil {
+		bounds.UntilUnknown = true
+		return
+	}
+	setMaximumTime(&bounds.Until, *until)
 }
 
 func setMinimumTime(target **time.Time, value time.Time) {
@@ -132,6 +159,19 @@ type recurringComponent struct {
 	unsafeUntil        bool
 	allDay             bool
 	rangeThisAndFuture bool
+	// unread is the component itself while none of its dates have been
+	// resolved: through a zone of many observances each one is a walk of the
+	// zone's rules, which a component that does not recur needs only once
+	// another component makes its object recur.
+	unread *Component
+}
+
+// read is c with its dates resolved through times.
+func (c recurringComponent) read(times *ObjectTimes) recurringComponent {
+	if c.unread == nil {
+		return c
+	}
+	return readRecurringComponent(times, *c.unread)
 }
 
 func (c recurringComponent) hasRecurrence() bool {
@@ -149,13 +189,17 @@ func (c recurringComponent) recurrenceStarts() []time.Time {
 	return append(starts, c.rdateStarts...)
 }
 
-func (c recurringComponent) overrideUntil() *time.Time {
-	if c.recurrenceID == nil {
-		return nil
+// instanceUntil is where the one instance c writes ends: from its DTSTART,
+// else, for an override, from its RECURRENCE-ID, to its DTEND or after its
+// DURATION. It is nil where neither ends the instance, as an override taking
+// its series' length.
+func (c recurringComponent) instanceUntil() *time.Time {
+	start := c.dtstart
+	if start == nil {
+		start = c.recurrenceID
 	}
-	start := c.recurrenceID
-	if c.dtstart != nil {
-		start = c.dtstart
+	if start == nil {
+		return nil
 	}
 	if c.dtend == nil {
 		if c.duration == nil || *c.duration <= 0 {
@@ -195,91 +239,92 @@ func mayRecur(component Component) bool {
 func recurringComponentsFromLines(times *ObjectTimes) []recurringComponent {
 	parsedComponents := times.recurringComponents()
 	components := make([]recurringComponent, 0, len(parsedComponents))
-	for _, parsed := range parsedComponents {
-		current := recurringComponent{}
-		if !mayRecur(parsed) {
-			// Nothing here reads a component that does not recur, so its
-			// dates are not resolved: through a zone of many observances each
-			// one is a walk of the zone's rules.
-			components = append(components, current)
+	for i := range parsedComponents {
+		if !mayRecur(parsedComponents[i]) {
+			components = append(components, recurringComponent{unread: &parsedComponents[i]})
 			continue
 		}
-		for _, line := range parsed.malformedProperties {
-			if strings.EqualFold(PropertyName(strings.TrimSpace(line)), "RDATE") {
-				current.hasRDate = true
+		components = append(components, readRecurringComponent(times, parsedComponents[i]))
+	}
+	return components
+}
+
+func readRecurringComponent(times *ObjectTimes, parsed Component) recurringComponent {
+	current := recurringComponent{}
+	for _, line := range parsed.malformedProperties {
+		if strings.EqualFold(PropertyName(strings.TrimSpace(line)), "RDATE") {
+			current.hasRDate = true
+			current.unsafeStart = true
+			current.unsafeUntil = true
+		}
+	}
+	for _, parsedProperty := range parsed.properties {
+		keyPart := strings.TrimSpace(parsedProperty.KeyPart)
+		value := strings.TrimSpace(parsedProperty.Value)
+		property := strings.ToUpper(PropertyName(keyPart))
+		switch property {
+		case "DTSTART":
+			if current.dtstartSeen {
+				current.unsafeStart = true
+				current.unsafeUntil = true
+				continue
+			}
+			current.dtstartSeen = true
+			if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
+				current.dtstart = timePointer(parsed)
+				current.dtstartWall = dtstartWallClock(keyPart, value, times.ResolvePropertyTime)
+				current.dtstartKeyPart, current.dtstartValue = keyPart, value
+				current.allDay = len(value) == len("20060102") || PropertyParamEquals(keyPart, "VALUE", "DATE")
+			}
+		case "DTEND":
+			if current.dtendSeen {
+				current.unsafeUntil = true
+				continue
+			}
+			current.dtendSeen = true
+			if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
+				current.dtend = timePointer(parsed)
+			}
+		case "DURATION":
+			if current.durationSeen {
+				current.unsafeUntil = true
+				continue
+			}
+			current.durationSeen = true
+			if duration, ok := ParseDuration(value); ok && duration > 0 {
+				current.duration = &duration
+			}
+		case "RECURRENCE-ID":
+			if current.recurrenceIDSeen {
+				current.unsafeStart = true
+				current.unsafeUntil = true
+				continue
+			}
+			current.recurrenceIDSeen = true
+			if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
+				current.recurrenceID = timePointer(parsed)
+				current.rangeThisAndFuture = PropertyParamEquals(keyPart, "RANGE", "THISANDFUTURE")
+			} else {
 				current.unsafeStart = true
 				current.unsafeUntil = true
 			}
-		}
-		for _, parsedProperty := range parsed.properties {
-			keyPart := strings.TrimSpace(parsedProperty.KeyPart)
-			value := strings.TrimSpace(parsedProperty.Value)
-			property := strings.ToUpper(PropertyName(keyPart))
-			switch property {
-			case "DTSTART":
-				if current.dtstartSeen {
-					current.unsafeStart = true
-					current.unsafeUntil = true
-					continue
-				}
-				current.dtstartSeen = true
-				if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
-					current.dtstart = timePointer(parsed)
-					current.dtstartWall = dtstartWallClock(keyPart, value, times.ResolvePropertyTime)
-					current.dtstartKeyPart, current.dtstartValue = keyPart, value
-					current.allDay = len(value) == len("20060102") || PropertyParamEquals(keyPart, "VALUE", "DATE")
-				}
-			case "DTEND":
-				if current.dtendSeen {
-					current.unsafeUntil = true
-					continue
-				}
-				current.dtendSeen = true
-				if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
-					current.dtend = timePointer(parsed)
-				}
-			case "DURATION":
-				if current.durationSeen {
-					current.unsafeUntil = true
-					continue
-				}
-				current.durationSeen = true
-				if duration, ok := ParseDuration(value); ok && duration > 0 {
-					current.duration = &duration
-				}
-			case "RECURRENCE-ID":
-				if current.recurrenceIDSeen {
-					current.unsafeStart = true
-					current.unsafeUntil = true
-					continue
-				}
-				current.recurrenceIDSeen = true
-				if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
-					current.recurrenceID = timePointer(parsed)
-					current.rangeThisAndFuture = PropertyParamEquals(keyPart, "RANGE", "THISANDFUTURE")
-				} else {
-					current.unsafeStart = true
-					current.unsafeUntil = true
-				}
-			case "RRULE":
-				if current.rruleSeen {
-					current.unsafeUntil = true
-					continue
-				}
-				current.rruleSeen = true
-				current.rrule = value
-			case "RDATE":
-				current.hasRDate = true
-				starts, ok := rdateStarts(times, keyPart, value)
-				current.rdateStarts = append(current.rdateStarts, starts...)
-				if !ok {
-					current.unsafeStart = true
-				}
+		case "RRULE":
+			if current.rruleSeen {
+				current.unsafeUntil = true
+				continue
+			}
+			current.rruleSeen = true
+			current.rrule = value
+		case "RDATE":
+			current.hasRDate = true
+			starts, ok := rdateStarts(times, keyPart, value)
+			current.rdateStarts = append(current.rdateStarts, starts...)
+			if !ok {
+				current.unsafeStart = true
 			}
 		}
-		components = append(components, current)
 	}
-	return components
+	return current
 }
 
 func rdateStarts(times *ObjectTimes, keyPart, value string) ([]time.Time, bool) {

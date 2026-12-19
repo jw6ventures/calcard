@@ -493,6 +493,13 @@ func TestPostgres_EventsJSONWindowAnswersAsTheWholeCalendar(t *testing.T) {
 					if !slices.EqualFunc(windowed, kept, func(a, b listedEntry) bool { return string(a.raw) == string(b.raw) }) {
 						t.Errorf("the windowed listing differs from the whole calendar's beyond the entries it drops\nwindowed %v\nwhole    %v", entryUIDs(windowed), entryUIDs(kept))
 					}
+					if user == c.owner {
+						for _, uid := range masterDatedSingleEvents(t, rawByUID, query) {
+							if !listedWindowed[uid] {
+								t.Errorf("the window drops %s on its master's date", uid)
+							}
+						}
+					}
 
 					if calendarID != 0 {
 						if counted.rows >= len(allRows) {
@@ -509,9 +516,7 @@ func TestPostgres_EventsJSONWindowAnswersAsTheWholeCalendar(t *testing.T) {
 	}
 
 	want := map[string]map[string]bool{
-		"finished COUNT series":         {"daily-count": true, "weekly-count-all-day": true, "override-before-series": true},
-		"override replacing its master": {"single-event-override": true},
-		"orphan override of its master": {"single-event-orphan-override": true},
+		"finished COUNT series": {"daily-count": true, "weekly-count-all-day": true, "override-before-series": true},
 	}
 	if !reflect.DeepEqual(dropped, want) {
 		t.Errorf("the window dropped the kinds %v, want %v", dropped, want)
@@ -561,42 +566,57 @@ func corpusKindName(uid string) string {
 // from the listing of the whole calendar, or "" for one it may not. The
 // month filter keeps a series bounded by COUNT for every range after it,
 // which the stored bounds end: the browser draws nothing of an entry listing
-// no instance and no placed override. And the stored bounds of a VEVENT that
-// does not recur but carries an override bound the override alone: per RFC
-// 5545 one naming the master's DTSTART replaces its only instance, and an
-// orphan one leaves it, which ical.ConservativeRecurrenceBounds misses.
+// no instance and no placed override.
 func windowDropClass(t testing.TB, entry listedEntry, raw string) string {
 	t.Helper()
-	master, overrides := corpusComponents(raw)
-	if instances, recurs := entry.payload["instances"]; recurs {
-		_, placesOverrides := entry.payload["overrideInstances"]
-		if len(instances.([]any)) == 0 && !placesOverrides && strings.Contains(master["RRULE"], "COUNT=") {
-			return "finished COUNT series"
-		}
+	instances, recurs := entry.payload["instances"]
+	if !recurs {
 		return ""
 	}
-	if master == nil || master["RRULE"] != "" || master["RDATE"] != "" || len(overrides) != 1 {
-		return ""
+	_, placesOverrides := entry.payload["overrideInstances"]
+	if len(instances.([]any)) == 0 && !placesOverrides && strings.Contains(corpusMaster(raw)["RRULE"], "COUNT=") {
+		return "finished COUNT series"
 	}
-	if overrides[0]["RECURRENCE-ID"] == master["DTSTART"] {
-		return "override replacing its master"
-	}
-	return "orphan override of its master"
+	return ""
 }
 
-// corpusComponents reads the master VEVENT of a corpus object and its
-// overrides, each as its property values by name.
-func corpusComponents(raw string) (master map[string]string, overrides []map[string]string) {
-	var current map[string]string
+// masterDatedSingleEvents are the corpus events whose master carries no RRULE
+// or RDATE beside an override, and whose master's date the range query holds.
+// The views list such an event at its master's own date even where the
+// override names that DTSTART, as the DAV reports match it there: neither
+// applies RFC 5545's replacement to a master that does not recur.
+func masterDatedSingleEvents(t testing.TB, rawByUID map[string]string, query string) []string {
+	t.Helper()
+	start, endExclusive := queryRange(t, query)
+	var uids []string
+	for uid := range rawByUID {
+		switch corpusKindName(uid) {
+		case "single-event-override", "single-event-orphan-override":
+		default:
+			continue
+		}
+		date, err := time.Parse("20060102", uid[strings.LastIndex(uid, "-")+1:])
+		if err != nil {
+			t.Fatalf("corpus date of %s: %v", uid, err)
+		}
+		if !date.Before(start) && date.Before(endExclusive) {
+			uids = append(uids, uid)
+		}
+	}
+	return uids
+}
+
+// corpusMaster reads the master VEVENT of a corpus object as its property
+// values by name.
+func corpusMaster(raw string) map[string]string {
+	var master, current map[string]string
 	for _, line := range ical.UnfoldLines(raw) {
 		switch line {
 		case "BEGIN:VEVENT":
 			current = map[string]string{}
 			continue
 		case "END:VEVENT":
-			if _, override := current["RECURRENCE-ID"]; override {
-				overrides = append(overrides, current)
-			} else {
+			if _, override := current["RECURRENCE-ID"]; !override {
 				master = current
 			}
 			current = nil
@@ -608,7 +628,7 @@ func corpusComponents(raw string) (master map[string]string, overrides []map[str
 			}
 		}
 	}
-	return master, overrides
+	return master
 }
 
 // monthFilteredUIDs is what the single-calendar listing listed before it
