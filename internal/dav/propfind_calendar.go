@@ -80,6 +80,9 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 		return nil, http.ErrNotSupported
 	}
 	calID, parseErr := strconv.ParseInt(segments[0], 10, 64)
+	if parseErr == nil && calID == birthdayCalendarID && len(segments) == 2 {
+		return b.appendBirthdayMember(ctx, cleanPath, segments[1], res)
+	}
 	if parseErr == nil && calID == birthdayCalendarID {
 		href := birthdayCalendarHref()
 		principalHref := aclutil.PrincipalHref(user.ID)
@@ -130,7 +133,7 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 		if !allowed {
 			return append(res, response{Href: resourceHref, Status: httpStatusNotFound}), nil
 		}
-		event, err := h.store.Events.GetByResourceName(ctx, cal.ID, resourceName)
+		event, err := h.propfindCalendarMember(ctx, cal.ID, resourceName, b.dataSent(func(q *propfindPropQuery) bool { return q.CalendarData != nil }))
 		if err != nil {
 			return nil, err
 		}
@@ -156,6 +159,48 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 		return b.appendCalendarMembers(ctx, cal, ensureCollectionHref(href), res)
 	}
 	return res, nil
+}
+
+// propfindCalendarMember is the event of calendarID named resourceName, or
+// nil, as a PROPFIND answering for it alone reads it: with its body only for
+// a build that sends calendar data (dataSent), and otherwise as the metadata
+// row appendCalendarMembers lists it by, so an entity tag does not cost the
+// body.
+func (h *DavServer) propfindCalendarMember(ctx context.Context, calendarID int64, resourceName string, withData bool) (*store.Event, error) {
+	if withData {
+		return h.store.Events.GetByResourceName(ctx, calendarID, resourceName)
+	}
+	events, err := h.store.Events.ListMetadataByResourceNames(ctx, calendarID, []string{resourceName})
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	return &events[0], nil
+}
+
+// appendBirthdayMember appends to res the response for the generated
+// birthday member at cleanPath, whose decoded member segment is segment. The
+// name resolves as a GET of the path resolves it, and the event is generated
+// alone from the one contact it names (birthdayEvent), so it is answered as
+// the collection's listing answers it without reading the listing; a name
+// generating no event answers 404, as an absent stored member does. A member
+// has no children, so Depth: 1 answers the same.
+func (b *propfindBuild) appendBirthdayMember(ctx context.Context, cleanPath, segment string, res []response) ([]response, error) {
+	name, err := b.h.resolveMemberName(ctx, davPathCalendar, birthdayCalendarID, segment)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return nil, http.ErrNotSupported
+	}
+	href := requestObjectHref(ctx, cleanPath)
+	event, err := b.h.birthdayEvent(ctx, b.user, name)
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return append(res, response{Href: href, Status: httpStatusNotFound}), nil
+	}
+	return append(res, rawCalendarResourceReportResponse(href, *event, calendarDataProjection{})), nil
 }
 
 // appendBirthdayMembers appends the generated birthday events, one contact at

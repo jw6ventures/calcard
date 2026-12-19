@@ -181,17 +181,21 @@ func collectionRebound(w http.ResponseWriter, bound *int64, collectionID int64) 
 }
 
 // deleteCalendarObject answers a DELETE of the calendar object stored as uid
-// in calendarID.
+// in calendarID. The event is read without its body: the delete is decided on
+// its identity and validators, which store.EventDAVResourceState pins.
 func (h *DavServer) deleteCalendarObject(w http.ResponseWriter, r *http.Request, user *store.User, calendarID int64, uid, cleanPath string, retries int) {
 	aclGuard, err := h.calendarMemberWriteGuard(r.Context(), user, calendarID, cleanPath)
 	if err != nil {
 		writeServerFailure(w, err, "failed to evaluate ACL")
 		return
 	}
+	readEvent := func() (*store.Event, error) {
+		return memberReadWithoutBody(h.store.Events.ListMetadataByResourceNames(r.Context(), calendarID, []string{uid}))
+	}
 	var existing *store.Event
 	loaded := false
 	refusal, answerAsAbsent, err := h.calendarMemberRemoval(r.Context(), user, calendarID, cleanPath, func() (bool, error) {
-		event, err := h.store.Events.GetByResourceName(r.Context(), calendarID, uid)
+		event, err := readEvent()
 		if err != nil {
 			return false, err
 		}
@@ -209,7 +213,7 @@ func (h *DavServer) deleteCalendarObject(w http.ResponseWriter, r *http.Request,
 	if answerAsAbsent {
 		existing = nil
 	} else if !loaded {
-		existing, err = h.store.Events.GetByResourceName(r.Context(), calendarID, uid)
+		existing, err = readEvent()
 		if err != nil {
 			writeServerFailure(w, err, "failed to load event")
 			return
@@ -233,7 +237,8 @@ func (h *DavServer) deleteCalendarObject(w http.ResponseWriter, r *http.Request,
 }
 
 // deleteContact answers a DELETE of the contact stored as resourceName in
-// addressBookID.
+// addressBookID. The contact is read without its body, as deleteCalendarObject
+// reads an event.
 func (h *DavServer) deleteContact(w http.ResponseWriter, r *http.Request, user *store.User, addressBookID int64, resourceName, cleanPath string, retries int) {
 	aclGuard, err := h.aclGuard(r.Context(), user, cleanPath)
 	if err != nil {
@@ -245,7 +250,7 @@ func (h *DavServer) deleteContact(w http.ResponseWriter, r *http.Request, user *
 		writeCollectionLoadError(w, err)
 		return
 	}
-	existing, err := h.store.Contacts.GetByResourceName(r.Context(), addressBookID, resourceName)
+	existing, err := memberReadWithoutBody(h.store.Contacts.ListMetadataByResourceNames(r.Context(), addressBookID, []string{resourceName}))
 	if err != nil {
 		writeServerFailure(w, err, "failed to load contact")
 		return

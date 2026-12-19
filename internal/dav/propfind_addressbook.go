@@ -109,7 +109,7 @@ func (b *propfindBuild) addressBookMemberResponses(ctx context.Context, cleanPat
 		if !memberReadable {
 			return append(res, response{Href: href, Status: httpStatusNotFound}), nil
 		}
-		contact, err := h.store.Contacts.GetByResourceName(ctx, book.ID, resourceName)
+		contact, err := h.propfindAddressBookMember(ctx, book.ID, resourceName, b.dataSent(func(q *propfindPropQuery) bool { return q.AddressData != nil }))
 		if err != nil {
 			return nil, err
 		}
@@ -127,6 +127,21 @@ func (b *propfindBuild) addressBookMemberResponses(ctx context.Context, cleanPat
 		return b.appendAddressBookMembers(ctx, book, ensureCollectionHref(href), res)
 	}
 	return res, nil
+}
+
+// propfindAddressBookMember is propfindCalendarMember for the contact of
+// addressBookID named resourceName, its body read only for a build that
+// sends address data. The content type a card is answered with does not
+// depend on its VERSION, so no other property needs the body.
+func (h *DavServer) propfindAddressBookMember(ctx context.Context, addressBookID int64, resourceName string, withData bool) (*store.Contact, error) {
+	if withData {
+		return h.store.Contacts.GetByResourceName(ctx, addressBookID, resourceName)
+	}
+	contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, addressBookID, []string{resourceName})
+	if err != nil || len(contacts) == 0 {
+		return nil, err
+	}
+	return &contacts[0], nil
 }
 
 func (h *DavServer) canReadAddressBookCollection(ctx context.Context, user *store.User, book *store.AddressBook) (bool, error) {

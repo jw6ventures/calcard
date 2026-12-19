@@ -27,11 +27,12 @@ import (
 // against, which moves without the entity tag when the resource's ACL is
 // changed.
 //
-// BodyUnread marks the state of a contact a metadata read returned, without
+// BodyUnread marks the state of a member a metadata read returned, without
 // its body: RawData is empty and is not compared. The body is pinned instead
 // by the ETag, which every write derives from the body it stores, together
-// with the row's ID and LastModified, which every write of the row moves; the
-// state holds only while all three are what the read found.
+// with the row's ID and LastModified, which every write of the row moves
+// (db.sql's touch_last_modified trigger); the state holds only while all
+// three are what the read found.
 type DAVResourceState struct {
 	Exists       bool
 	ID           int64
@@ -255,14 +256,21 @@ func lockCollectionRowsTx(ctx context.Context, tx *sql.Tx, table string, ids ...
 	return nil
 }
 
+// EventDAVResourceState is the state a decision taken on event pins. An event
+// a metadata read returned, its RawICAL empty and its BodySize set, has its
+// body pinned as BodyUnread describes.
 func EventDAVResourceState(event *Event) DAVResourceState {
 	if event == nil {
 		return DAVResourceState{}
 	}
-	return DAVResourceState{
+	state := DAVResourceState{
 		Exists: true, ID: event.ID, UID: event.UID, ResourceName: storedResourceName(*event),
 		ETag: event.ETag, RawData: event.RawICAL,
 	}
+	if event.RawICAL == "" && event.BodySize > 0 {
+		state.BodyUnread, state.LastModified = true, event.LastModified
+	}
+	return state
 }
 
 // ContactDAVResourceState is the state a decision taken on contact pins. A
@@ -1691,7 +1699,7 @@ func (s *Store) DeleteEventAndState(ctx context.Context, calendarID int64, expec
 		if err := lockCollectionRowsTx(ctx, tx, "calendars", calendarID); err != nil {
 			return err
 		}
-		current, err := selectEventTx(ctx, tx, `resource_name`, calendarID, expected.ResourceName)
+		current, err := lockEventToDeleteTx(ctx, tx, calendarID, expected)
 		if err != nil {
 			return err
 		}
@@ -1746,7 +1754,7 @@ func (s *Store) DeleteContactAndState(ctx context.Context, addressBookID int64, 
 	if err := lockCollectionRowsTx(ctx, tx, "address_books", addressBookID); err != nil {
 		return err
 	}
-	current, err := selectContactTx(ctx, tx, `resource_name`, addressBookID, expected.ResourceName)
+	current, err := lockContactToDeleteTx(ctx, tx, addressBookID, expected)
 	if err != nil {
 		return err
 	}
@@ -1760,6 +1768,39 @@ func (s *Store) DeleteContactAndState(ctx context.Context, addressBookID int64, 
 		return err
 	}
 	return tx.Commit()
+}
+
+// lockEventToDeleteTx locks for update the event stored as
+// expected.ResourceName in calendarID, which a delete over expected removes.
+// A state pinned BodyUnread is compared without the body, so the row is
+// locked and read without it, however large the body.
+func lockEventToDeleteTx(ctx context.Context, tx *sql.Tx, calendarID int64, expected DAVResourceState) (*Event, error) {
+	if !expected.BodyUnread {
+		return selectEventTx(ctx, tx, `resource_name`, calendarID, expected.ResourceName)
+	}
+	const query = `SELECT ` + eventMetadataColumns + ` FROM events WHERE calendar_id=$1 AND resource_name=$2 FOR UPDATE`
+	return lockedRowTx(ctx, tx, query, scanEventMetadata, calendarID, expected.ResourceName)
+}
+
+// lockContactToDeleteTx is lockEventToDeleteTx for contacts.
+func lockContactToDeleteTx(ctx context.Context, tx *sql.Tx, addressBookID int64, expected DAVResourceState) (*Contact, error) {
+	if !expected.BodyUnread {
+		return selectContactTx(ctx, tx, `resource_name`, addressBookID, expected.ResourceName)
+	}
+	const query = `SELECT ` + contactMetadataColumns + ` FROM contacts WHERE address_book_id=$1 AND resource_name=$2 FOR UPDATE`
+	return lockedRowTx(ctx, tx, query, scanContactMetadata, addressBookID, expected.ResourceName)
+}
+
+// lockedRowTx is the row query reads in tx, scanned by scan, or nil for none.
+func lockedRowTx[T any](ctx context.Context, tx *sql.Tx, query string, scan func(rowScanner) (T, error), args ...any) (*T, error) {
+	row, err := scan(tx.QueryRowContext(ctx, query, args...).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 func eventDAVStateMatches(expected DAVResourceState, event *Event) bool {
@@ -1776,7 +1817,7 @@ func eventDAVStateMatches(expected DAVResourceState, event *Event) bool {
 		return false
 	}
 	return expected.UID == event.UID && expected.ResourceName == storedResourceName(*event) &&
-		expected.ETag == event.ETag && expected.RawData == event.RawICAL
+		expected.ETag == event.ETag && (expected.BodyUnread || expected.RawData == event.RawICAL)
 }
 
 func contactDAVStateMatches(expected DAVResourceState, contact *Contact) bool {

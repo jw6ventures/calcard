@@ -366,9 +366,8 @@ func TestContactPutFailsClosedOnLookupErrors(t *testing.T) {
 			failure: "PUT UID lookup failure",
 			repo: func() *fakeContactRepo {
 				return &fakeContactRepo{
-					contacts:       map[string]*store.Contact{},
-					getByUIDErr:    errors.New("uid lookup failed"),
-					getByUIDErrKey: "5:alice",
+					contacts:      map[string]*store.Contact{},
+					listByUIDsErr: errors.New("uid lookup failed"),
 				}
 			},
 		},

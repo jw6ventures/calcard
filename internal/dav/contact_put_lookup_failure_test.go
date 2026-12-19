@@ -9,9 +9,10 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-// firstLookupFails fails the first GetByResourceName or GetByUID call it is
-// named for and answers every later one, so a test can tell the handler's own
-// lookup from the store's re-reads of the same rows.
+// firstLookupFails fails the first ListMetadataByResourceNames or
+// ListMetadataByUIDs call it is named for, the reads the handler makes of the
+// target and of the UID's holder, and answers every later one, so a test can
+// tell the handler's own lookup from the store's re-reads of the same rows.
 type firstLookupFails struct {
 	*fakeContactRepo
 	byUID  bool
@@ -28,18 +29,18 @@ func (r *firstLookupFails) fail(byUID bool) bool {
 	return true
 }
 
-func (r *firstLookupFails) GetByResourceName(ctx context.Context, addressBookID int64, name string) (*store.Contact, error) {
+func (r *firstLookupFails) ListMetadataByResourceNames(ctx context.Context, addressBookID int64, names []string) ([]store.Contact, error) {
 	if r.fail(false) {
 		return nil, errFirstLookup
 	}
-	return r.fakeContactRepo.GetByResourceName(ctx, addressBookID, name)
+	return r.fakeContactRepo.ListMetadataByResourceNames(ctx, addressBookID, names)
 }
 
-func (r *firstLookupFails) GetByUID(ctx context.Context, addressBookID int64, uid string) (*store.Contact, error) {
+func (r *firstLookupFails) ListMetadataByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]store.Contact, error) {
 	if r.fail(true) {
 		return nil, errFirstLookup
 	}
-	return r.fakeContactRepo.GetByUID(ctx, addressBookID, uid)
+	return r.fakeContactRepo.ListMetadataByUIDs(ctx, addressBookID, uids)
 }
 
 // A contact PUT whose own lookup of the target or of the UID fails answers

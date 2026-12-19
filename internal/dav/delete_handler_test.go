@@ -73,8 +73,7 @@ func TestDeleteAddressBookContactPropagatesLookupErrors(t *testing.T) {
 			contacts: map[string]*store.Contact{
 				"5:alice": {AddressBookID: 5, UID: "alice", ResourceName: "alice", RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice Example"), ETag: "etag-alice"},
 			},
-			getByResourceNameErr:    errors.New("lookup failed"),
-			getByResourceNameErrKey: "5:alice",
+			listByResourceNamesErr: errors.New("lookup failed"),
 		}
 		h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo}}
 		req := httptest.NewRequest(http.MethodDelete, "/dav/addressbooks/5/alice.vcf", nil)
@@ -86,7 +85,7 @@ func TestDeleteAddressBookContactPropagatesLookupErrors(t *testing.T) {
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("expected lookup failure to return 500, got %d: %s", rr.Code, rr.Body.String())
 		}
-		contactRepo.getByResourceNameErr = nil
+		contactRepo.listByResourceNamesErr = nil
 		if remaining, _ := contactRepo.GetByResourceName(req.Context(), 5, "alice"); remaining == nil {
 			t.Fatal("expected contact lookup failure to leave the contact untouched")
 		}

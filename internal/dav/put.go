@@ -580,9 +580,9 @@ func (h *DavServer) authorizeContactObjectTarget(w http.ResponseWriter, r *http.
 	return aclGuard, existing, true
 }
 
-// memberReadWithoutBody is the member a metadata read by one resource name
-// returned, or nil for none: a name addresses at most one member of a
-// collection.
+// memberReadWithoutBody is the member a metadata read by one resource name, or
+// by one UID, returned, or nil for none: a name or a UID addresses at most one
+// member of a collection.
 func memberReadWithoutBody[T any](members []T, err error) (*T, error) {
 	if err != nil || len(members) == 0 {
 		return nil, err
@@ -618,7 +618,7 @@ func (h *DavServer) putContactWithRetry(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	existingByUID, err := h.store.Contacts.GetByUID(r.Context(), req.addressBookID, req.uid)
+	existingByUID, err := memberReadWithoutBody(h.store.Contacts.ListMetadataByUIDs(r.Context(), req.addressBookID, []string{req.uid}))
 	if err != nil {
 		writeServerFailure(w, err, "failed to load contact")
 		return
@@ -750,12 +750,13 @@ func (h *DavServer) retryContactPut(w http.ResponseWriter, r *http.Request, user
 
 // contactHoldingUID is the contact at another name in req's address book that
 // holds req's UID after the store refused the write with store.ErrConflict:
-// the one result names, else the one a lookup finds now, else nil.
+// the one result names, else the one a lookup finds now, read without its
+// body, else nil.
 func (h *DavServer) contactHoldingUID(ctx context.Context, req contactPutRequest, result *store.ContactObjectWriteResult) (*store.Contact, error) {
 	if result != nil && result.Conflict != nil {
 		return result.Conflict, nil
 	}
-	holder, err := h.store.Contacts.GetByUID(ctx, req.addressBookID, req.uid)
+	holder, err := memberReadWithoutBody(h.store.Contacts.ListMetadataByUIDs(ctx, req.addressBookID, []string{req.uid}))
 	if err != nil || holder == nil || contactResourceName(*holder) == req.resourceName {
 		return nil, err
 	}

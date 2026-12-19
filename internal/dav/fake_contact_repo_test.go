@@ -24,6 +24,8 @@ type fakeContactRepo struct {
 	// listByResourceNamesErr fails every ListMetadataByResourceNames and
 	// ReadBodies call when set.
 	listByResourceNamesErr error
+	// listByUIDsErr fails every ListMetadataByUIDs call when set.
+	listByUIDsErr error
 	// metadataLookupCount counts the reads that return contacts without their
 	// bodies: ListMetadataForBookPageAfter, ListMetadataByResourceNames and
 	// ListChangesAfter.
@@ -113,6 +115,9 @@ func (f *fakeContactRepo) ListForBookPaginated(ctx context.Context, addressBookI
 }
 
 func (f *fakeContactRepo) ListMetadataByUIDs(ctx context.Context, addressBookID int64, uids []string) ([]store.Contact, error) {
+	if f.listByUIDsErr != nil {
+		return nil, f.listByUIDsErr
+	}
 	uidSet := make(map[string]struct{}, len(uids))
 	for _, uid := range uids {
 		uidSet[uid] = struct{}{}

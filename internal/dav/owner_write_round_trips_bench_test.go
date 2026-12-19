@@ -205,14 +205,40 @@ func benchmarkOwnerCalendarPutUpdate(b *testing.B, bodySize int) {
 }
 
 func benchmarkOwnerCalendarDelete(b *testing.B) {
+	benchmarkOwnerCalendarDeleteOf(b, buildCalendarObject(buildVEvent("doomed", "DTSTART:20240101T000000Z", "DTEND:20240101T010000Z", "SUMMARY:x")))
+}
+
+// benchmarkOwnerCalendarDeleteOf is the owner deleting an event holding raw,
+// stored again before each DELETE.
+func benchmarkOwnerCalendarDeleteOf(b *testing.B, raw string) {
 	bench := newOwnerCalendarWriteBench(b)
-	raw := buildCalendarObject(buildVEvent("doomed", "DTSTART:20240101T000000Z", "DTEND:20240101T010000Z", "SUMMARY:x"))
-	target := bench.collection + "doomed.ics"
+	bench.runDeletes(b, bench.collection+"doomed.ics", func() { bench.storeEvent(b, "doomed", raw) })
+}
+
+// benchmarkOwnerContactDelete is the owner deleting a contact carrying an
+// inline PHOTO of about photoSize octets, stored again before each DELETE.
+func benchmarkOwnerContactDelete(b *testing.B, photoSize int) {
+	bench := newOwnerCalendarWriteBench(b)
+	book, err := bench.database.AddressBooks.Create(b.Context(), store.AddressBook{UserID: bench.owner.ID, Name: "Bench"})
+	if err != nil {
+		b.Fatalf("create address book: %v", err)
+	}
+	raw := vCardWithInlinePhoto("doomed", photoSize)
+	bench.runDeletes(b, fmt.Sprintf("/dav/addressbooks/%d/doomed.vcf", book.ID), func() {
+		if _, err := bench.database.Contacts.Upsert(b.Context(), store.Contact{AddressBookID: book.ID, UID: "doomed", ResourceName: "doomed", RawVCard: raw, ETag: "e-doomed"}); err != nil {
+			b.Fatalf("create contact: %v", err)
+		}
+	})
+}
+
+// runDeletes times one owner DELETE of target per iteration, each after
+// storeMember, untimed and uncounted, puts the member back.
+func (bench *ownerCalendarWriteBench) runDeletes(b *testing.B, target string, storeMember func()) {
 	queries, rowBytes := 0, int64(0)
 	b.ReportAllocs()
 	for range b.N {
 		b.StopTimer()
-		bench.storeEvent(b, "doomed", raw)
+		storeMember()
 		bench.reset()
 		b.StartTimer()
 		if rr := serveDirectAs(bench.h, bench.owner, http.MethodDelete, target, "", ""); rr.Code != http.StatusNoContent {
@@ -225,6 +251,19 @@ func benchmarkOwnerCalendarDelete(b *testing.B) {
 	}
 	b.ReportMetric(float64(queries)/float64(b.N), "queries/op")
 	b.ReportMetric(float64(rowBytes)/float64(b.N), "row-bytes/op")
+}
+
+// BenchmarkLargeCalendarDeleteOwnerStoreRoundTrips is the owner deleting an
+// event of about 256 KiB, against PostgreSQL. row-bytes/op is what
+// PostgreSQL returned to the server.
+func BenchmarkLargeCalendarDeleteOwnerStoreRoundTrips(b *testing.B) {
+	benchmarkOwnerCalendarDeleteOf(b, largeCalendarObject("doomed", 256<<10))
+}
+
+// BenchmarkLargeContactDeleteOwnerStoreRoundTrips is the owner deleting a
+// contact carrying an inline PHOTO of about 256 KiB, against PostgreSQL.
+func BenchmarkLargeContactDeleteOwnerStoreRoundTrips(b *testing.B) {
+	benchmarkOwnerContactDelete(b, 256<<10)
 }
 
 func benchmarkOwnerMemberPropfind(b *testing.B, bodySize int, body string) {
