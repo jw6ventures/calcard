@@ -491,9 +491,12 @@ func TestCreateAndValidateAppPassword(t *testing.T) {
 		cfg: testDigestAuthConfig("https://calcard.example"),
 		store: &store.Store{
 			Users: &userRepoMock{
+				// Store callbacks run on the shared validation's goroutine,
+				// where t.Fatal would strand the waiting test, so a mismatch
+				// fails the validation instead.
 				getByEmailFn: func(_ context.Context, email string) (*store.User, error) {
 					if email != user.PrimaryEmail {
-						t.Fatalf("GetByEmail email = %q", email)
+						return nil, fmt.Errorf("GetByEmail email = %q, want %q", email, user.PrimaryEmail)
 					}
 					return user, nil
 				},
@@ -509,7 +512,7 @@ func TestCreateAndValidateAppPassword(t *testing.T) {
 				},
 				findValidByUserFn: func(_ context.Context, userID int64) ([]store.AppPassword, error) {
 					if userID != user.ID {
-						t.Fatalf("FindValidByUser userID = %d", userID)
+						return nil, fmt.Errorf("FindValidByUser userID = %d, want %d", userID, user.ID)
 					}
 					return []store.AppPassword{
 						{ID: 1, TokenHash: "$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinv"},

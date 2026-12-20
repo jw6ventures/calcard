@@ -39,14 +39,14 @@ func (h *DavServer) freeBusyQuery(ctx context.Context, user *store.User, cal *st
 	// §7.10 gives this report the §7.8 postcondition, so a row budget the
 	// generic reports answer with a capacity status is named here.
 	_, err := pageThroughMetadata(ctx, h.reportCandidateRowLimit(), overflowFails, nil,
-		func(ctx context.Context, afterID int64) ([]store.Event, error) {
-			events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, multistatusPageSize, databaseFilter)
+		func(ctx context.Context, afterID int64, limit int) ([]store.Event, error) {
+			events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, cal.ID, afterID, limit, databaseFilter)
 			if err != nil {
 				return nil, fmt.Errorf("failed to list events: %w", err)
 			}
 			return events, nil
 		},
-		func(event store.Event) int64 { return event.ID },
+		nil, func(event store.Event) int64 { return event.ID },
 		func(ctx context.Context, events []store.Event) error {
 			members, _, err := kind.readable(ctx, events)
 			if err != nil {

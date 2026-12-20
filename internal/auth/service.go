@@ -40,6 +40,10 @@ type Service struct {
 	// misses for the same credentials, keyed by authCacheKey.
 	appPasswordFlights singleflight.Group
 
+	// compareAppPassword replaces bcrypt.CompareHashAndPassword when set, so
+	// tests can make a comparison outlast the shared validation's deadline.
+	compareAppPassword func(hash, password []byte) error
+
 	digestMu             sync.Mutex
 	digestKey            []byte
 	digestNow            func() time.Time
@@ -267,6 +271,11 @@ func (s *Service) appPasswordRowStillValid(ctx context.Context, username string,
 // matchAppPassword is the full validation behind a cache miss: it looks the
 // user up, finds the password among their valid app passwords by bcrypt and,
 // on a match, records it and caches it.
+//
+// ctx's deadline is checked between bcrypt comparisons, since one comparison
+// cannot be interrupted: once it has passed, no further token is compared and
+// neither a match nor a mismatch is reported, recorded or cached, only a
+// lookup failure, which is no verdict on the credential.
 func (s *Service) matchAppPassword(ctx context.Context, cacheKey, username, password string) (authCacheEntry, error) {
 	user, err := s.store.Users.GetByEmail(ctx, username)
 	if err != nil {
@@ -281,6 +290,10 @@ func (s *Service) matchAppPassword(ctx context.Context, cacheKey, username, pass
 		return authCacheEntry{}, credentialLookupError(err)
 	}
 
+	compare := bcrypt.CompareHashAndPassword
+	if s.compareAppPassword != nil {
+		compare = s.compareAppPassword
+	}
 	for _, t := range tokens {
 		if t.RevokedAt != nil {
 			continue
@@ -288,7 +301,13 @@ func (s *Service) matchAppPassword(ctx context.Context, cacheKey, username, pass
 		if t.ExpiresAt != nil && t.ExpiresAt.Before(time.Now()) {
 			continue
 		}
-		if bcrypt.CompareHashAndPassword([]byte(t.TokenHash), []byte(password)) == nil {
+		if err := ctx.Err(); err != nil {
+			return authCacheEntry{}, credentialLookupError(err)
+		}
+		if compare([]byte(t.TokenHash), []byte(password)) == nil {
+			if err := ctx.Err(); err != nil {
+				return authCacheEntry{}, credentialLookupError(err)
+			}
 			s.backfillDigestCredentials(ctx, user, t, password)
 			s.touchLastUsedThrottled(t)
 			s.authCachePut(cacheKey, user, t)
@@ -296,6 +315,9 @@ func (s *Service) matchAppPassword(ctx context.Context, cacheKey, username, pass
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return authCacheEntry{}, credentialLookupError(err)
+	}
 	return authCacheEntry{}, errors.New("invalid app password")
 }
 

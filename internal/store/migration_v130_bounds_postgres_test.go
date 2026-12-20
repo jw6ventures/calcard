@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,13 +47,19 @@ func boundsObject(uid string, components ...[]string) string {
 // singleInstanceBoundsCases are events whose master does not recur but carries
 // an override, stored with the bounds of the override alone, each of which the
 // upgrade widens; and events it leaves as they are, some carrying an override:
-// series and a one-off stored as a write stores them, an override already
-// spanning its master, and a detached-only object the v1.2.0 repair opened.
+// series and a one-off stored as a write stores them, series whose master's
+// DURATION leaves dtend empty and whose overrides fall inside their finite
+// bounds, an override already spanning its master, and a detached-only object
+// the v1.2.0 repair opened.
 func singleInstanceBoundsCases() (widened, untouched []boundsCase) {
 	master := []string{"VEVENT", "DTSTART:20260310T100000Z", "DTEND:20260310T110000Z"}
 	override := func(recurrenceID, start, end string) []string {
 		return []string{"VEVENT", "RECURRENCE-ID:" + recurrenceID, "DTSTART:" + start, "DTEND:" + end}
 	}
+	const newYork = "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:20070311T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20071104T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
 	widened = []boundsCase{
 		{uid: "orphan-after", body: boundsObject("orphan-after", master, override("20260315T100000Z", "20260320T100000Z", "20260320T110000Z")),
 			storedStart: "2026-03-20T10:00:00Z", storedEnd: "2026-03-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-03-20T11:00:00Z"},
@@ -63,7 +70,35 @@ func singleInstanceBoundsCases() (widened, untouched []boundsCase) {
 		{uid: "all-day", body: boundsObject("all-day", []string{"VEVENT", "DTSTART;VALUE=DATE:20260310", "DTEND;VALUE=DATE:20260312"},
 			[]string{"VEVENT", "RECURRENCE-ID;VALUE=DATE:20260310", "DTSTART;VALUE=DATE:20260301", "DTEND;VALUE=DATE:20260302"}),
 			storedStart: "2026-03-01T00:00:00Z", storedEnd: "2026-03-02T00:00:00Z", wantStart: "2026-03-01T00:00:00Z", wantEnd: "2026-03-12T00:00:00Z"},
+		// The master's DURATION ends it where its dtstart plus that DURATION
+		// does; a DATE master's reaches the end of the last day it enters.
 		{uid: "duration", body: boundsObject("duration", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:PT3H"},
+			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: "2026-03-10T13:00:00Z"},
+		{uid: "all-day-duration", body: boundsObject("all-day-duration", []string{"VEVENT", "DTSTART;VALUE=DATE:20260310", "DURATION:P1DT1H"},
+			[]string{"VEVENT", "RECURRENCE-ID;VALUE=DATE:20260317", "DTSTART;VALUE=DATE:20260301", "DTEND;VALUE=DATE:20260302"}),
+			storedStart: "2026-03-01T00:00:00Z", storedEnd: "2026-03-02T00:00:00Z", wantStart: "2026-03-01T00:00:00Z", wantEnd: "2026-03-12T00:00:00Z"},
+		// A DURATION no interval reads is opened instead, as a write opens it.
+		{uid: "negative-duration", body: boundsObject("negative-duration", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:-PT1H"},
+			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: sentinelUntil},
+		// Only the master's own DURATION ends it, as a write reads it: not an
+		// alarm's nested in it, nor an override's.
+		{uid: "alarm-duration", body: boundsObject("alarm-duration", []string{"VEVENT", "DTSTART:20260310T100000Z",
+			"BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-PT15M", "REPEAT:2", "DURATION:PT10H", "END:VALARM", "DURATION:PT1H"},
+			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: "2026-03-10T11:00:00Z"},
+		{uid: "override-duration", body: boundsObject("override-duration", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:PT1H"},
+			[]string{"VEVENT", "RECURRENCE-ID:20260317T100000Z", "DTSTART:20260301T100000Z", "DURATION:PT5H"}),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T15:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: "2026-03-10T11:00:00Z"},
+		// A master whose own DURATION does not end it -- one given twice, or
+		// none above zero beside a longer alarm's -- is opened, as a write
+		// opens it.
+		{uid: "two-durations", body: boundsObject("two-durations", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:PT1H", "DURATION:PT2H"},
+			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: sentinelUntil},
+		{uid: "zero-duration-with-alarm", body: boundsObject("zero-duration-with-alarm", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:PT0S",
+			"BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-PT15M", "REPEAT:1", "DURATION:PT1H", "END:VALARM"},
 			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
 			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: sentinelUntil},
 		{uid: "todo", body: boundsObject("todo", []string{"VTODO", "DUE:20260310T100000Z"},
@@ -72,11 +107,61 @@ func singleInstanceBoundsCases() (widened, untouched []boundsCase) {
 		{uid: "folded", body: strings.Replace(boundsObject("folded", master, override("20260315T100000Z", "20260320T100000Z", "20260320T110000Z")),
 			"RECURRENCE-ID", "RECURR\r\n ENCE-ID", 1),
 			storedStart: "2026-03-20T10:00:00Z", storedEnd: "2026-03-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-03-20T11:00:00Z"},
+		// Property names match in any case, whatever the collation of raw_ical.
+		{uid: "lowercase", body: strings.Replace(boundsObject("lowercase", master, override("20260315T100000Z", "20260520T100000Z", "20260520T110000Z")),
+			"RECURRENCE-ID", "recurrence-id", 1),
+			storedStart: "2026-05-20T10:00:00Z", storedEnd: "2026-05-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-05-20T11:00:00Z"},
+		{uid: "mixed-case", body: strings.Replace(boundsObject("mixed-case", master, override("20260315T100000Z", "20260520T100000Z", "20260520T110000Z")),
+			"RECURRENCE-ID", "Recurrence-Id", 1),
+			storedStart: "2026-05-20T10:00:00Z", storedEnd: "2026-05-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-05-20T11:00:00Z"},
+		{uid: "folded-lowercase", body: strings.Replace(boundsObject("folded-lowercase", master, override("20260315T100000Z", "20260520T100000Z", "20260520T110000Z")),
+			"RECURRENCE-ID", "recurrence-i\r\n d", 1),
+			storedStart: "2026-05-20T10:00:00Z", storedEnd: "2026-05-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-05-20T11:00:00Z"},
+		// A VTIMEZONE's rules are no RRULE of the master.
+		{uid: "zoned", body: strings.Replace(boundsObject("zoned",
+			[]string{"VEVENT", "DTSTART;TZID=America/New_York:20260310T060000", "DTEND;TZID=America/New_York:20260310T070000"},
+			override("20260315T100000Z", "20260320T100000Z", "20260320T110000Z")),
+			"PRODID:-//Test//EN\r\n", "PRODID:-//Test//EN\r\n"+newYork, 1),
+			storedStart: "2026-03-20T10:00:00Z", storedEnd: "2026-03-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-03-20T11:00:00Z"},
+		// An RRULE without a value makes nothing recur, as a write reads it.
+		{uid: "empty-rrule", body: boundsObject("empty-rrule", append(append([]string{}, master...), "RRULE:"),
+			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: "2026-03-10T11:00:00Z"},
+		{uid: "blank-rrule", body: boundsObject("blank-rrule", append(append([]string{}, master...), "RRULE: \t"),
+			override("20260317T100000Z", "20260301T100000Z", "20260301T110000Z")),
+			storedStart: "2026-03-01T10:00:00Z", storedEnd: "2026-03-01T11:00:00Z", wantStart: "2026-03-01T10:00:00Z", wantEnd: "2026-03-10T11:00:00Z"},
+		// Recurrence properties of a component nested in the master are not
+		// the master's.
+		{uid: "nested-rrule", body: boundsObject("nested-rrule", append(append([]string{}, master...),
+			"BEGIN:X-CALCARD-NOTE", "RRULE:FREQ=DAILY", "RDATE:20260312T100000Z", "RECURRENCE-ID:20260310T100000Z", "END:X-CALCARD-NOTE"),
+			override("20260315T100000Z", "20260320T100000Z", "20260320T110000Z")),
+			storedStart: "2026-03-20T10:00:00Z", storedEnd: "2026-03-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-03-20T11:00:00Z"},
 	}
 	untouched = []boundsCase{
 		{uid: "series", body: boundsObject("series", append(append([]string{}, master...), "RRULE:FREQ=DAILY;COUNT=3"),
 			override("20260311T100000Z", "20260401T100000Z", "20260401T110000Z"))},
 		{uid: "duration-series", body: boundsObject("duration-series", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:PT3H", "RRULE:FREQ=DAILY;COUNT=3"})},
+		// Completed series whose DURATION leaves dtend empty, each with an
+		// override inside the bounds a write stores for it.
+		{uid: "completed-count-duration", body: boundsObject("completed-count-duration",
+			[]string{"VEVENT", "DTSTART:20260101T100000Z", "DURATION:PT1H", "RRULE:FREQ=DAILY;COUNT=3"},
+			override("20260102T100000Z", "20260102T120000Z", "20260102T130000Z"))},
+		{uid: "completed-until-duration", body: boundsObject("completed-until-duration",
+			[]string{"VEVENT", "DTSTART:20260101T100000Z", "DURATION:PT1H", "RRULE:FREQ=DAILY;UNTIL=20260103T100000Z"},
+			override("20260102T100000Z", "20260102T120000Z", "20260102T130000Z"))},
+		{uid: "lowercase-series", body: strings.Replace(boundsObject("lowercase-series",
+			[]string{"VEVENT", "DTSTART:20260101T100000Z", "DURATION:PT1H", "rrule:FREQ=DAILY;COUNT=3"},
+			override("20260102T100000Z", "20260102T120000Z", "20260102T130000Z")),
+			"RECURRENCE-ID", "recurrence-id", 1)},
+		// A series' own RRULE after a component nested in it, and one whose
+		// parameters quote a colon, still make it recur.
+		{uid: "series-rrule-after-alarm", body: boundsObject("series-rrule-after-alarm",
+			[]string{"VEVENT", "DTSTART:20260101T100000Z", "DURATION:PT1H",
+				"BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-PT15M", "END:VALARM", "RRULE:FREQ=DAILY;COUNT=3"},
+			override("20260102T100000Z", "20260102T120000Z", "20260102T130000Z"))},
+		{uid: "series-quoted-rrule-parameter", body: boundsObject("series-quoted-rrule-parameter",
+			[]string{"VEVENT", "DTSTART:20260101T100000Z", "DURATION:PT1H", `RRULE;X-NOTE="a:b":FREQ=DAILY;COUNT=3`},
+			override("20260102T100000Z", "20260102T120000Z", "20260102T130000Z"))},
 		{uid: "override-covering-master", body: boundsObject("override-covering-master", master, override("20260315T100000Z", "20260309T100000Z", "20260311T110000Z")),
 			storedStart: "2026-03-09T10:00:00Z", storedEnd: "2026-03-11T11:00:00Z"},
 		{uid: "detached-only", body: boundsObject("detached-only", override("20260115T100000Z", "20260115T100000Z", "20260115T110000Z"),
@@ -148,13 +233,43 @@ func storedBounds(t *testing.T, pool *sql.DB) map[string][3]string {
 // recur but carries an override and whose stored bounds miss that master, to
 // bounds holding every bound a write of the same body now stores, so a range
 // on the master's date finds each of them. Every other event keeps its bounds,
-// and no event's last_modified moves: the object did not change, so a client
-// syncing by token is told of nothing, while the CTag of the calendar holding
-// the widened events moves once and a calendar without any keeps its CTag and
-// token. Applying the file again changes nothing.
+// so a completed series stays out of a range long after it, and no event's
+// last_modified moves: the object did not change, so a client syncing by token
+// is told of nothing, while the CTag of the calendar holding the widened events
+// moves once and a calendar without any keeps its CTag and token. Applying the
+// file again changes nothing.
+//
+// The property names are matched whatever the collation of raw_ical: the
+// database's, "C", a Turkish one, whose case mapping of I differs, and a
+// nondeterministic one, under which PostgreSQL refuses any regular expression.
 func TestPostgres_V130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t *testing.T) {
+	t.Run("database collation", func(t *testing.T) {
+		testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t, "")
+	})
+	t.Run("C collation", func(t *testing.T) {
+		testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t, "C")
+	})
+	t.Run("Turkish collation", func(t *testing.T) {
+		testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t, "tr-TR-x-icu")
+	})
+	t.Run("nondeterministic Turkish collation", func(t *testing.T) {
+		testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t, "v130_tr_ci")
+	})
+}
+
+func testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t *testing.T, collation string) {
 	pool := newV119ReleasePool(t)
 	applyV120Migration(t, pool)
+	if collation == "v130_tr_ci" {
+		if _, err := pool.Exec(`CREATE COLLATION v130_tr_ci (provider = icu, locale = 'tr-TR-u-ks-level2', deterministic = false)`); err != nil {
+			t.Fatalf("create collation: %v", err)
+		}
+	}
+	if collation != "" {
+		if _, err := pool.Exec(fmt.Sprintf(`ALTER TABLE events ALTER COLUMN raw_ical TYPE TEXT COLLATE %q`, collation)); err != nil {
+			t.Fatalf("set raw_ical collation: %v", err)
+		}
+	}
 	repairedID := seedRepairCalendar(t, pool, "subject-single-instance")
 	var untouchedID int64
 	if err := pool.QueryRow(`INSERT INTO calendars (user_id, name) SELECT user_id, 'Untouched' FROM calendars WHERE id = $1 RETURNING id`,
@@ -242,7 +357,13 @@ WHERE NOT t.tgisinternal
 		}
 	}
 
+	// Every widened row holds exactly the bounds a write of its body stores
+	// now, and every row at least those.
 	after := storedBounds(t, pool)
+	isWidened := map[string]bool{}
+	for _, c := range widened {
+		isWidened[c.uid] = true
+	}
 	for _, c := range append(append([]boundsCase{}, widened...), untouched...) {
 		writeStart, writeUntil := recurrenceBoundsFromICal(c.body)
 		if (writeStart == nil) != (after[c.uid][0] == "") {
@@ -256,6 +377,9 @@ WHERE NOT t.tgisinternal
 		until, _ := time.Parse(time.RFC3339, after[c.uid][1])
 		if start.After(*writeStart) || until.Before(*writeUntil) {
 			t.Errorf("%s: stored bounds [%s, %s] do not hold the bounds a write stores, [%s, %s]", c.uid, start, until, writeStart.UTC(), writeUntil.UTC())
+		}
+		if isWidened[c.uid] && (!start.Equal(*writeStart) || !until.Equal(*writeUntil)) {
+			t.Errorf("%s: widened to [%s, %s], a write stores [%s, %s]", c.uid, start, until, writeStart.UTC(), writeUntil.UTC())
 		}
 	}
 
@@ -271,6 +395,21 @@ WHERE NOT t.tgisinternal
 	for _, c := range widened {
 		if !found[c.uid] {
 			t.Errorf("a range on the master's date does not find %s", c.uid)
+		}
+	}
+
+	farDay, farNextDay := time.Date(2030, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2030, 6, 2, 0, 0, 0, 0, time.UTC)
+	candidates, err = New(pool).Events.ListForCalendarFiltered(context.Background(), repairedID, EventFilter{Start: &farDay, End: &farNextDay})
+	if err != nil {
+		t.Fatalf("ListForCalendarFiltered: %v", err)
+	}
+	ended := map[string]bool{}
+	for _, c := range untouched {
+		ended[c.uid] = c.wantEnd != sentinelUntil
+	}
+	for _, event := range candidates {
+		if ended[event.UID] {
+			t.Errorf("a range long after %s ended still finds it", event.UID)
 		}
 	}
 }

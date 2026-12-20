@@ -33,6 +33,9 @@ type fakeContactRepo struct {
 	// termPageLookupCount counts the ListMetadataForBookPageAfterWithTerms
 	// calls, which metadataLookupCount and pageLookupCount count too.
 	termPageLookupCount int
+	// termRowsJudged counts the contacts whose bodies the
+	// ListMetadataForBookPageAfterWithTerms calls tested for a term.
+	termRowsJudged int
 	// bodyPageLookupCount counts the ListForBookPageAfter calls, whose page
 	// carries every contact's body; pageLookupCount counts them beside the
 	// ListMetadataForBookPageAfter calls.
@@ -183,6 +186,17 @@ func (f *fakeContactRepo) ListWithBirthdaysByUserLimit(ctx context.Context, user
 	return truncateToLimit(all, limit), nil
 }
 
+// GetBirthdayContact reads the contact as ListWithBirthdaysByUserLimit lists
+// it. The fake knows no book owners, so it leaves ownership unchecked.
+func (f *fakeContactRepo) GetBirthdayContact(ctx context.Context, userID, addressBookID int64, uid string) (*store.Contact, error) {
+	c, err := f.GetByUID(ctx, addressBookID, uid)
+	if err != nil || c == nil || c.Birthday == nil {
+		return nil, err
+	}
+	c.RawVCard = ""
+	return c, nil
+}
+
 func (f *fakeContactRepo) GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*store.Contact, error) {
 	f.resourceLookupCount++
 	if contact, ok := nextScriptedLookup(&f.resourceLookupSequence); ok {
@@ -293,6 +307,7 @@ func (f *fakeContactRepo) ListMetadataForBookPageAfterWithTerms(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
+	f.termRowsJudged += len(contacts)
 	rows := make([]store.ContactTermRow, len(contacts))
 	for i := range contacts {
 		rows[i].MayHoldTerm = fakeBodyHoldsTerm(contacts[i].RawVCard, terms)

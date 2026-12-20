@@ -134,22 +134,31 @@ func (h *DavServer) scanAddressBook(ctx context.Context, bookID int64, rowLimit 
 	terms, ok := cardFilterBodyTerms(query.filter)
 	if !ok {
 		return pageThroughMetadata(ctx, rowLimit, overflowTrims, more,
-			func(ctx context.Context, afterID int64) ([]store.Contact, error) {
-				contacts, err := h.store.Contacts.ListMetadataForBookPageAfter(ctx, bookID, afterID, multistatusPageSize)
+			func(ctx context.Context, afterID int64, limit int) ([]store.Contact, error) {
+				contacts, err := h.store.Contacts.ListMetadataForBookPageAfter(ctx, bookID, afterID, limit)
 				if err != nil {
 					return nil, fmt.Errorf("failed to list contacts: %w", err)
 				}
 				return contacts, nil
 			},
-			func(contact store.Contact) int64 { return contact.ID }, query.page)
+			nil, func(contact store.Contact) int64 { return contact.ID }, query.page)
 	}
+	// The store judges the body of every row it returns, so a row past the
+	// budget is looked for in metadata alone.
 	return pageThroughMetadata(ctx, rowLimit, overflowTrims, more,
-		func(ctx context.Context, afterID int64) ([]store.ContactTermRow, error) {
-			rows, err := h.store.Contacts.ListMetadataForBookPageAfterWithTerms(ctx, bookID, afterID, multistatusPageSize, terms)
+		func(ctx context.Context, afterID int64, limit int) ([]store.ContactTermRow, error) {
+			rows, err := h.store.Contacts.ListMetadataForBookPageAfterWithTerms(ctx, bookID, afterID, limit, terms)
 			if err != nil {
 				return nil, fmt.Errorf("failed to list contacts: %w", err)
 			}
 			return rows, nil
+		},
+		func(ctx context.Context, afterID int64) (bool, error) {
+			next, err := h.store.Contacts.ListMetadataForBookPageAfter(ctx, bookID, afterID, 1)
+			if err != nil {
+				return false, fmt.Errorf("failed to list contacts: %w", err)
+			}
+			return len(next) > 0, nil
 		},
 		func(row store.ContactTermRow) int64 { return row.ID },
 		func(ctx context.Context, rows []store.ContactTermRow) error {

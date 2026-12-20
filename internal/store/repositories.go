@@ -120,6 +120,10 @@ type ContactRepository interface {
 	ListRecentByUser(ctx context.Context, userID int64, limit int) ([]Contact, error)
 	MaxLastModified(ctx context.Context, addressBookID int64) (time.Time, error)
 	ListWithBirthdaysByUserLimit(ctx context.Context, userID int64, limit int) ([]Contact, error)
+	// GetBirthdayContact reads the contact uid of the book as
+	// ListWithBirthdaysByUserLimit lists it, without its stored vCard: nil
+	// unless the user owns the book and the contact holds a birthday.
+	GetBirthdayContact(ctx context.Context, userID, addressBookID int64, uid string) (*Contact, error)
 	MoveToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName string) error
 	GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*Contact, error)
 	// ListMetadataByResourceNames reads the contacts the names address, as

@@ -71,9 +71,12 @@ func (r *birthdayCountingContacts) ownedBirthdays(userID int64) []store.Contact 
 	return rows
 }
 
-func (r *birthdayCountingContacts) GetByUID(ctx context.Context, addressBookID int64, uid string) (*store.Contact, error) {
+func (r *birthdayCountingContacts) GetBirthdayContact(ctx context.Context, userID, addressBookID int64, uid string) (*store.Contact, error) {
 	r.uidLookups++
-	c, err := r.fakeContactRepo.GetByUID(ctx, addressBookID, uid)
+	if book := r.books.books[addressBookID]; book == nil || book.UserID != userID {
+		return nil, nil
+	}
+	c, err := r.fakeContactRepo.GetBirthdayContact(ctx, userID, addressBookID, uid)
 	if c != nil {
 		r.rowsRead++
 	}

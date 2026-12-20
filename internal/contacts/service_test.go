@@ -265,6 +265,9 @@ func (f *fakeContacts) MaxLastModified(context.Context, int64) (time.Time, error
 func (f *fakeContacts) ListWithBirthdaysByUserLimit(context.Context, int64, int) ([]store.Contact, error) {
 	return nil, nil
 }
+func (f *fakeContacts) GetBirthdayContact(context.Context, int64, int64, string) (*store.Contact, error) {
+	return nil, nil
+}
 func (f *fakeContacts) MoveToAddressBook(context.Context, int64, int64, string, string) error {
 	return nil
 }

@@ -440,38 +440,55 @@ func TestNewRouterLabelsMetricsByRoutePatternNotPath(t *testing.T) {
 	}
 	defer db.Close()
 
+	davGets := func() float64 {
+		t.Helper()
+		families, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			t.Fatalf("Gather() error = %v", err)
+		}
+		for _, mf := range families {
+			if mf.GetName() != "calcard_http_requests_total" {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				labels := map[string]string{}
+				for _, lp := range m.GetLabel() {
+					labels[lp.GetName()] = lp.GetValue()
+				}
+				if labels["method"] == http.MethodGet && labels["route"] == "/dav/*" {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+		return 0
+	}
+
 	r := NewRouter(&config.Config{BaseURL: "http://localhost:8080"}, store.New(db), nil)
+	before := davGets()
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dav/calendars/123/abc.ics", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /dav/calendars/123/abc.ics = %d", rec.Code)
+	}
+	if delta := davGets() - before; delta != 1 {
+		t.Fatalf(`calcard_http_requests_total{method="GET",route="/dav/*"} moved by %v, want 1`, delta)
 	}
 
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
 		t.Fatalf("Gather() error = %v", err)
 	}
-	sawDAVPattern := false
 	for _, mf := range families {
 		if !strings.HasPrefix(mf.GetName(), "calcard_") {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
 			for _, lp := range m.GetLabel() {
-				if lp.GetName() != "route" {
-					continue
-				}
-				if strings.Contains(lp.GetValue(), "123") {
+				if lp.GetName() == "route" && strings.Contains(lp.GetValue(), "123") {
 					t.Errorf("%s has a series labelled route=%q", mf.GetName(), lp.GetValue())
-				}
-				if mf.GetName() == "calcard_http_requests_total" && lp.GetValue() == "/dav/*" {
-					sawDAVPattern = true
 				}
 			}
 		}
-	}
-	if !sawDAVPattern {
-		t.Fatal(`calcard_http_requests_total has no series labelled route="/dav/*"`)
 	}
 }
 

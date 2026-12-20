@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -88,5 +89,44 @@ func TestPostgres_AddressBookQueryTextMatchReadsOnlyCandidateBodies(t *testing.T
 	decodeMultistatus(t, rr).assertHrefs(t, bookHref+"folded.vcf")
 	if got := counting.bodies.Load(); got != selectiveSearchBodies {
 		t.Errorf("search read %d bodies of a %d-card book, want %d", got, len(cards), selectiveSearchBodies)
+	}
+}
+
+// termJudgingContacts counts the contacts whose bodies PostgreSQL tested for
+// a term, which are the rows a term page returns
+// (TestPostgres_ContactTermPageJudgesOnlyTheRowsItReturns).
+type termJudgingContacts struct {
+	store.ContactRepository
+	judged int
+}
+
+func (c *termJudgingContacts) ListMetadataForBookPageAfterWithTerms(ctx context.Context, addressBookID, afterID int64, limit int, terms []string) ([]store.ContactTermRow, error) {
+	rows, err := c.ContactRepository.ListMetadataForBookPageAfterWithTerms(ctx, addressBookID, afterID, limit, terms)
+	c.judged += len(rows)
+	return rows, err
+}
+
+// Against PostgreSQL too, the term pre-filter judges no body past the
+// candidate-row budget and answers what judging every allowed card answers.
+// The books are kept small, as each card is stored by its own write.
+func TestPostgres_AddressBookQueryPrefilterJudgesNoBodyPastTheRowBudget(t *testing.T) {
+	for _, tc := range []rowBudgetCase{
+		{name: "budget of one", budget: 1, contacts: 5},
+		{name: "budget under a page", budget: 4, contacts: 10},
+		{name: "budget at the book", budget: 10, contacts: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := newDAVPostgresStore(t)
+			owner, bookHref, _ := newPrefilterPostgresBook(t, database, rowBudgetCards(tc.contacts))
+			judging := &termJudgingContacts{ContactRepository: database.Contacts}
+			database.Contacts = judging
+			h := NewDavServer(Options{Config: rowBudgetConfig(tc.budget), Store: database})
+
+			rr := serveDirectAs(h, owner, "REPORT", bookHref, "1", selectiveSearchQuery)
+			checkRowBudgetAnswer(t, rr, bookHref, tc)
+			if allowed := min(tc.budget, tc.contacts); judging.judged == 0 || judging.judged > allowed {
+				t.Errorf("the pre-filter judged %d bodies, want between 1 and the %d the budget allows", judging.judged, allowed)
+			}
+		})
 	}
 }

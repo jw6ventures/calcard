@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -129,6 +131,91 @@ func TestPostgres_ContactTermPageReadsEveryRowOfThePage(t *testing.T) {
 	if marked != 3 {
 		t.Errorf("%d contacts marked, want the 3 named Somebody", marked)
 	}
+}
+
+// A term page judges the bodies of the rows it returns and no others, so a
+// caller bounding the limit by its row budget bounds the bodies PostgreSQL
+// unfolds and searches: under the index plan, and under a sort of a
+// sequential scan, which the planner picks for a small or unanalyzed table
+// and which, judging below the sort, would judge every row of the book.
+func TestPostgres_ContactTermPageJudgesOnlyTheRowsItReturns(t *testing.T) {
+	pool := newPostgresPool(t)
+	s := New(pool)
+	ctx := t.Context()
+	user, err := s.Users.UpsertOAuthUser(ctx, "terms", "terms@example.test", "Terms", "Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := s.AddressBooks.Create(ctx, AddressBook{UserID: user.ID, Name: "Terms"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := strings.Repeat("a long note ", 8<<10)
+	for i := range 12 {
+		uid := fmt.Sprintf("large-%02d", i)
+		if _, err := s.Contacts.Upsert(ctx, Contact{AddressBookID: book.ID, UID: uid, RawVCard: "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:" + uid + "\r\nNOTE:" + note + "\r\nEND:VCARD\r\n", ETag: "etag-" + uid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, plan := range []struct {
+		name     string
+		settings []string
+	}{
+		{name: "index scan"},
+		{name: "sorted sequential scan", settings: []string{"enable_indexscan = off", "enable_indexonlyscan = off", "enable_bitmapscan = off"}},
+	} {
+		for _, limit := range []int{1, 5} {
+			judged := contactTermRowsJudged(t, pool, plan.settings, book.ID, limit)
+			if judged == 0 || judged > float64(limit) {
+				t.Errorf("%s, limit %d: the term match judged %v rows, want at most the %d returned", plan.name, limit, judged, limit)
+			}
+		}
+	}
+}
+
+// contactTermRowsJudged runs contactTermPageQuery for the first limit rows
+// of the book under EXPLAIN ANALYZE, with settings set, and reports the most
+// rows any plan node carrying the term match passed on.
+func contactTermRowsJudged(t *testing.T, pool *sql.DB, settings []string, bookID int64, limit int) float64 {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, setting := range settings {
+		if _, err := tx.ExecContext(ctx, `SET LOCAL `+setting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `PREPARE term_page AS `+contactTermPageQuery); err != nil {
+		t.Fatal(err)
+	}
+	defer tx.ExecContext(ctx, `DEALLOCATE term_page`)
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf(`EXPLAIN (ANALYZE, VERBOSE, TIMING OFF, COSTS OFF, FORMAT JSON) EXECUTE term_page(%d, 0, %d, '{%%zzz%%}', '')`, bookID, limit)).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plans []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode plan: %v\n%s", err, raw)
+	}
+	var judged float64
+	walkPlan(plans[0].Plan, func(node map[string]any) {
+		output, _ := node["Output"].([]any)
+		for _, column := range output {
+			if expr, _ := column.(string); strings.Contains(expr, "regexp_replace") {
+				rows, _ := node["Actual Rows"].(float64)
+				loops, _ := node["Actual Loops"].(float64)
+				judged = max(judged, rows*loops)
+				return
+			}
+		}
+	})
+	return judged
 }
 
 // contactUnfoldedBody unfolds exactly as ical.UnfoldLines does: over every

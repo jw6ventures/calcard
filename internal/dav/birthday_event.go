@@ -51,8 +51,8 @@ func (h *DavServer) birthdayEvent(ctx context.Context, user *store.User, uid str
 //
 // A single member is read alone and is not subject to the row budget that
 // bounds listing the collection, as no member read of a stored collection is.
-// The listing joins only books the user owns, so the book must be one, and it
-// holds the contact by its UID.
+// It is read as the listing reads it: from a book the user owns, without its
+// stored vCard.
 func (h *DavServer) birthdayEventContact(ctx context.Context, userID int64, name string) (*store.Contact, error) {
 	bookID, contactUID, named := parseBirthdayEventUID(name)
 	// PostgreSQL text holds no NUL or invalid UTF-8, so no stored contact has such a UID.
@@ -63,11 +63,7 @@ func (h *DavServer) birthdayEventContact(ctx context.Context, userID int64, name
 	if h.store.AddressBooks == nil {
 		return nil, nil
 	}
-	book, err := h.store.AddressBooks.GetByID(ctx, bookID)
-	if err != nil || book == nil || book.UserID != userID {
-		return nil, err
-	}
-	return h.store.Contacts.GetByUID(ctx, bookID, contactUID)
+	return h.store.Contacts.GetBirthdayContact(ctx, userID, bookID, contactUID)
 }
 
 // birthdayEventFor generates the birthday event of contact c in currentYear,

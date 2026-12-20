@@ -1108,17 +1108,23 @@ func calendarEventQueryRange(r *http.Request, now time.Time) (time.Time, time.Ti
 		if err != nil {
 			return time.Time{}, time.Time{}, &queryRangeError{message: "invalid end date"}
 		}
-		if !endExclusive.After(start) || endExclusive.Sub(start) > maxAllCalendarRangeDays*24*time.Hour {
+		if start.Before(ical.RecurrenceStartSentinel) || !endExclusive.After(start) || endExclusive.Sub(start) > maxAllCalendarRangeDays*24*time.Hour {
 			return time.Time{}, time.Time{}, &queryRangeError{message: "invalid date range"}
 		}
 		return start, endExclusive, nil
 	}
 
+	// An absent or unparseable year/month keeps the current-month default; a
+	// parsed year outside the supported calendar years is refused so the
+	// window never leaves the range the database can store.
 	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
 	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
 	if year == 0 || month < 1 || month > 12 {
 		year = now.Year()
 		month = int(now.Month())
+	}
+	if year < ical.RecurrenceStartSentinel.Year() || year > ical.RecurrenceUntilSentinel.Year() {
+		return time.Time{}, time.Time{}, &queryRangeError{message: "unsupported year"}
 	}
 	start := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC)
 	return start, start.AddDate(0, 1, 0), nil

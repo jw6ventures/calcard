@@ -1780,6 +1780,26 @@ LIMIT $2
 	return result, rows.Err()
 }
 
+// GetBirthdayContact is one row of ListWithBirthdaysByUserLimit's set, read
+// with the same projection; the join establishes the user's ownership.
+func (r *contactRepo) GetBirthdayContact(ctx context.Context, userID, addressBookID int64, uid string) (*Contact, error) {
+	const q = `
+SELECT c.id, c.address_book_id, c.uid, c.resource_name, '' AS raw_vcard, c.etag, c.display_name, c.primary_email, c.birthday, c.last_modified
+FROM contacts c
+JOIN address_books ab ON ab.id = c.address_book_id
+WHERE ab.user_id = $1 AND c.address_book_id = $2 AND c.uid = $3 AND c.birthday IS NOT NULL
+`
+	defer observeDB(ctx, "contacts.get_birthday_contact")()
+	c, err := scanContact(r.pool.QueryRowContext(ctx, q, userID, addressBookID, uid).Scan)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
 func (r *contactRepo) GetByResourceName(ctx context.Context, addressBookID int64, resourceName string) (*Contact, error) {
 	const q = `SELECT id, address_book_id, uid, resource_name, raw_vcard, etag, display_name, primary_email, birthday, last_modified FROM contacts WHERE address_book_id=$1 AND resource_name=$2`
 	defer observeDB(ctx, "contacts.get_by_resource_name")()

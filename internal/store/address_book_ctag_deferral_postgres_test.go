@@ -63,6 +63,7 @@ func TestPostgres_AddressBookCTagDeferralCoversOneBookForOneTransaction(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	deferredCTag, deferredToken := version(tx, deferredID)
 	otherCTag, _ := version(tx, otherID)
 	if err := deferAddressBookCTagTx(ctx, tx, deferredID, func() error {
@@ -108,6 +109,7 @@ func TestPostgres_AddressBookCTagDeferralCoversOneBookForOneTransaction(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	if err := deferAddressBookCTagTx(ctx, tx, deferredID, func() error { return failure }); !errors.Is(err, failure) {
 		t.Fatalf("deferAddressBookCTagTx() error = %v, want %v", err, failure)
 	}

@@ -30,6 +30,9 @@ const (
 type gatedCredentialStore struct {
 	user  store.User
 	token store.AppPassword
+	// earlierTokens are further valid app passwords of the user, read ahead
+	// of token.
+	earlierTokens []store.AppPassword
 
 	// userGate parks GetByEmail before it answers; tokenGate parks
 	// FindValidByUser after it has read the rows, while their bcrypt check
@@ -38,12 +41,17 @@ type gatedCredentialStore struct {
 	tokenGate   chan struct{}
 	releaseOnce sync.Once
 
-	userErr     error
-	userPanics  bool
-	revoked     atomic.Bool
-	userLookups atomic.Int32
-	tokenReads  atomic.Int32
-	rowChecks   atomic.Int32
+	userErr    error
+	userPanics bool
+	// slowTokenRead makes FindValidByUser answer only after the shared
+	// validation's deadline, as a query that returns its rows just too late.
+	slowTokenRead bool
+	revoked       atomic.Bool
+	userLookups   atomic.Int32
+	tokenReads    atomic.Int32
+	rowChecks     atomic.Int32
+	digestWrites  atomic.Int32
+	touches       atomic.Int32
 }
 
 func newGatedCredentialStore(t *testing.T) *gatedCredentialStore {
@@ -111,10 +119,14 @@ func (g *gatedCredentialStore) store() *store.Store {
 				g.tokenReads.Add(1)
 				var valid []store.AppPassword
 				if userID == g.user.ID && !g.revoked.Load() {
+					valid = append(valid, g.earlierTokens...)
 					valid = append(valid, g.token)
 				}
 				if err := waitForGate(ctx, g.tokenGate); err != nil {
 					return nil, err
+				}
+				if g.slowTokenRead {
+					time.Sleep(appPasswordFlightTimeout + time.Second)
 				}
 				return valid, nil
 			},
@@ -122,6 +134,14 @@ func (g *gatedCredentialStore) store() *store.Store {
 				g.rowChecks.Add(1)
 				return id == g.token.ID && userID == g.user.ID && email == g.user.PrimaryEmail &&
 					tokenHash == g.token.TokenHash && !g.revoked.Load(), nil
+			},
+			replaceDigestCredentialsFn: func(context.Context, int64, *string, *string, *string, *string) (bool, error) {
+				g.digestWrites.Add(1)
+				return true, nil
+			},
+			touchLastUsedFn: func(context.Context, int64) error {
+				g.touches.Add(1)
+				return nil
 			},
 		},
 	}
@@ -400,6 +420,197 @@ func TestSharedAppPasswordValidationIsBoundedByItsOwnTimeout(t *testing.T) {
 		}
 		if got := gated.userLookups.Load(); got != 1 {
 			t.Fatalf("GetByEmail ran %d times, want 1", got)
+		}
+	})
+}
+
+// recordingService is the gated store's service with Digest on and the app
+// password never used, so a match both backfills its HA1s and touches
+// last_used_at, and a test can see whether a validation recorded one.
+func recordingService(gated *gatedCredentialStore) *Service {
+	gated.token.LastUsedAt = nil
+	service := gated.service()
+	service.cfg = testDigestAuthConfig("https://calcard.example")
+	return service
+}
+
+// expireOnComparison makes the service's nth bcrypt comparison end only after
+// the shared validation's deadline, as a comparison on a starved CPU would,
+// and counts the comparisons made. nth 0 never expires one.
+func expireOnComparison(service *Service, nth int32) *atomic.Int32 {
+	var compares atomic.Int32
+	service.compareAppPassword = func(hash, password []byte) error {
+		err := bcrypt.CompareHashAndPassword(hash, password)
+		if compares.Add(1) == nth {
+			time.Sleep(appPasswordFlightTimeout + time.Second)
+		}
+		return err
+	}
+	return &compares
+}
+
+func requireExpiredValidations(t *testing.T, results <-chan validationResult, n int) {
+	t.Helper()
+	for i := range n {
+		result := <-results
+		if !errors.Is(result.err, context.DeadlineExceeded) || !errors.Is(result.err, errCredentialLookup) || result.user != nil {
+			t.Fatalf("validation %d = (%#v, %v), want a credential lookup error for the expired deadline", i, result.user, result.err)
+		}
+	}
+}
+
+// requireNothingRecorded checks that a validation which ran out of time left
+// no trace of a match: no cache entry, no HA1 backfill, no last_used_at touch.
+func requireNothingRecorded(t *testing.T, service *Service, gated *gatedCredentialStore) {
+	t.Helper()
+	synctest.Wait()
+	if _, cached := service.authCacheGet(authCacheKey(flightEmail, flightPassword)); cached {
+		t.Fatal("an expired validation cached its match")
+	}
+	if got := gated.digestWrites.Load(); got != 0 {
+		t.Fatalf("an expired validation backfilled digest credentials %d times", got)
+	}
+	if got := gated.touches.Load(); got != 0 {
+		t.Fatalf("an expired validation touched last_used_at %d times", got)
+	}
+}
+
+// requireRecordedAfterwards validates once more, in time, and checks that the
+// match is recorded: the expired run was not remembered, and what
+// requireNothingRecorded looked for is what a match does write.
+func requireRecordedAfterwards(t *testing.T, service *Service, gated *gatedCredentialStore) {
+	t.Helper()
+	requireValidated(t, startValidations(context.Background(), service, flightEmail, flightPassword, 1), 1)
+	synctest.Wait()
+	if _, cached := service.authCacheGet(authCacheKey(flightEmail, flightPassword)); !cached {
+		t.Fatal("a validation made in time did not cache its match")
+	}
+	if got := gated.digestWrites.Load(); got != 1 {
+		t.Fatalf("a validation made in time backfilled digest credentials %d times, want 1", got)
+	}
+	if got := gated.touches.Load(); got != 1 {
+		t.Fatalf("a validation made in time touched last_used_at %d times, want 1", got)
+	}
+}
+
+// Rows that arrive after the deadline are not compared: every waiter would
+// otherwise sit through bcrypt work for a validation that has already run out.
+func TestSharedAppPasswordValidationExpiringAfterTheTokenReadComparesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGatedCredentialStore(t)
+		gated.userGate = nil
+		gated.slowTokenRead = true
+		service := recordingService(gated)
+		compares := expireOnComparison(service, 0)
+
+		requireExpiredValidations(t, startValidations(context.Background(), service, flightEmail, flightPassword, flightBurst), flightBurst)
+		if got := compares.Load(); got != 0 {
+			t.Fatalf("%d comparisons ran after the deadline, want 0", got)
+		}
+		requireNothingRecorded(t, service, gated)
+
+		gated.slowTokenRead = false
+		requireRecordedAfterwards(t, service, gated)
+	})
+}
+
+// A single bcrypt comparison cannot be interrupted, so the deadline is
+// enforced between comparisons: once it passes, the remaining tokens are not
+// compared, even the one that would have matched.
+func TestSharedAppPasswordValidationExpiringBetweenComparisonsStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGatedCredentialStore(t)
+		gated.userGate = nil
+		other, err := bcrypt.GenerateFromPassword([]byte("other-secret"), bcrypt.MinCost)
+		if err != nil {
+			t.Fatalf("GenerateFromPassword() error = %v", err)
+		}
+		gated.earlierTokens = []store.AppPassword{{ID: 2, UserID: 7, TokenHash: string(other)}}
+		service := recordingService(gated)
+		compares := expireOnComparison(service, 1)
+
+		requireExpiredValidations(t, startValidations(context.Background(), service, flightEmail, flightPassword, flightBurst), flightBurst)
+		if got := compares.Load(); got != 1 {
+			t.Fatalf("%d comparisons ran, want the matching token left uncompared after the deadline (1)", got)
+		}
+		requireNothingRecorded(t, service, gated)
+	})
+}
+
+// A match found after the deadline is not published: the waiters have been
+// told nothing yet, and a match nobody could be given must not be cached or
+// recorded either.
+func TestSharedAppPasswordMatchFoundAfterTheDeadlineIsNotRecorded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGatedCredentialStore(t)
+		gated.userGate = nil
+		service := recordingService(gated)
+		expireOnComparison(service, 1)
+
+		requireExpiredValidations(t, startValidations(context.Background(), service, flightEmail, flightPassword, flightBurst), flightBurst)
+		requireNothingRecorded(t, service, gated)
+
+		requireRecordedAfterwards(t, service, gated)
+	})
+}
+
+// A validation that ran out of time compared too few tokens to call the
+// password wrong; refusing it as invalid would make DAV clients re-prompt for a
+// password that may well be right.
+func TestSharedAppPasswordMismatchFoundAfterTheDeadlineIsNoVerdict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGatedCredentialStore(t)
+		gated.userGate = nil
+		service := gated.service()
+		expireOnComparison(service, 1)
+
+		results := startValidations(context.Background(), service, flightEmail, "wrong-secret", flightBurst)
+		for i := range flightBurst {
+			result := <-results
+			if !errors.Is(result.err, context.DeadlineExceeded) || !errors.Is(result.err, errCredentialLookup) || result.user != nil {
+				t.Fatalf("validation %d = (%#v, %v), want a credential lookup error rather than an invalid password", i, result.user, result.err)
+			}
+		}
+	})
+}
+
+func TestCancelledAppPasswordWaiterDuringComparisonsLeavesTheOthersValidated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGatedCredentialStore(t)
+		gated.userGate = nil
+		service := gated.service()
+		comparing := make(chan struct{})
+		t.Cleanup(func() {
+			select {
+			case <-comparing:
+			default:
+				close(comparing)
+			}
+		})
+		var compares atomic.Int32
+		service.compareAppPassword = func(hash, password []byte) error {
+			compares.Add(1)
+			<-comparing
+			return bcrypt.CompareHashAndPassword(hash, password)
+		}
+
+		leader := startValidations(context.Background(), service, flightEmail, flightPassword, 1)
+		synctest.Wait()
+		waiterCtx, cancelWaiter := context.WithCancel(context.Background())
+		cancelled := startValidations(waiterCtx, service, flightEmail, flightPassword, 1)
+		followers := startValidations(context.Background(), service, flightEmail, flightPassword, flightBurst-2)
+		synctest.Wait()
+
+		cancelWaiter()
+		if result := <-cancelled; !errors.Is(result.err, context.Canceled) || !errors.Is(result.err, errCredentialLookup) || result.user != nil {
+			t.Fatalf("cancelled waiter = (%#v, %v), want its own context.Canceled as a credential lookup error", result.user, result.err)
+		}
+
+		close(comparing)
+		requireValidated(t, leader, 1)
+		requireValidated(t, followers, flightBurst-2)
+		if got := compares.Load(); got != 1 {
+			t.Fatalf("%d comparisons ran, want the waiters to share one (1)", got)
 		}
 	})
 }

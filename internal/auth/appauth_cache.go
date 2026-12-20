@@ -32,7 +32,10 @@ const (
 	// appPasswordFlightTimeout bounds one shared full validation. It runs
 	// detached from the cancellation of the request that started it, so it
 	// needs a limit of its own; it matches the package's other detached store
-	// work.
+	// work. Store calls honour it directly, but a bcrypt comparison cannot be
+	// interrupted, so it is enforced between comparisons: a validation can
+	// overrun it by up to one comparison, and then reports a lookup failure
+	// rather than a verdict.
 	appPasswordFlightTimeout = 5 * time.Second
 )
 

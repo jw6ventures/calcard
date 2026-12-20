@@ -157,7 +157,7 @@
 
     .calendar-grid {
         display: grid;
-        grid-template-columns: repeat(7, 1fr);
+        grid-template-columns: repeat(7, minmax(0, 1fr));
         gap: 1px;
         background: var(--border-primary);
         border: 1px solid var(--border-primary);
@@ -1105,6 +1105,11 @@ var WEEK_START = {{toJSON .User.WeekStart}};
     }
 
     function fetchEventsForRange(start, end, callback) {
+        // events.json refuses a range starting before 1 January 1900, the
+        // first date it serves, so a grid padded back into 1899 asks from
+        // that day; the grid itself keeps its first column.
+        var earliest = new Date(1900, 0, 1);
+        if (start < earliest) start = earliest;
         var url = '/calendars/all/events.json?start=' +
             encodeURIComponent(formatLocalDate(start)) + '&end=' +
             encodeURIComponent(formatLocalDate(end));

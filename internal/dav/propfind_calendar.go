@@ -26,33 +26,59 @@ func (b *propfindBuild) calendarHomeResponses(ctx context.Context, depth string,
 	h, user := b.h, b.user
 	base := ensureCollectionHref(calendarPrefix)
 	res = h.appendMultistatusResponses(res, []response{collectionResponse(base, "Calendars")})
-	if depthIncludesChildren(depth) {
-		cals, err := h.accessibleCalendars(ctx, user)
-		if err != nil {
-			return nil, err
-		}
-		if err := h.prepareCalendarListingDecisions(ctx, user, cals); err != nil {
-			return nil, err
-		}
-		principalHref := aclutil.PrincipalHref(user.ID)
+	if !depthIncludesChildren(depth) || h.multistatusBuildComplete(res) {
+		return res, nil
+	}
+	principalHref := aclutil.PrincipalHref(user.ID)
 
-		birthdayHref := birthdayCalendarHref()
-		birthdayState, err := h.readBirthdayCollectionState(ctx, user.ID)
+	birthdayHref := birthdayCalendarHref()
+	birthdayState, err := h.readBirthdayCollectionState(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	res = h.appendMultistatusResponses(res, []response{birthdayCalendarCollection(birthdayHref, principalHref, birthdayState)})
+	if depth == depthInfinity && !h.multistatusBuildComplete(res) && h.store != nil && h.store.Contacts != nil {
+		res, err = b.appendBirthdayMembers(ctx, birthdayHref, res)
 		if err != nil {
 			return nil, err
 		}
-		res = h.appendMultistatusResponses(res, []response{birthdayCalendarCollection(birthdayHref, principalHref, birthdayState)})
-		if depth == depthInfinity && !h.multistatusBuildComplete(res) && h.store != nil && h.store.Contacts != nil {
-			res, err = b.appendBirthdayMembers(ctx, birthdayHref, res)
-			if err != nil {
-				return nil, err
-			}
+	}
+	if h.multistatusBuildComplete(res) {
+		return res, nil
+	}
+	cals, err := h.accessibleCalendars(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	return b.appendCalendarCollections(ctx, cals, principalHref, depth, res)
+}
+
+// appendCalendarCollections appends to res the collections of cals user may
+// read and, at Depth: infinity, their members. Their decisions are readied
+// (prepareCalendarListingDecisions) a batch at a time, each no larger than
+// the responses the build still has room for, so a listing the limit cuts
+// short reads little for the calendars it cannot answer, and one fitting a
+// single batch reads the shared calendars' ACLs in one query. A batch that
+// answers nothing -- every calendar in it one the user may not read, such as
+// one shared for free-busy alone -- leaves that room as it was, so the next
+// is twice its size instead: a long run of them costs a few queries, not one
+// per calendar.
+func (b *propfindBuild) appendCalendarCollections(ctx context.Context, cals []store.CalendarAccess, principalHref, depth string, res []response) ([]response, error) {
+	h, user := b.h, b.user
+	grownSize := 0
+	for start := 0; start < len(cals) && !h.multistatusBuildComplete(res); {
+		room := h.multistatusBuildLimit() - len(res)
+		batch := cals[start : start+min(len(cals)-start, multistatusPageSize, max(room, grownSize))]
+		start += len(batch)
+		if err := h.prepareCalendarListingDecisions(ctx, user, batch); err != nil {
+			return nil, err
 		}
-		for i := range cals {
+		answeredBefore := len(res)
+		for i := range batch {
 			if h.multistatusBuildComplete(res) {
 				break
 			}
-			c := &cals[i]
+			c := &batch[i]
 			readable, err := h.canReadCalendarCollection(ctx, user, c)
 			if err != nil {
 				return nil, err
@@ -70,6 +96,10 @@ func (b *propfindBuild) calendarHomeResponses(ctx context.Context, depth string,
 					return nil, err
 				}
 			}
+		}
+		grownSize = 0
+		if len(res) == answeredBefore {
+			grownSize = 2 * len(batch)
 		}
 	}
 	return res, nil

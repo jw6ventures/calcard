@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -188,5 +189,103 @@ FROM generate_series(0, $2 - 1) AS g`
 		owner:   owner,
 		href:    calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(book.ID, fmt.Sprintf("contact-%05d", contacts/2))),
 		queries: queries,
+	}
+}
+
+// A generated birthday resource is answered from the contact's derived
+// columns, so GET, HEAD and a tagged If header naming several birthday
+// members transfer none of the contacts' stored cards, and still answer with
+// the body and validators full generation gives.
+func TestPostgres_BirthdayEventReadsNoContactBody(t *testing.T) {
+	db, rowBytes := newDAVPostgresStoreCountingRowBytes(t)
+	ctx := t.Context()
+	owner, err := db.Users.UpsertOAuthUser(ctx, "bday-photo-owner", "bday-photo-owner@example.test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.Users.UpsertOAuthUser(ctx, "bday-photo-other", "bday-photo-other@example.test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := db.AddressBooks.Create(ctx, store.AddressBook{UserID: owner.ID, Name: "Photos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := db.AddressBooks.Create(ctx, store.AddressBook{UserID: other.ID, Name: "Theirs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(bookID int64, uid string, lines ...string) string {
+		var p strings.Builder
+		p.WriteString("PHOTO;ENCODING=b;TYPE=JPEG:")
+		for p.Len() < largeMemberBody {
+			p.WriteString("\r\n ")
+			p.WriteString(strings.Repeat("A", 74))
+		}
+		raw := buildVCard("3.0", append(append([]string{"UID:" + uid}, lines...), p.String())...)
+		if _, err := db.Contacts.Upsert(ctx, store.Contact{AddressBookID: bookID, UID: uid, ResourceName: uid, RawVCard: raw, ETag: "e-" + uid}); err != nil {
+			t.Fatalf("store contact %q: %v", uid, err)
+		}
+		return calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(bookID, uid))
+	}
+	alice := add(book.ID, "alice", "FN:Alice", "BDAY:1990-05-15")
+	bob := add(book.ID, "bob", "FN:Bob", "BDAY:1980-01-02")
+	noBirthday := add(book.ID, "nobday", "FN:Nobody")
+	private := add(foreign.ID, "private", "FN:Private", "BDAY:1981-04-04")
+	missing := calendarObjectHref(birthdayCalendarHref(), birthdayEventUID(book.ID, "missing"))
+
+	h := NewDavServer(Options{Store: db})
+	user := &store.User{ID: owner.ID}
+	etags := map[string]string{}
+	for _, href := range []string{alice, bob, noBirthday, private, missing} {
+		want := referenceBirthdayGet(t, h, birthdayGetRequest(href, user, ""))
+		etags[href] = want.Header().Get("ETag")
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req := birthdayGetRequest(href, user, "")
+			req.Method = method
+			rowBytes.total.Store(0)
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if got := rowBytes.total.Load(); got > unreadBodyBudget {
+				t.Errorf("%s %s was returned %d octets by PostgreSQL, want at most %d", method, href, got, unreadBodyBudget)
+			}
+			if method == http.MethodGet {
+				assertSameBirthdayAnswer(t, method+" "+href, rr, want)
+			} else if rr.Code != want.Code || rr.Header().Get("ETag") != want.Header().Get("ETag") || rr.Header().Get("Last-Modified") != want.Header().Get("Last-Modified") {
+				t.Errorf("HEAD %s = %d %q %q, want %d %q %q", href, rr.Code, rr.Header().Get("ETag"), rr.Header().Get("Last-Modified"), want.Code, want.Header().Get("ETag"), want.Header().Get("Last-Modified"))
+			}
+		}
+	}
+	for _, href := range []string{alice, bob} {
+		if etags[href] == "" {
+			t.Fatalf("%s has no entity tag", href)
+		}
+	}
+	for _, href := range []string{noBirthday, private, missing} {
+		if etags[href] != "" {
+			t.Fatalf("%s is a resource, want none", href)
+		}
+	}
+
+	for _, tc := range []struct {
+		ifHeader   string
+		wantStatus int
+	}{
+		{"<" + alice + "> ([" + etags[alice] + "]) <" + bob + "> ([" + etags[bob] + "])", http.StatusOK},
+		{"<" + alice + "> ([\"another\"]) <" + bob + "> ([\"another\"])", http.StatusPreconditionFailed},
+		{"<" + private + "> ([\"another\"])", http.StatusPreconditionFailed},
+		{"<" + noBirthday + "> (Not [\"another\"]) <" + bob + "> ([" + etags[bob] + "])", http.StatusOK},
+	} {
+		req := birthdayGetRequest(alice, user, "")
+		req.Header.Set("If", tc.ifHeader)
+		rowBytes.total.Store(0)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != tc.wantStatus {
+			t.Errorf("GET with If: %s status = %d, want %d: %s", tc.ifHeader, rr.Code, tc.wantStatus, rr.Body.String())
+		}
+		if got := rowBytes.total.Load(); got > unreadBodyBudget {
+			t.Errorf("GET with If: %s was returned %d octets by PostgreSQL, want at most %d", tc.ifHeader, got, unreadBodyBudget)
+		}
 	}
 }

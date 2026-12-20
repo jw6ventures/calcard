@@ -230,18 +230,23 @@ const aclPrefetchGoldenPath = "testdata/propfind_acl_prefetch_golden.json"
 
 // TestDecorationAnswersMatchGolden holds every answer of
 // TestDecorationReadsEachACLPathOnce to the one recorded while decoration
-// read every ACL path of its answers again. CALCARD_UPDATE_GOLDEN=1 records
-// the current answers instead.
+// read every ACL path of its answers again. The birthday collection's
+// version names the year it is generated in, so its tokens are recorded as
+// placeholders. CALCARD_UPDATE_GOLDEN=1 records the current answers instead.
 func TestDecorationAnswersMatchGolden(t *testing.T) {
 	sharee := &store.User{ID: aclPrefetchSharee, PrimaryEmail: "sharee@example.com", FullName: "Sharee"}
 	got := map[string]string{}
 	for _, request := range aclPrefetchRequests {
 		h, _ := aclPrefetchServer()
+		state, err := h.readBirthdayCollectionState(t.Context(), sharee.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		rr := serveDirectAs(h, sharee, request.method, request.target, request.depth, request.body)
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("%s: status = %d, want 207: %s", request.name, rr.Code, rr.Body.String())
 		}
-		got[request.name] = rr.Body.String()
+		got[request.name] = birthdayTokensYearless(rr.Body.String(), state)
 	}
 
 	if os.Getenv("CALCARD_UPDATE_GOLDEN") == "1" {
@@ -275,6 +280,46 @@ func TestDecorationAnswersMatchGolden(t *testing.T) {
 		if body != want[name] {
 			t.Errorf("%s answered\n%s\nwant\n%s", name, body, want[name])
 		}
+	}
+}
+
+// birthdayTokensYearless replaces the birthday collection's sync token and
+// ctag for state with placeholders, leaving every other year in body alone.
+func birthdayTokensYearless(body string, state birthdayCollectionState) string {
+	return strings.NewReplacer(state.syncToken(), "SYNC-TOKEN", state.tag(), "CTAG").Replace(body)
+}
+
+// The golden comparison holds across generation years but still catches a
+// changed privilege.
+func TestDecorationGoldenNormalizationIgnoresOnlyGenerationYear(t *testing.T) {
+	sharee := &store.User{ID: aclPrefetchSharee, PrimaryEmail: "sharee@example.com", FullName: "Sharee"}
+	h, _ := aclPrefetchServer()
+	state, err := h.readBirthdayCollectionState(t.Context(), sharee.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := serveDirectAs(h, sharee, "PROPFIND", "/dav/calendars/", "1", "")
+	body := rr.Body.String()
+	if !strings.Contains(body, state.tag()) {
+		t.Fatalf("answer carries no birthday ctag %q: %s", state.tag(), body)
+	}
+	nextYear := state
+	nextYear.year++
+	nextBody := strings.NewReplacer(state.syncToken(), nextYear.syncToken(), state.tag(), nextYear.tag()).Replace(body)
+	if nextBody == body {
+		t.Fatal("next year's tokens left the answer unchanged")
+	}
+	want := birthdayTokensYearless(body, state)
+	if got := birthdayTokensYearless(nextBody, nextYear); got != want {
+		t.Errorf("answer generated a year later normalizes to\n%s\nwant\n%s", got, want)
+	}
+	const privilege = "<cal:read-free-busy></cal:read-free-busy>"
+	if !strings.Contains(body, privilege) {
+		t.Fatalf("answer carries no %s: %s", privilege, body)
+	}
+	changed := strings.Replace(body, privilege, "", 1)
+	if birthdayTokensYearless(changed, state) == want {
+		t.Error("a dropped privilege normalizes to the same answer")
 	}
 }
 

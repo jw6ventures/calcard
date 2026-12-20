@@ -180,22 +180,46 @@ type rowOverflow uint8
 const (
 	// overflowFails ends the scan with errNumberOfMatchesExceeded.
 	overflowFails rowOverflow = iota
-	// overflowTrims trims the page to the budget, delivers it, then stops
-	// with truncated set.
+	// overflowTrims delivers the rows the budget allows, then stops with
+	// truncated set.
 	overflowTrims
 )
 
 // pageThroughMetadata reads a collection's member metadata in keyset pages of
 // multistatusPageSize after the last row id seen, handing each page to page,
 // until a short or empty page ends the listing. rowLimit bounds the rows the
-// scan reads, and policy says how a scan past it ends. more, when non-nil, is
-// checked before each read, and ends the scan early when it reports false.
+// scan reads: list is asked for no more rows than are left of it, and policy
+// says how a scan ends when rows lie past it. beyond reports whether the
+// listing holds a row after afterID; when nil, list is asked for one. more,
+// when non-nil, is checked before each read, and ends the scan early when it
+// reports false.
 func pageThroughMetadata[T any](ctx context.Context, rowLimit int, policy rowOverflow, more func() bool,
-	list func(ctx context.Context, afterID int64) ([]T, error), id func(T) int64,
+	list func(ctx context.Context, afterID int64, limit int) ([]T, error),
+	beyond func(ctx context.Context, afterID int64) (bool, error), id func(T) int64,
 	page func(ctx context.Context, rows []T) error) (truncated bool, err error) {
+	if beyond == nil {
+		beyond = func(ctx context.Context, afterID int64) (bool, error) {
+			rows, err := list(ctx, afterID, 1)
+			return len(rows) > 0, err
+		}
+	}
+	overflows := func(afterID int64) (bool, error) {
+		found, err := beyond(ctx, afterID)
+		if err != nil || !found {
+			return false, err
+		}
+		if policy == overflowFails {
+			return false, errNumberOfMatchesExceeded
+		}
+		return true, nil
+	}
 	afterID, scanned := int64(0), 0
 	for more == nil || more() {
-		rows, err := list(ctx, afterID)
+		limit := min(multistatusPageSize, rowLimit-scanned)
+		if limit <= 0 {
+			return overflows(afterID)
+		}
+		rows, err := list(ctx, afterID, limit)
 		if err != nil {
 			return false, err
 		}
@@ -203,14 +227,13 @@ func pageThroughMetadata[T any](ctx context.Context, rowLimit int, policy rowOve
 			return false, nil
 		}
 		scanned += len(rows)
-		if scanned > rowLimit {
-			if policy == overflowFails {
-				return false, errNumberOfMatchesExceeded
-			}
-			rows = rows[:len(rows)-(scanned-rowLimit)]
-			truncated = true
-			if len(rows) == 0 {
-				return true, nil
+		last := id(rows[len(rows)-1])
+		// A full read the budget cut short of a page ends the scan whatever
+		// more reports, and a row past it fails the scan before the page is
+		// handed on.
+		if len(rows) == limit && limit < multistatusPageSize {
+			if truncated, err = overflows(last); err != nil {
+				return false, err
 			}
 		}
 		if err := page(ctx, rows); err != nil {
@@ -219,7 +242,6 @@ func pageThroughMetadata[T any](ctx context.Context, rowLimit int, policy rowOve
 		if truncated {
 			return true, nil
 		}
-		last := id(rows[len(rows)-1])
 		if last <= afterID || len(rows) < multistatusPageSize {
 			return false, nil
 		}

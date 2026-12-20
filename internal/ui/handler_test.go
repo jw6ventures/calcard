@@ -4464,6 +4464,10 @@ func (f *fakeContactRepo) ListWithBirthdaysByUserLimit(ctx context.Context, user
 	return nil, nil
 }
 
+func (f *fakeContactRepo) GetBirthdayContact(ctx context.Context, userID, addressBookID int64, uid string) (*store.Contact, error) {
+	return nil, nil
+}
+
 func (f *fakeContactRepo) MoveToAddressBook(ctx context.Context, fromAddressBookID, toAddressBookID int64, uid, destResourceName string) error {
 	return nil
 }

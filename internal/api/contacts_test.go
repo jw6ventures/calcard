@@ -227,6 +227,9 @@ func (f *fakeContactRepo) MaxLastModified(ctx context.Context, bookID int64) (ti
 func (f *fakeContactRepo) ListWithBirthdaysByUserLimit(ctx context.Context, userID int64, limit int) ([]store.Contact, error) {
 	return nil, nil
 }
+func (f *fakeContactRepo) GetBirthdayContact(ctx context.Context, userID, addressBookID int64, uid string) (*store.Contact, error) {
+	return nil, nil
+}
 func (f *fakeContactRepo) MoveToAddressBook(ctx context.Context, from, to int64, uid, destResourceName string) error {
 	return nil
 }

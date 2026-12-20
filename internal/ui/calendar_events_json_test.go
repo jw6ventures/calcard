@@ -331,3 +331,72 @@ func TestCalendarEventsJSONRefusesABadRangeInPlainWords(t *testing.T) {
 		}
 	}
 }
+
+// rangeCountingEvents counts the ranged listings the events endpoints ask of
+// the repository.
+type rangeCountingEvents struct {
+	store.EventRepository
+	ranged int
+}
+
+func (r *rangeCountingEvents) ListForCalendarFiltered(ctx context.Context, calendarID int64, filter store.EventFilter) ([]store.Event, error) {
+	r.ranged++
+	return r.EventRepository.ListForCalendarFiltered(ctx, calendarID, filter)
+}
+
+// The events listings take only windows inside the supported calendar years,
+// refusing any other before it reaches the repository.
+func TestCalendarEventsJSONBoundsTheRequestedYears(t *testing.T) {
+	tests := []struct {
+		query    string
+		refusal  string
+		repoUsed bool
+	}{
+		{query: "year=300000&month=1", refusal: "unsupported year"},
+		{query: "year=-5&month=1", refusal: "unsupported year"},
+		{query: "year=1899&month=12", refusal: "unsupported year"},
+		{query: "year=10000&month=1", refusal: "unsupported year"},
+		{query: "start=1899-12-31&end=1900-01-02", refusal: "invalid date range"},
+		{query: "start=0001-01-01&end=0001-01-02", refusal: "invalid date range"},
+		{query: "year=1900&month=1", repoUsed: true},
+		{query: "year=9999&month=12", repoUsed: true},
+		{query: "", repoUsed: true},
+		{query: "start=2024-03-01&end=2024-04-01", repoUsed: true},
+		{query: "start=9999-12-01&end=9999-12-31", repoUsed: true},
+	}
+	user := &store.User{ID: 100}
+	for _, tc := range tests {
+		for name, one := range map[string]bool{"one calendar": true, "all calendars": false} {
+			t.Run(name+" ?"+tc.query, func(t *testing.T) {
+				handler, s, _ := servedOutlookHandler(t)
+				counting := &rangeCountingEvents{EventRepository: s.Events}
+				s.Events = counting
+				req := httptest.NewRequest(http.MethodGet, "/events.json?"+tc.query, nil)
+				req = req.WithContext(auth.WithUser(req.Context(), user))
+				w := httptest.NewRecorder()
+				if one {
+					rctx := chi.NewRouteContext()
+					rctx.URLParams.Add("id", "1")
+					handler.GetCalendarEventsJSON(w, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
+				} else {
+					handler.GetAllCalendarEventsJSON(w, req)
+				}
+				if tc.refusal != "" {
+					if got := strings.TrimSpace(w.Body.String()); w.Code != http.StatusBadRequest || got != tc.refusal {
+						t.Errorf("status %d body %q, want 400 %q", w.Code, got, tc.refusal)
+					}
+					if counting.ranged != 0 {
+						t.Errorf("refused range reached the repository %d times", counting.ranged)
+					}
+					return
+				}
+				if w.Code != http.StatusOK {
+					t.Fatalf("status %d body %q, want 200", w.Code, w.Body.String())
+				}
+				if counting.ranged == 0 {
+					t.Error("accepted range never reached the repository")
+				}
+			})
+		}
+	}
+}

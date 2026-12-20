@@ -236,6 +236,7 @@ func benchmarkOwnerContactDelete(b *testing.B, photoSize int) {
 func (bench *ownerCalendarWriteBench) runDeletes(b *testing.B, target string, storeMember func()) {
 	queries, rowBytes := 0, int64(0)
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		b.StopTimer()
 		storeMember()

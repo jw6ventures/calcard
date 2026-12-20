@@ -4,11 +4,13 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
 	"golang.org/x/text/cases"
 )
@@ -374,6 +376,103 @@ func TestCardFilterBodyTerms(t *testing.T) {
 			slices.Sort(want)
 			if ok != (tc.want != nil) || !slices.Equal(got, want) {
 				t.Errorf("terms = %q, %v; want %q", got, ok, want)
+			}
+		})
+	}
+}
+
+// rowBudgetCase is a candidate-row budget over a book of so many cards
+// (rowBudgetCards).
+type rowBudgetCase struct {
+	name     string
+	budget   int
+	contacts int
+}
+
+// rowBudgetCases bound the scan inside the first card, inside a page, at a
+// page with the book ending there or going on, and across several pages.
+var rowBudgetCases = []rowBudgetCase{
+	{name: "budget of one", budget: 1, contacts: 5},
+	{name: "budget under a page", budget: 100, contacts: 300},
+	{name: "budget of a page, book of a page", budget: multistatusPageSize, contacts: multistatusPageSize},
+	{name: "budget of a page, book past it", budget: multistatusPageSize, contacts: multistatusPageSize + 1},
+	{name: "budget across pages", budget: 600, contacts: 700},
+	{name: "book under the budget", budget: 600, contacts: 520},
+}
+
+// rowBudgetCards is a book of n large cards, every third one named Zebulon,
+// as selectiveSearchQuery searches for.
+func rowBudgetCards(n int) []prefilterCorpusCard {
+	note := "NOTE:" + strings.Repeat("a long note ", 512)
+	cards := make([]prefilterCorpusCard, n)
+	for i := range cards {
+		name := fmt.Sprintf("card-%04d", i)
+		fn := fmt.Sprintf("FN:Person %d", i)
+		if i%3 == 0 {
+			fn = fmt.Sprintf("FN:Zebulon %d", i)
+		}
+		cards[i] = prefilterCorpusCard{name, buildVCard("3.0", "UID:"+name, fn, note)}
+	}
+	return cards
+}
+
+// checkRowBudgetAnswer checks that selectiveSearchQuery answered the Zebulon
+// cards among the first budget cards of the book, in order, and the §8.6.2
+// marker exactly when the book holds more cards than the budget.
+func checkRowBudgetAnswer(t *testing.T, rr *httptest.ResponseRecorder, bookHref string, tc rowBudgetCase) {
+	t.Helper()
+	ms := decodeMultistatus(t, rr)
+	var want []string
+	for i := range min(tc.budget, tc.contacts) {
+		if i%3 == 0 {
+			want = append(want, bookHref+fmt.Sprintf("card-%04d.vcf", i))
+		}
+	}
+	truncated := tc.contacts > tc.budget
+	if truncated {
+		assertTruncationMarker(t, ms, bookHref)
+		want = append(want, bookHref)
+	} else {
+		assertNoTruncationMarker(t, ms)
+	}
+	got := make([]string, 0, len(ms.Responses))
+	for _, resp := range ms.Responses {
+		got = append(got, strings.Join(resp.Hrefs, " "))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("answered %d responses %v, want %d: %v", len(got), got, len(want), want)
+	}
+}
+
+func rowBudgetConfig(budget int) *config.Config {
+	cfg := &config.Config{}
+	cfg.DAV.MaxMultistatusResponses = defaultMaxMultistatusResponses
+	cfg.DAV.MaxMultistatusBytes = 64 << 20
+	cfg.DAV.MaxReportCandidateRows = budget
+	return cfg
+}
+
+// The term pre-filter judges no body past the candidate-row budget: a budget
+// cut inside a page asks the store for what is left of it alone, and whether
+// the book goes on past the budget is learned from metadata. The answer is
+// the same as judging every card the budget allows, and truncates as it does.
+func TestAddressBookQueryPrefilterJudgesNoBodyPastTheRowBudget(t *testing.T) {
+	for _, tc := range rowBudgetCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, contacts, _ := newPrefilterFakeServer(rowBudgetCards(tc.contacts))
+			h = NewDavServer(Options{Config: rowBudgetConfig(tc.budget), Store: &store.Store{
+				AddressBooks:     h.store.AddressBooks,
+				Contacts:         contacts,
+				DeletedResources: &fakeDeletedResourceRepo{},
+			}})
+
+			rr := serveDirectAs(h, roundTripOwner, "REPORT", syncRemovalBookMembers, "1", selectiveSearchQuery)
+			checkRowBudgetAnswer(t, rr, syncRemovalBookMembers, tc)
+			if contacts.termPageLookupCount == 0 {
+				t.Fatal("the query was not pre-filtered")
+			}
+			if allowed := min(tc.budget, tc.contacts); contacts.termRowsJudged > allowed {
+				t.Errorf("the pre-filter judged %d bodies, want at most the %d the budget allows", contacts.termRowsJudged, allowed)
 			}
 		})
 	}

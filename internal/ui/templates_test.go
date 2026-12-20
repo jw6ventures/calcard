@@ -133,6 +133,26 @@ func TestCalendarViewsRejectABackwardsRangeBeforeSubmitting(t *testing.T) {
 	}
 }
 
+// A bare 1fr track cannot shrink below its cell's min-content, and nowrap
+// event titles make that the full title width, so one long title widens its
+// column and pushes Saturday past the grid's clipped edge.
+func TestMonthGridColumnsShrinkBelowEventTitleWidth(t *testing.T) {
+	gridRule := regexp.MustCompile(`(?s)\n\s*\.calendar-grid \{([^}]*)\}`)
+	for _, name := range []string{"calendar_view.html", "all_calendars_view.html", "birthdays.html"} {
+		source, err := templateFS.ReadFile("templates/" + name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		match := gridRule.FindSubmatch(source)
+		if match == nil {
+			t.Fatalf("%s has no .calendar-grid rule", name)
+		}
+		if !strings.Contains(string(match[1]), "grid-template-columns: repeat(7, minmax(0, 1fr));") {
+			t.Errorf("%s month grid columns size to their content instead of sharing the width equally:%s", name, match[1])
+		}
+	}
+}
+
 // The create modal is wiped by the redirect a server-side rejection performs,
 // so it has to both catch the bad range itself and put the draft back when the
 // server rejects for some other reason.
@@ -315,6 +335,51 @@ func TestTimeGridDST(t *testing.T) {
 			cmd.Env = append(os.Environ(), "TZ=America/New_York")
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, output)
+			}
+		})
+	}
+}
+
+// The month and week views of January 1900, laid out from Sunday, begin their
+// grids on 31 December 1899, before the first date events.json serves. Each
+// still asks for a range the endpoint answers, so an event on 1 January shows
+// instead of an empty month.
+func TestCalendarViewsFetchJanuary1900FromSunday(t *testing.T) {
+	node := requireNode(t)
+	const raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:new-year-1900\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:19000101T090000Z\r\nDTEND:19000101T100000Z\r\nSUMMARY:New Year 1900\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	calendar := store.Calendar{ID: 1, UserID: 100, Name: "Work"}
+	handler := NewHandler(&config.Config{}, &store.Store{
+		Calendars: &fakeCalendarRepo{
+			calendars:      map[int64]*store.Calendar{1: &calendar},
+			listAccessible: []store.CalendarAccess{{Calendar: calendar}},
+		},
+		Events: &fakeEventRepo{events: map[string]*store.Event{
+			"1:new-year-1900": {ID: 1, CalendarID: 1, UID: "new-year-1900", ResourceName: "new-year-1900.ics", RawICAL: raw, ETag: "e"},
+		}},
+	}, nil, dav.ValidateCalendarObject, dav.EventInstances)
+	user := &store.User{ID: 100}
+	for _, name := range []string{"calendar_view.html", "all_calendars_view.html"} {
+		t.Run(name, func(t *testing.T) {
+			output, err := exec.Command(node, filepath.Join("testdata", "event_fetch_range.mjs"),
+				filepath.Join("templates", name), filepath.Join("templates", "partials", "week_start_js.tmpl")).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			for _, url := range strings.Fields(string(output)) {
+				req := httptest.NewRequest(http.MethodGet, url, nil)
+				req = req.WithContext(auth.WithUser(req.Context(), user))
+				w := httptest.NewRecorder()
+				if strings.HasPrefix(url, "/calendars/all/") {
+					handler.GetAllCalendarEventsJSON(w, req)
+				} else {
+					rctx := chi.NewRouteContext()
+					rctx.URLParams.Add("id", "1")
+					handler.GetCalendarEventsJSON(w, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
+				}
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "New Year 1900") {
+					t.Errorf("%s = %d %s, want 200 listing the event of 1 January 1900", url, w.Code, strings.TrimSpace(w.Body.String()))
+				}
 			}
 		})
 	}

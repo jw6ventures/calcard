@@ -45,6 +45,68 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- Cut every contact's display_name to what a write stores now.
+--
+-- display_name is the card's FN, kept for sorting and search, and a write cuts
+-- it to 1,024 octets of UTF-8 at a character boundary, storing none when what
+-- is left is blank (parseVCardFields, internal/store). v1.1.9 and v1.2.0
+-- stored the whole FN, and a name that fit an entry of their
+-- idx_contacts_display_name can overflow one of idx_contacts_list_order
+-- below, which carries the row id beside it, and fail the upgrade. A name is
+-- cut as truncateUTF8 cuts it: before the 1,025th octet of its UTF-8 form, or
+-- before the start of the character holding that octet, which lies within the
+-- four octets ahead of it. Blank is Go's unicode.IsSpace. Only names longer
+-- than the limit are read: one of no more than 256 octets in the database's
+-- encoding holds no more than 256 characters, none longer than four octets in
+-- UTF-8. A cut name is within the limit, so the statement can run again.
+--
+-- The names are cut by rewriting the column, not by an UPDATE: an index built
+-- later in the transaction that updated a row still indexes the version the
+-- update replaced, so the index would fail on the long name all the same. The
+-- rewrite keeps the column's type and collation, holds an ACCESS EXCLUSIVE
+-- lock on contacts while it copies the table and rebuilds its indexes, and is
+-- skipped when no name is too long, as on every installation a write of this
+-- release has populated. It fires no trigger: the card, its ETag and its
+-- last_modified stay as they are, and no address book's CTag or sync token
+-- moves, so no client syncing fetches a card it already holds.
+DO $display_names$
+DECLARE
+    display_name_collation TEXT;
+BEGIN
+IF EXISTS (
+    SELECT 1 FROM contacts
+    WHERE octet_length(display_name) > 256 AND octet_length(convert_to(display_name, 'UTF8')) > 1024
+) THEN
+    CREATE FUNCTION pg_temp.v130_cut_display_name(full_name TEXT) RETURNS TEXT
+    LANGUAGE sql IMMUTABLE STRICT AS $cut$
+        SELECT CASE WHEN cut.name ~ $re$^[\t\n\v\f\r \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*$$re$ THEN NULL
+                    ELSE cut.name END
+        FROM (SELECT convert_to(full_name, 'UTF8') AS octets) AS utf8
+        CROSS JOIN LATERAL (
+            SELECT convert_from(substring(utf8.octets FROM 1 FOR max(boundary.octet)), 'UTF8') AS name
+            FROM generate_series(1021, 1024) AS boundary(octet)
+            WHERE get_byte(utf8.octets, boundary.octet) & 192 <> 128
+        ) AS cut
+    $cut$;
+
+    SELECT format('%I.%I', nsp.nspname, coll.collname) INTO display_name_collation
+    FROM pg_attribute AS attr
+    JOIN pg_collation AS coll ON coll.oid = attr.attcollation
+    JOIN pg_namespace AS nsp ON nsp.oid = coll.collnamespace
+    WHERE attr.attrelid = 'contacts'::regclass AND attr.attname = 'display_name';
+
+    EXECUTE format($alter$
+        ALTER TABLE contacts ALTER COLUMN display_name TYPE TEXT COLLATE %s
+            USING CASE WHEN octet_length(display_name) > 256 AND octet_length(convert_to(display_name, 'UTF8')) > 1024
+                       THEN pg_temp.v130_cut_display_name(display_name)
+                       ELSE display_name END
+    $alter$, display_name_collation);
+
+    DROP FUNCTION pg_temp.v130_cut_display_name(TEXT);
+END IF;
+END
+$display_names$;
+
 -- Indexes for reads that scanned or sorted whole tables: a user's own
 -- calendars, a page of the contact list, and a collection's dead properties by
 -- path prefix; db.sql carries what each serves. Each build holds a SHARE lock
@@ -69,27 +131,55 @@ CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
 -- on COALESCE(recurrence_start, dtstart, ...) and COALESCE(recurrence_until,
 -- dtend, ...) dropped it from every range holding the master but no override.
 -- A write now bounds it by both (ical.ConservativeRecurrenceBoundsOf); the
--- rows written before are widened here to cover the master as dtstart and
--- dtend record it, and the next write of each stores its exact bounds.
+-- rows written before are widened here to cover the master as the columns and
+-- its DURATION record it, and the next write of each stores its exact bounds.
 --
--- Every object of the class carries an override, and its bounds miss its
--- master, so a row is widened when its body carries RECURRENCE-ID and its
--- columns show the bounds can miss what they hold:
+-- A row is read when its columns show its bounds can miss what they hold:
 --   - recurrence_start later than dtstart, or recurrence_until earlier than
 --     dtend: dtstart and dtend are the master's own, read as the bounds are;
---   - no dtend, which a DURATION leaves to the body: a finite
---     recurrence_until is opened to the sentinel;
+--   - no dtend, which a DURATION leaves to the body, and a finite
+--     recurrence_until;
 --   - no dtstart -- a VTODO or VJOURNAL, which the columns do not describe,
 --     or a master whose DTSTART does not resolve -- and bounds other than the
---     sentinels: both are opened.
--- A series already bounds its master's dtstart and dtend, so a row whose
--- master recurs is widened only in the last two shapes, which only keeps it
--- a candidate for more ranges. The body is unfolded first, as the v1.2.0
--- recurrence repair reads it, so a fold inside the property name still
--- names it; RECURRENCE-ID quoted in a value admits a row that needed nothing.
--- The CASE tests the columns before the body is unfolded, so only the rows
--- the columns admit are read. A widened row no longer meets any of the
--- tests, so the statement can run again.
+--     sentinels.
+-- It is widened only when its body carries RECURRENCE-ID and a VEVENT, VTODO
+-- or VJOURNAL whose own properties make it no series: none of RDATE and
+-- RECURRENCE-ID, and no RRULE or a first RRULE whose value is blank, which
+-- recurs no more than none to a write. A series' bounds already hold its
+-- master, finite or not, so a series with overrides -- a completed one whose
+-- DURATION leaves dtend empty among them -- keeps them, and stays out of the
+-- ranges after it. A component is read from its own BEGIN line to its own END
+-- line, as the v1.2.0 recurrence repair reads it, so a VTIMEZONE's rules are
+-- no master's; its own properties are those named at the start of a line
+-- outside the components nested in it, as a write reads them, so neither an
+-- RRULE of an X- component nor a VALARM's DURATION is the master's; and a
+-- property's value starts after the first colon outside a quoted parameter.
+-- RECURRENCE-ID quoted in a value admits a row that needed nothing.
+--
+-- The start is widened to dtstart, or opened to the sentinel without one. The
+-- end is widened to dtend; without one, to where each master's own DURATION
+-- ends it, as ical.ConservativeRecurrenceBoundsOf ends a master: dtstart plus
+-- that DURATION -- a DATE master's to the end of the last day it reaches
+-- into, as ical.DurationDays reads it -- and the latest of them where there
+-- are several masters. A master's own DURATION is one on its own lines, not
+-- on those of a component nested in it, such as a VALARM's, and an
+-- override's is not its master's: the stored bounds already hold the
+-- overrides. A day of a DURATION is 24 hours there, as a write reads it,
+-- whatever the session's time zone. A master giving DURATION more than once,
+-- none, one no interval reads, as the v1.2.0 bound repair judges it, or one
+-- not above zero, opens the end to the sentinel, as a write does; so does a
+-- row without dtstart. A row is written only when its bounds change, and
+-- widened bounds are bounds the same row widens to again, so the statement
+-- can run again.
+--
+-- The body is unfolded first, as the v1.2.0 recurrence repair reads it, so a
+-- fold inside the property name still names it, and read under the "C"
+-- collation, so the names match without regard to ASCII case whatever the
+-- collation of raw_ical: under another, the case mapping can differ, as a
+-- Turkish one's does for I, and a nondeterministic one refuses every regular
+-- expression. The columns are tested before the body is unfolded, so only the
+-- rows they admit are read, and the cheap RECURRENCE-ID test before the
+-- components are split.
 --
 -- Only the bounds change: the object, its ETag and its last_modified stay as
 -- they are, so trg_events_touch_last_modified is off while the rows are
@@ -107,22 +197,78 @@ ALTER TABLE events DISABLE TRIGGER trg_events_increment_ctag;
 
 WITH widened AS (
     UPDATE events
-        SET recurrence_start = CASE WHEN dtstart IS NULL THEN '1900-01-01T00:00:00Z'
-                                    ELSE LEAST(recurrence_start, dtstart) END,
-            recurrence_until = CASE WHEN dtstart IS NULL OR dtend IS NULL THEN '9999-12-31T23:59:59Z'
-                                    ELSE GREATEST(recurrence_until, dtend) END
-        WHERE recurrence_start IS NOT NULL
-          AND CASE
-              WHEN CASE
-                  WHEN dtstart IS NULL THEN recurrence_start <> '1900-01-01T00:00:00Z'
-                                            OR recurrence_until <> '9999-12-31T23:59:59Z'
-                  WHEN dtend IS NULL THEN recurrence_start > dtstart
-                                          OR recurrence_until <> '9999-12-31T23:59:59Z'
-                  ELSE recurrence_start > dtstart OR recurrence_until < dtend
-              END THEN regexp_replace(raw_ical, E'(?:\\r\\n?|\\n)[ \\t]', '', 'g') ~* 'RECURRENCE-ID'
-              ELSE FALSE
-          END
-        RETURNING calendar_id
+        SET recurrence_start = repair.recurrence_start,
+            recurrence_until = repair.recurrence_until
+        FROM (
+            SELECT candidate.id,
+                   CASE WHEN candidate.dtstart IS NULL THEN '1900-01-01T00:00:00Z'
+                        ELSE LEAST(candidate.recurrence_start, candidate.dtstart) END AS recurrence_start,
+                   CASE WHEN candidate.dtstart IS NULL THEN '9999-12-31T23:59:59Z'
+                        WHEN candidate.dtend IS NOT NULL THEN GREATEST(candidate.recurrence_until, candidate.dtend)
+                        WHEN master.ends_known THEN GREATEST(candidate.recurrence_until, LEAST(
+                            candidate.dtstart + make_interval(secs => CASE
+                                WHEN candidate.all_day THEN ceil(master.seconds / 86400) * 86400
+                                ELSE master.seconds END),
+                            '9999-12-31T23:59:59Z'))
+                        ELSE '9999-12-31T23:59:59Z'
+                   END AS recurrence_until
+            FROM events AS candidate
+            CROSS JOIN LATERAL (
+                SELECT regexp_replace(candidate.raw_ical COLLATE "C", E'(?:\\r\\n?|\\n)[ \\t]', '', 'g') AS body
+                OFFSET 0
+            ) AS unfolded
+            -- The masters of the body: its VEVENT, VTODO and VJOURNAL
+            -- components that do not recur, and the longest instance they
+            -- end, known only when each ends its own.
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS components,
+                       bool_and(own.seconds IS NOT NULL) AS ends_known,
+                       max(own.seconds) AS seconds
+                FROM regexp_matches(CASE WHEN unfolded.body ~* 'RECURRENCE-ID' THEN unfolded.body ELSE '' END,
+                    $re$(?<![^\r\n])BEGIN:(?=[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:VEVENT|VTODO|VJOURNAL)[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:\r|\n|$))(.*?)(?:(?<![^\r\n])END:(?=[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:VEVENT|VTODO|VJOURNAL)[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:\r|\n|$))|$)$re$, 'gi') AS component(match)
+                -- The component's own properties, on the lines outside the
+                -- components nested in it, which a BEGIN line opens and an
+                -- END line closes: whether one makes it recur, and the length
+                -- of the one instance it is otherwise -- its single DURATION
+                -- above zero.
+                CROSS JOIN LATERAL (
+                    SELECT bool_or(property.dated) AS dated,
+                           (array_agg(property.rrule ORDER BY line.n) FILTER (WHERE property.rrule IS NOT NULL))[1] AS rrule,
+                           CASE WHEN count(property.duration) = 1 AND max(duration.seconds) > 0 THEN max(duration.seconds) END AS seconds
+                    FROM (
+                        SELECT line.text, line.n,
+                               sum(CASE WHEN line.text ~* '^BEGIN:' THEN 1 WHEN line.text ~* '^END:' THEN -1 ELSE 0 END)
+                                   OVER (ORDER BY line.n) AS depth
+                        FROM regexp_split_to_table(component.match[1], E'\\r\\n?|\\n') WITH ORDINALITY AS line(text, n)
+                    ) AS line
+                    CROSS JOIN LATERAL (
+                        SELECT line.text ~* $re$^[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:RECURRENCE-ID(?:;|[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*:)|RDATE(?:;|[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?::|$)))$re$ AS dated,
+                               substring(line.text FROM $re$(?i)^[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*RRULE(?:;(?:[^":]|"[^"]*")*|[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*):(.*)$$re$) AS rrule,
+                               substring(line.text FROM $re$(?i)^[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*DURATION(?:[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*;.*)?[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*:[ \t]*(.*)$$re$) AS duration
+                    ) AS property
+                    CROSS JOIN LATERAL (
+                        SELECT CASE WHEN property.duration ~* $re$^\+?P(?:[0-9]{1,6}W|[0-9]{1,6}D(?:T(?=[0-9])(?:[0-9]{1,6}H)?(?:[0-9]{1,6}M)?(?:[0-9]{1,6}S)?)?|T(?=[0-9])(?:[0-9]{1,6}H)?(?:[0-9]{1,6}M)?(?:[0-9]{1,6}S)?)[ \t]*$$re$
+                                    THEN extract(epoch FROM upper(btrim(property.duration, E'+ \t'))::interval)::double precision END AS seconds
+                    ) AS duration
+                    WHERE line.depth <= 0
+                ) AS own
+                WHERE NOT own.dated
+                  AND (own.rrule IS NULL OR own.rrule ~ $re$^[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*$$re$)
+            ) AS master
+            WHERE candidate.recurrence_start IS NOT NULL
+              AND CASE
+                  WHEN candidate.dtstart IS NULL THEN candidate.recurrence_start <> '1900-01-01T00:00:00Z'
+                                                      OR candidate.recurrence_until <> '9999-12-31T23:59:59Z'
+                  WHEN candidate.dtend IS NULL THEN candidate.recurrence_start > candidate.dtstart
+                                                    OR candidate.recurrence_until <> '9999-12-31T23:59:59Z'
+                  ELSE candidate.recurrence_start > candidate.dtstart OR candidate.recurrence_until < candidate.dtend
+              END
+              AND master.components > 0
+        ) AS repair
+        WHERE events.id = repair.id
+          AND (events.recurrence_start, events.recurrence_until)
+              IS DISTINCT FROM (repair.recurrence_start, repair.recurrence_until)
+        RETURNING events.calendar_id
 )
 UPDATE calendars
     SET ctag = ctag + 1,

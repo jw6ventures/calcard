@@ -46,11 +46,18 @@ func (r *contactRepo) ListMetadataForBookPageAfterWithTerms(ctx context.Context,
 		return []ContactTermRow{}, nil
 	}
 	patterns, characters := contactTermPatterns(terms)
-	const q = `SELECT ` + contactMetadataColumns + `, ` + contactBodyHoldsTerm + `
-FROM contacts WHERE address_book_id=$1 AND (address_book_id, id) > ($1, $2) ORDER BY address_book_id ASC, id ASC LIMIT $3`
 	defer observeDB(ctx, "contacts.list_metadata_for_book_page_after_with_terms")()
-	return queryMembers(ctx, r.pool, q, scanContactTermRow, addressBookID, afterID, limit, pq.Array(patterns), characters)
+	return queryMembers(ctx, r.pool, contactTermPageQuery, scanContactTermRow, addressBookID, afterID, limit, pq.Array(patterns), characters)
 }
+
+// contactTermPageQuery judges the bodies of the page's rows alone: the page
+// is cut in a subquery the planner cannot flatten, since a plan sorting a
+// sequential scan would otherwise judge every row of the book below the sort.
+const contactTermPageQuery = `SELECT id, address_book_id, uid, resource_name, body_size, etag, last_modified, ` + contactBodyHoldsTerm + `
+FROM (SELECT ` + contactMetadataColumns + `, raw_vcard FROM contacts
+	WHERE address_book_id=$1 AND (address_book_id, id) > ($1, $2) ORDER BY address_book_id ASC, id ASC LIMIT $3
+) AS page (id, address_book_id, uid, resource_name, body_size, etag, last_modified, raw_vcard)
+ORDER BY id ASC`
 
 // contactTermPatterns splits terms into the LIKE patterns of those of several
 // characters, their ASCII letters lowercased, and a bracket expression of the

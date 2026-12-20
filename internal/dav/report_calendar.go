@@ -213,14 +213,14 @@ func (h *DavServer) calendarQuery(ctx context.Context, req calendarReportRequest
 	})
 	databaseFilter, _ := eventFilterFromCalFilter(filter)
 	_, err := pageThroughMetadata(ctx, h.reportCandidateRowLimit(), overflowFails, nil,
-		func(ctx context.Context, afterID int64) ([]store.Event, error) {
-			events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, req.cal.ID, afterID, multistatusPageSize, databaseFilter)
+		func(ctx context.Context, afterID int64, limit int) ([]store.Event, error) {
+			events, err := h.store.Events.ListMetadataForCalendarPageAfter(ctx, req.cal.ID, afterID, limit, databaseFilter)
 			if err != nil {
 				return nil, fmt.Errorf("failed to list events: %w", err)
 			}
 			return events, nil
 		},
-		func(event store.Event) int64 { return event.ID }, query.page)
+		nil, func(event store.Event) int64 { return event.ID }, query.page)
 	if err != nil {
 		return nil, err
 	}
