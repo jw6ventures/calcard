@@ -9,12 +9,13 @@ import (
 
 // recurrenceInstance is one generated occurrence expressed as offsets from the
 // master's series start (seriesStartName): where the occurrence falls, and
-// which slot of the pattern it belongs to. The two differ only when a RANGE=THISANDFUTURE override moved it,
-// and a caller writing a RECURRENCE-ID out needs the slot rather than the
-// occurrence (RFC 5545 §3.8.4.4). Where either starts on a DATE, it is named
-// by its date instead, as ical.RecurrenceInstance has it: slotDate is the date
-// a slot of a DATE series names, and startDate and days the date an
-// occurrence of DATE content starts on and the days it spans.
+// which slot of the pattern it belongs to. The two differ only when a
+// RANGE=THISANDFUTURE override moved it, and a caller writing a RECURRENCE-ID
+// out needs the slot rather than the occurrence (RFC 5545 §3.8.4.4). Where
+// either starts on a DATE, it is named by its date instead, as
+// ical.RecurrenceInstance has it: slotDate is the date a slot of a DATE series
+// names, and startDate and days the date an occurrence of DATE content starts
+// on and the days it spans.
 type recurrenceInstance struct {
 	shift     instantShift
 	slotShift instantShift

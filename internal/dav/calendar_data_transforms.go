@@ -494,12 +494,13 @@ func instanceShiftFrom(m calendarTimeRangeMatcher, master, override *icalNode, s
 }
 
 // recurrenceIDProperty is the master's series start, its DTSTART or the DUE of
-// a task without one, moved to the slot and renamed, which is exactly what RFC 5545 §3.8.4.4 makes a RECURRENCE-ID: the identifier
-// of a slot in the master's pattern, not the time the occurrence was moved to.
-// Deriving it from the master's own property also keeps its DATE, floating or
-// UTC spelling, whatever the instance's dates ended up written as. A DATE
-// slot is named by its date, which a zone skipping one would resolve to the
-// next date's midnight.
+// a task without one, moved to the slot and renamed, which is exactly what RFC
+// 5545 §3.8.4.4 makes a RECURRENCE-ID: the identifier of a slot in the
+// master's pattern, not the time the occurrence was moved to. Deriving it from
+// the master's own property also keeps its DATE, floating or UTC spelling,
+// whatever the instance's dates ended up written as. A DATE slot is named by
+// its date, which a zone skipping one would resolve to the next date's
+// midnight.
 func recurrenceIDProperty(m calendarTimeRangeMatcher, master *icalNode, instance recurrenceInstance) (icalProperty, bool) {
 	start, ok := master.first(seriesStartName(master))
 	if !ok {

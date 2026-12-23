@@ -245,3 +245,30 @@ func TestDueAnchoredSeriesIsHeldToMaxInstances(t *testing.T) {
 		t.Errorf("PUT = %d, want 403 max-instances (limit %d); body: %s", rr.Code, ical.MaxRecurrenceInstances, rr.Body.String())
 	}
 }
+
+// The VTIMEZONE the server writes for a zone the task names without defining
+// covers the whole series, not the DUE alone: a yearly task due from 1990
+// reaches past 2007, when US daylight time moved to begin in March.
+func TestDueAnchoredSeriesGetsAZoneDefinitionCoveringItsInstances(t *testing.T) {
+	requireHostZones(t, "America/New_York")
+	h, repo := writableCalendarServer()
+	mustPutCalendarObject(t, h, "due-series.ics", buildCalendarObject(
+		buildVTodo("due-series", "DUE;TZID=America/New_York:19900320T170000", "RRULE:FREQ=YEARLY;COUNT=30")))
+	stored := storedEventByUID(repo, "due-series")
+	if stored == nil {
+		t.Fatal("the task was not stored")
+	}
+	if !strings.Contains(stored.RawICAL, "DTSTART:20070311T020000") {
+		t.Errorf("the stored definition lacks the daylight time starting 11 March 2007:\n%s", stored.RawICAL)
+	}
+
+	// Read through the stored definition alone, as a client reads it: 17:00
+	// on 20 March is standard time until 2006 and daylight time from 2007.
+	want := []string{
+		"RECURRENCE-ID:20060320T220000Z DUE:20060320T220000Z",
+		"RECURRENCE-ID:20070320T210000Z DUE:20070320T210000Z",
+	}
+	if got := expandedTodoDates(t, clientReading(stored.RawICAL), "20060101T000000Z", "20080101T000000Z"); !slices.Equal(got, want) {
+		t.Errorf("expanded to\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

@@ -155,9 +155,10 @@ func validateRecurrenceSet(scheduled []*icalNode) *calendarObjectFault {
 }
 
 // recurrenceIdentitySignature is what RFC 5545 §3.8.4.4 holds a RECURRENCE-ID
-// to share with its series' start (seriesStartName): the value type, and whether it is a date
-// with local time. The zone a fixed time is written in is not part of it, so
-// an override may name its instance in UTC or in another zone.
+// to share with its series' start (seriesStartName): the value type, and
+// whether it is a date with local time. The zone a fixed time is written in is
+// not part of it, so an override may name its instance in UTC or in another
+// zone.
 type recurrenceIdentitySignature struct {
 	dateOnly bool
 	floating bool
