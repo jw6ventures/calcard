@@ -55,18 +55,28 @@ func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
 // give the whole list one value type. A TZID qualifies no DATE (§3.2.19), so
 // tzidRewriteEdits could not correct one on a list holding both.
 func uniformDateList(property icalProperty) bool {
-	if property.name != "EXDATE" && property.name != "RDATE" {
+	if !isDateListProperty(property.name) {
 		return true
 	}
-	hasDate, hasOther := false, false
-	for value := range strings.SplitSeq(property.value, ",") {
+	dates, others := partitionDateList(property.value)
+	return len(dates) == 0 || len(others) == 0
+}
+
+func isDateListProperty(name string) bool {
+	return name == "EXDATE" || name == "RDATE"
+}
+
+// partitionDateList is the DATEs of a comma-separated list, and its other
+// values, each in the list's order.
+func partitionDateList(list string) (dates, others []string) {
+	for value := range strings.SplitSeq(list, ",") {
 		if form, ok := parseICalDateForm(strings.TrimSpace(value)); ok && form == icalDateOnly {
-			hasDate = true
+			dates = append(dates, value)
 		} else {
-			hasOther = true
+			others = append(others, value)
 		}
 	}
-	return !hasDate || !hasOther
+	return dates, others
 }
 
 // submittedEndMatchesStart reports whether node's DTEND, for a VEVENT, or DUE,

@@ -12,7 +12,7 @@ import (
 
 // validatedCalendarObject is a calendar object resource the validator accepted.
 // Body is the octets to store: a transferred object's as they are stored, and a
-// submitted object's less a leading byte order mark, completed as
+// submitted object's as ical.TrimLeading leaves them, completed as
 // completeCalendarObject describes, and with each fold inside a character
 // moved as refoldedAtCharacters describes.
 type validatedCalendarObject struct {
@@ -28,7 +28,8 @@ type validatedCalendarObject struct {
 // validateTransferredCalendarObject.
 //
 // The store keeps the body it returns: the submitted octets less a leading
-// byte order mark, completed as completeCalendarObject describes. A DATE
+// byte order mark, white space and line breaks (ical.TrimLeading), completed as
+// completeCalendarObject describes. A DATE
 // DTEND on its DTSTART's date is written as the next day, and a TZID
 // parameter on a date property is trimmed of white space. While the object
 // stays within the resource size limit, a TZID naming UTC is rewritten as the
@@ -190,14 +191,13 @@ var _ calobject.Validator = ValidateCalendarObject
 // ValidateCalendarObject is the calobject.Validator the REST API and the UI
 // write calendar data through: it applies to raw the validation a DAV PUT of it
 // into cal would, the bound on the UID's length included. Unlike a PUT, it
-// first spells each duration a stored object may carry outside the grammar
-// in the grammar (canonicalLegacyDurations): the UI's editor and REST clients
-// write back the lines of an object they did not change, and such an object
-// must stay editable. A nil cal stands for
-// a collection with the server's default supported components. A refusal is a
-// *calobject.Error.
+// first writes the durations and date lists a stored object may carry outside
+// the grammar within it (canonicalLegacyLines): the UI's editor and REST
+// clients write back the lines of an object they did not change, and such an
+// object must stay editable. A nil cal stands for a collection with the
+// server's default supported components. A refusal is a *calobject.Error.
 func ValidateCalendarObject(raw string, cal *store.CalendarAccess) (*calobject.Object, error) {
-	validated, fault := validateCalendarObjectForStorage(canonicalLegacyDurations(raw), cal)
+	validated, fault := validateCalendarObjectForStorage(canonicalLegacyLines(raw), cal)
 	if fault != nil {
 		return nil, calobject.NewError(fault.status, fault.conditions, fault.cause)
 	}

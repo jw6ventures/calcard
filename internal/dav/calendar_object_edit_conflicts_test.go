@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jw6ventures/calcard/internal/ical"
 )
@@ -210,5 +212,115 @@ func TestPostgres_ConflictingCalendarObjectEdits(t *testing.T) {
 			t.Errorf("PUT of a mixed %s = %d, want 403 valid-calendar-data: %s", name, rr.Code, rr.Body.String())
 		}
 		assertServed(want)
+	}
+}
+
+// A blank line inside a definition the server wrote is removed with the
+// definition when that is replaced, so an object written back with one is
+// stored as it is without, its other corrections made.
+func TestBlankLinesInAReplacedDefinitionCancelNoCorrection(t *testing.T) {
+	const from = "20250701T090000"
+	for tzid, tt := range map[string]struct {
+		to          string
+		wantInstant time.Time
+	}{
+		"America/New_York":  {to: "20200101T090000", wantInstant: time.Date(2020, 1, 1, 14, 0, 0, 0, time.UTC)},
+		"Africa/Casablanca": {to: "20300101T090000", wantInstant: time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tzid, func(t *testing.T) {
+			requireHostZones(t, tzid)
+			h, repo := writableCalendarServer()
+			mustPutCalendarObject(t, h, "blanks.ics", buildCalendarObject(buildVEvent("blanks", "DTSTART;TZID="+tzid+":"+from)))
+			served := storedEventByUID(repo, "blanks").RawICAL
+			edited := strings.Replace(strings.ReplaceAll(served, from, tt.to), "END:VEVENT", "EXDATE;TZID=UTC:20260106T090000\r\nEND:VEVENT", 1)
+			store := func(body string) string {
+				t.Helper()
+				if rr := putCalendarObject(t, h, "blanks.ics", body); rr.Code != http.StatusNoContent {
+					t.Fatalf("PUT = %d: %s", rr.Code, rr.Body.String())
+				}
+				return storedEventByUID(repo, "blanks").RawICAL
+			}
+			want := store(edited)
+			if got := readsAt(t, clientReading(want)); !got.Equal(tt.wantInstant) {
+				t.Fatalf("without blank lines, a client reads the event at %s, want %s", got, tt.wantInstant)
+			}
+			if !strings.Contains(want, "EXDATE:20260106T090000Z\r\n") {
+				t.Fatalf("without blank lines, stored without its UTC form:\n%s", want)
+			}
+			zone := "TZID:" + tzid + "\r\n"
+			for name, body := range map[string]string{
+				"one in the definition": strings.Replace(edited, zone, zone+"\r\n", 1),
+				"around the definition": strings.NewReplacer("BEGIN:VTIMEZONE\r\n", "\r\nBEGIN:VTIMEZONE\r\n\r\n", "END:VTIMEZONE\r\n", "\r\nEND:VTIMEZONE\r\n\r\n").Replace(edited),
+				// Line breaks after the object are kept, so none is added there.
+				"every line double-spaced": strings.TrimSuffix(strings.ReplaceAll(edited, "\r\n", "\r\n\r\n"), "\r\n"),
+			} {
+				if got := store(body); got != want {
+					t.Errorf("%s: stored\n%q\nwant\n%q", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A blank line removed with the definition around it is counted once, so the
+// completed object keeps to the size limit.
+func TestBlankLinesInAReplacedDefinitionAreCountedOnceTowardsTheLimit(t *testing.T) {
+	stored := storedWithHostDefinition(t)
+	zone := "TZID:Europe/Berlin\r\n"
+	raw := strings.Replace(stored, zone, zone+strings.Repeat("\r\n", 100), 1)
+	root, err := parseICalendarObject(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := func(limit int64) string {
+		return completeCalendarObject(raw, ical.UnfoldLines(raw), root, ical.RecurrenceUntilSentinel, time.Now(), longerDefinition, limit)
+	}
+	replaced := complete(maxDAVBodyBytes)
+	if !strings.Contains(replaced, "X-LONGER") || strings.Contains(replaced, "\r\n\r\n") {
+		t.Fatalf("definition not replaced:\n%s", replaced)
+	}
+	if got := complete(int64(len(replaced))); got != replaced {
+		t.Errorf("at the limit, stored\n%q\nwant\n%q", got, replaced)
+	}
+	if got := complete(int64(len(replaced)) - 1); got != stored {
+		t.Errorf("one octet under it, stored\n%q\nwant the definition kept, less its blank lines\n%q", got, stored)
+	}
+}
+
+// longerDefinition is ical.VTimezone's definition with a line added, which no
+// removed blank line makes room for.
+func longerDefinition(tzid string, first, last time.Time) (string, bool) {
+	definition, ok := ical.VTimezone(tzid, first, last)
+	return strings.Replace(definition, "END:VTIMEZONE", "X-LONGER:"+strings.Repeat("x", 40)+"\r\nEND:VTIMEZONE", 1), ok
+}
+
+// The REST API and the UI write back the lines of an object they did not
+// change, so their validator splits a stored list mixing dates and date-times
+// into one of each, read as the one was.
+func TestEditorAndAPIWritesSplitStoredMixedDateLists(t *testing.T) {
+	for name, tt := range map[string]struct{ mixed, split []string }{
+		"EXDATE": {[]string{"EXDATE:20260106,20260107T090000Z,20260108"}, []string{"EXDATE:20260106,20260108", "EXDATE:20260107T090000Z"}},
+		"RDATE":  {[]string{"RDATE;X-A=1:20260120T090000Z,20260121"}, []string{"RDATE;X-A=1:20260121", "RDATE;X-A=1:20260120T090000Z"}},
+		"folded": {[]string{"EXDATE:20260106,2026\r\n 0107T090000Z"}, []string{"EXDATE:20260106", "EXDATE:20260107T090000Z"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			series := []string{"DTSTART:20260105T090000Z", "RRULE:FREQ=DAILY;COUNT=5"}
+			raw := buildCalendarObject(buildVEvent("mixed", append(series[:2:2], tt.mixed...)...))
+			want := buildCalendarObject(buildVEvent("mixed", append(series[:2:2], tt.split...)...))
+			object, err := ValidateCalendarObject(raw, nil)
+			if err != nil {
+				t.Fatalf("ValidateCalendarObject: %v", err)
+			}
+			if object.Body != want {
+				t.Errorf("stored\n%q\nwant\n%q", object.Body, want)
+			}
+			before, err := analyzeICalendar(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(object.Metadata, before.Metadata) {
+				t.Errorf("metadata = %+v, want what the mixed list was read as, %+v", object.Metadata, before.Metadata)
+			}
+		})
 	}
 }
