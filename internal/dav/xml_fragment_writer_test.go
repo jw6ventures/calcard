@@ -322,3 +322,65 @@ func TestXMLNamespaceScopeRestoresShadowedBindings(t *testing.T) {
 		t.Fatalf("emptied scope still holds %v and %v", scope.current, scope.byURI)
 	}
 }
+
+// Bindings hidden by an inner declaration of their prefix leave the lookup
+// index, so a name resolves in the same work however many there are, and come
+// back in their order once that declaration goes out of scope.
+func TestXMLNamespaceScopeIndexesOnlyBindingsInForce(t *testing.T) {
+	const hidden = 120
+	scope := newXMLNamespaceScope()
+	push := func(prefix, uri string) {
+		t.Helper()
+		if err := scope.push(xmlNamespaceBinding{prefix: prefix, uri: uri}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("z", "urn:u")
+	for i := range hidden {
+		push(fmt.Sprintf("p%d", i), "urn:u")
+	}
+	before := slices.Clone(scope.byURI["urn:u"])
+	outer := len(scope.bindings)
+	for i := range hidden {
+		push(fmt.Sprintf("p%d", (i*7)%hidden), "urn:v")
+	}
+	if got := scope.byURI["urn:u"]; len(got) != 1 {
+		t.Fatalf("%d bindings of urn:u indexed with one in force", len(got))
+	}
+	if prefix, _ := scope.prefixFor("urn:u"); prefix != "z" {
+		t.Fatalf("prefix for urn:u = %q, want z", prefix)
+	}
+	scope.popTo(outer)
+	if got := scope.byURI["urn:u"]; !slices.Equal(got, before) {
+		t.Fatalf("restored index = %v, want %v", got, before)
+	}
+}
+
+// A property stored before names were checked can be removed under the name
+// it has, and the answer leaves that name out rather than repeat it.
+func TestProppatchRemovesAPropertyStoredUnderAnInvalidName(t *testing.T) {
+	dead := &fakeDeadPropertyRepo{properties: map[string]map[string]store.DeadProperty{
+		"/dav/calendars/1/event": {
+			"\x00:bad": {ResourcePath: "/dav/calendars/1/event", LocalName: ":bad", InnerXML: "v"},
+			"http://www.w3.org/XML/1998/namespace\x00reserved": {ResourcePath: "/dav/calendars/1/event", NamespaceURI: xmlNamespaceURI, LocalName: "reserved", InnerXML: "v"},
+			"urn:x\x00good": {ResourcePath: "/dav/calendars/1/event", NamespaceURI: "urn:x", LocalName: "good", InnerXML: "v"},
+		},
+	}}
+	h, user := proppatchDeadPropertyServer(dead)
+	rr := serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
+		`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x"><D:remove><D:prop><:bad/><xml:reserved/><X:good/></D:prop></D:remove></D:propertyupdate>`)
+	decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics").assertPropstatNames(t, http.StatusOK, qn("urn:x", "good"))
+	if left := dead.properties["/dav/calendars/1/event"]; len(left) != 0 {
+		t.Fatalf("properties left after removal: %v", left)
+	}
+
+	// Removed beside a property that is refused, and removed alone.
+	rr = serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
+		`<D:propertyupdate xmlns:D="DAV:"><D:remove><D:prop><:bad/><D:getetag/></D:prop></D:remove></D:propertyupdate>`)
+	response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics")
+	response.assertPropstatNames(t, http.StatusForbidden, davQN("getetag"))
+	response.assertPropstatNames(t, http.StatusFailedDependency)
+	rr = serveDirectAs(h, user, "PROPPATCH", "/dav/calendars/1/event.ics", "",
+		`<D:propertyupdate xmlns:D="DAV:"><D:remove><D:prop><:bad/></D:prop></D:remove></D:propertyupdate>`)
+	decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/1/event.ics").assertPropstatNames(t, http.StatusOK)
+}

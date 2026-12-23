@@ -51,4 +51,16 @@ func TestPostgres_InvalidStoredXMLDoesNotBreakListings(t *testing.T) {
 	decodeMultistatus(t, rr).responseForHref(t, resource+"/").assertPropStatus(t, qn("urn:x", "meta"), http.StatusOK)
 	want := davElement{Name: qn("urn:x", "meta"), Children: []davElement{{Name: qn("urn:x", "meta"), Text: "v", Attr: attrsOf("urn:x", "k", "1")}}}
 	assertDeadPropertyTree(t, list().assertPropStatus(t, want.Name, http.StatusOK), want)
+
+	rr = serveDirectAs(h, owner, "PROPPATCH", resource+"/", "", `<D:propertyupdate xmlns:D="DAV:"><D:remove><D:prop><:name xmlns="urn:x"/></D:prop></D:remove></D:propertyupdate>`)
+	decodeMultistatus(t, rr).responseForHref(t, resource+"/")
+	page, err := database.DeadProperties.ListNamesByResources(ctx, []string{resource}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, property := range page.Properties {
+		if property.LocalName == ":name" {
+			t.Fatal("property stored under an invalid name survived its removal")
+		}
+	}
 }

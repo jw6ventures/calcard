@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Bounds on the namespaces a property value may draw on. Each is far past any
@@ -32,8 +33,9 @@ type xmlNamespaceBinding struct {
 // read. Bindings are pushed as elements open and popped as they close.
 type xmlNamespaceScope struct {
 	bindings []scopedXMLBinding
-	// current indexes the binding in force for each prefix; byURI every
-	// binding of a namespace, shadowed ones included, innermost last.
+	// current indexes the binding in force for each prefix; byURI the prefixed
+	// bindings in force for each namespace, innermost last. Shadowed bindings
+	// leave byURI, so that naming an element never has to step over them.
 	current map[string]int
 	byURI   map[string][]int
 }
@@ -54,13 +56,46 @@ func (s *xmlNamespaceScope) push(binding xmlNamespaceBinding) error {
 	}
 	index := len(s.bindings)
 	shadows, ok := s.current[binding.prefix]
-	if !ok {
+	if ok {
+		s.unindex(shadows)
+	} else {
 		shadows = -1
 	}
 	s.bindings = append(s.bindings, scopedXMLBinding{xmlNamespaceBinding: binding, shadows: shadows})
 	s.current[binding.prefix] = index
-	s.byURI[binding.uri] = append(s.byURI[binding.uri], index)
+	s.index(index)
 	return nil
+}
+
+// resolvable reports whether byURI holds binding while it is in force. The
+// default namespace is looked up by itself, and one too long to name anything
+// with is left out so that shadowing it repeatedly does not rehash it.
+func (binding xmlNamespaceBinding) resolvable() bool {
+	return binding.prefix != "" && len(binding.uri) <= maxXMLNamespaceBytes
+}
+
+func (s *xmlNamespaceScope) index(index int) {
+	binding := s.bindings[index]
+	if !binding.resolvable() {
+		return
+	}
+	inForce := s.byURI[binding.uri]
+	at, _ := slices.BinarySearch(inForce, index)
+	s.byURI[binding.uri] = slices.Insert(inForce, at, index)
+}
+
+func (s *xmlNamespaceScope) unindex(index int) {
+	binding := s.bindings[index]
+	if !binding.resolvable() {
+		return
+	}
+	inForce := s.byURI[binding.uri]
+	if len(inForce) == 1 {
+		delete(s.byURI, binding.uri)
+		return
+	}
+	at, _ := slices.BinarySearch(inForce, index)
+	s.byURI[binding.uri] = slices.Delete(inForce, at, at+1)
 }
 
 // pushDeclarations pushes the namespace declarations among attrs.
@@ -87,17 +122,17 @@ func (s *xmlNamespaceScope) enter(start xml.StartElement) error {
 // popTo drops every binding pushed since the scope held depth of them.
 func (s *xmlNamespaceScope) popTo(depth int) {
 	for len(s.bindings) > depth {
-		last := s.bindings[len(s.bindings)-1]
-		s.bindings = s.bindings[:len(s.bindings)-1]
+		index := len(s.bindings) - 1
+		last := s.bindings[index]
+		// A prefix one element declares twice leaves only the last in force,
+		// and bindings are dropped last first, so index is in force here.
+		s.unindex(index)
+		s.bindings = s.bindings[:index]
 		if last.shadows >= 0 {
 			s.current[last.prefix] = last.shadows
+			s.index(last.shadows)
 		} else {
 			delete(s.current, last.prefix)
-		}
-		if same := s.byURI[last.uri]; len(same) > 1 {
-			s.byURI[last.uri] = same[:len(same)-1]
-		} else {
-			delete(s.byURI, last.uri)
 		}
 	}
 }
@@ -117,13 +152,11 @@ func (s *xmlNamespaceScope) defaultURI() string {
 // prefixFor returns the innermost prefix in force for uri. The default
 // namespace is not a prefix; see defaultURI.
 func (s *xmlNamespaceScope) prefixFor(uri string) (string, bool) {
-	indexes := s.byURI[uri]
-	for i := len(indexes) - 1; i >= 0; i-- {
-		if prefix := s.bindings[indexes[i]].prefix; prefix != "" && s.inForce(indexes[i]) {
-			return prefix, true
-		}
+	inForce := s.byURI[uri]
+	if len(inForce) == 0 {
+		return "", false
 	}
-	return "", false
+	return s.bindings[inForce[len(inForce)-1]].prefix, true
 }
 
 // xmlnsBinding reads an xmlns attribute as the binding it declares.

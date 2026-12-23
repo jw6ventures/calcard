@@ -837,7 +837,7 @@ func requestedProppatchPropertyNames(request *proppatchRequest) []xml.Name {
 }
 
 func forbiddenProppatchResponse(href string, names []xml.Name) []response {
-	return []response{{Href: href, Propstat: []propstat{{PropNames: names, Status: httpStatusForbidden}}}}
+	return []response{{Href: href, Propstat: []propstat{{PropNames: writableXMLNames(names), Status: httpStatusForbidden}}}}
 }
 
 func failedProppatchResponse(href string, preflight proppatchPreflight) []response {
@@ -859,13 +859,13 @@ func failedProppatchResponse(href string, preflight proppatchPreflight) []respon
 		protected, unconditioned := partitionProtectedNames(uniqueXMLNames(names), preflight.protected)
 		if len(protected) != 0 {
 			propstats = append(propstats, propstat{
-				PropNames: protected,
+				PropNames: writableXMLNames(protected),
 				Status:    statusText,
 				Error:     &propstatError{CannotModifyProtectedProperty: &struct{}{}},
 			})
 		}
 		if len(unconditioned) != 0 {
-			propstats = append(propstats, propstat{PropNames: unconditioned, Status: statusText})
+			propstats = append(propstats, propstat{PropNames: writableXMLNames(unconditioned), Status: statusText})
 		}
 	}
 	var dependencies []xml.Name
@@ -875,13 +875,25 @@ func failedProppatchResponse(href string, preflight proppatchPreflight) []respon
 		}
 	}
 	if len(dependencies) != 0 {
-		propstats = append(propstats, propstat{PropNames: uniqueXMLNames(dependencies), Status: httpStatusFailedDependency})
+		propstats = append(propstats, propstat{PropNames: writableXMLNames(uniqueXMLNames(dependencies)), Status: httpStatusFailedDependency})
 	}
 	return []response{{Href: href, Propstat: propstats}}
 }
 
 func successfulProppatchResponse(href string, names []xml.Name) []response {
-	return []response{{Href: href, Propstat: []propstat{{PropNames: uniqueXMLNames(names), Status: httpStatusOK}}}}
+	return []response{{Href: href, Propstat: []propstat{{PropNames: writableXMLNames(uniqueXMLNames(names)), Status: httpStatusOK}}}}
+}
+
+// writableXMLNames returns the names an answer can repeat. A PROPPATCH may
+// remove a property stored under a name that would make the answer malformed.
+func writableXMLNames(names []xml.Name) []xml.Name {
+	writable := make([]xml.Name, 0, len(names))
+	for _, name := range names {
+		if writableXMLName(name) {
+			writable = append(writable, name)
+		}
+	}
+	return writable
 }
 
 // partitionProtectedNames splits names into those that failed for being

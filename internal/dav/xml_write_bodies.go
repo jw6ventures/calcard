@@ -88,6 +88,13 @@ func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove
 			if err != nil {
 				return instruction, err
 			}
+			// Removal takes any name: it is the only way to clear a property
+			// stored before names were checked.
+			if !remove {
+				if err := checkPropertyNames(properties); err != nil {
+					return instruction, err
+				}
+			}
 			instruction.Properties = properties
 		case xml.EndElement:
 			if token.Name == start.Name {
@@ -130,6 +137,15 @@ func decodeProppatchProperties(dec *xml.Decoder, start xml.StartElement, inherit
 	}
 }
 
+func checkPropertyNames(properties []proppatchProperty) error {
+	for _, property := range properties {
+		if !writableXMLName(property.Name) {
+			return fmt.Errorf("%w: property name %q", errInvalidXMLValue, property.Name.Local)
+		}
+	}
+	return nil
+}
+
 // maxPropertyValueBytes bounds what the values of one request are written out
 // to, together. Declaring the namespaces each value uses makes it larger than
 // the body it came from; more than this could not be stored on one resource.
@@ -148,9 +164,6 @@ func newPropertyValueReader() *propertyValueReader {
 
 func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inheritedLang string, values *propertyValueReader) (proppatchProperty, error) {
 	property := proppatchProperty{Name: start.Name, Lang: inScopeLang(start, inheritedLang)}
-	if !writableXMLName(start.Name) {
-		return property, fmt.Errorf("%w: property name %q", errInvalidXMLValue, start.Name.Local)
-	}
 	defer values.scope.popTo(len(values.scope.bindings))
 	if err := values.scope.enter(start); err != nil {
 		return property, err
