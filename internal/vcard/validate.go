@@ -151,10 +151,11 @@ func readStructure(lines []string) Structure {
 // described by.
 const maxDescribedNameOctets = 64
 
-// String identifies the line by its number and property name. It is logged, so
-// it never quotes contact data: text in front of a colon that holds white
-// space, "=" or a quote may be a fragment of a value, such as a
-// quoted-printable continuation, and is left out.
+// String identifies the line by its number and, when the text in front of its
+// parameters could be a property name, by that text. The description is
+// logged, and the line may be a fragment of a value, such as a quoted-printable
+// continuation, so text that reads as an address, a number or prose is left
+// out. A fragment shaped like a name cannot be told from one.
 func (l nonContentLine) String() string {
 	description := fmt.Sprintf("unfolded line %d", l.number)
 	colon := strings.IndexByte(l.text, ':')
@@ -162,11 +163,24 @@ func (l nonContentLine) String() string {
 		return description
 	}
 	name, _, _ := strings.Cut(l.text[:colon], ";")
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || len(name) > maxDescribedNameOctets || strings.ContainsAny(trimmed, " \t=\"") {
+	if len(name) > maxDescribedNameOctets || !resemblesPropertyName(strings.TrimSpace(name)) {
 		return description
 	}
 	return fmt.Sprintf("%s, property name %q", description, name)
+}
+
+// resemblesPropertyName reports whether s starts with a letter and holds only
+// the characters of a grouped property name and "/", which legacy names use.
+func resemblesPropertyName(s string) bool {
+	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z') {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '/' }) {
+		if !isToken(part) {
+			return false
+		}
+	}
+	return true
 }
 
 // isContentLineName reports whether the group and name in front of a line's
@@ -228,25 +242,41 @@ func nonContentLineError(line nonContentLine) error {
 	return fmt.Errorf("%w: %s", ErrNonContentLine, line)
 }
 
+// StoredLine is an unfolded line of a stored card.
+type StoredLine struct {
+	Text string
+	// Served is the line as the card's conversion to the submitted card's
+	// version writes it: Text when the versions are the same.
+	Served string
+}
+
 // ValidateReplacement applies ValidateSubmitted to a card submitted in place
-// of stored, except that a line that is not a content line is accepted when
-// stored holds it too, as many times: a client writes back the lines of a card
-// it did not change, and refusing them would strand a contact stored before
-// the grammar was enforced.
-func ValidateReplacement(data, stored string, requireUID bool) error {
+// of the one holding the stored lines, except that a line that is not a
+// content line is accepted when it is a stored line in either form: a client
+// writes back the lines of a card it did not change, and refusing them would
+// strand a contact stored before the grammar was enforced. Each stored line
+// admits one submitted line, whichever form it takes.
+func ValidateReplacement(data string, stored []StoredLine, requireUID bool) error {
 	s, err := Inspect(data, requireUID)
 	if err != nil {
 		return err
 	}
-	kept := map[string]int{}
-	for _, line := range ReadStructure(stored).nonContentLines {
-		kept[line.text]++
+	servedAs := make(map[string]string, len(stored))
+	unclaimed := make(map[string]int, len(stored))
+	for _, line := range stored {
+		served := strings.TrimSpace(line.Served)
+		servedAs[strings.TrimSpace(line.Text)] = served
+		unclaimed[served]++
 	}
 	for _, line := range s.nonContentLines {
-		if kept[line.text] == 0 {
+		served := line.text
+		if unclaimed[served] == 0 {
+			served = servedAs[line.text]
+		}
+		if unclaimed[served] == 0 {
 			return nonContentLineError(line)
 		}
-		kept[line.text]--
+		unclaimed[served]--
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ func TestValidateAcceptsAnEmptyFormattedName(t *testing.T) {
 }
 
 // The refusal names the line, for whoever has to fix the card, but it is
-// logged, so it never quotes a value.
+// logged, so it quotes only what reads as a property name.
 func TestValidateSubmittedDescribesTheRefusedLine(t *testing.T) {
 	const prefix = "VCARD contains a line that is not a content line: "
 	tests := []struct {
@@ -93,7 +93,11 @@ func TestValidateSubmittedDescribesTheRefusedLine(t *testing.T) {
 		{name: "slash in a name", line: "X-messaging/aim-All:joe", want: `unfolded line 5, property name "X-messaging/aim-All"`},
 		{name: "parameters left out", line: "X-a/b;TYPE=secret:joe", want: `unfolded line 5, property name "X-a/b"`},
 		{name: "space before the colon", line: "X-LEGACY :joe", want: `unfolded line 5, property name "X-LEGACY "`},
-		{name: "control character escaped", line: "X-a\x1bb:joe", want: `unfolded line 5, property name "X-a\x1bb"`},
+		{name: "control character", line: "X-a\x1bb:joe", want: "unfolded line 5"},
+		{name: "email address fragment", line: "joe@example.com:x", want: "unfolded line 5"},
+		{name: "phone number fragment", line: "+15551234567:x", want: "unfolded line 5"},
+		{name: "digits fragment", line: "555/1234:x", want: "unfolded line 5"},
+		{name: "list fragment", line: "a,b:x", want: "unfolded line 5"},
 		{name: "no colon", line: "secret", want: "unfolded line 5"},
 		{name: "empty name", line: ":secret", want: "unfolded line 5"},
 		{name: "prose fragment", line: "call the secret number at 5:30", want: "unfolded line 5"},
@@ -111,7 +115,17 @@ func TestValidateSubmittedDescribesTheRefusedLine(t *testing.T) {
 }
 
 func TestValidateReplacementAcceptsOnlyTheStoredNonContentLines(t *testing.T) {
-	stored := cardWithLines("3.0", "UID:u", "FN:x", "X-a/b:joe", "line two")
+	stored := []StoredLine{
+		{Text: "UID:u", Served: "UID:u"},
+		{Text: "X-a/b:joe", Served: "X-a/b:joe"},
+		{Text: "line two", Served: "line two"},
+		{Text: "X-c/d;HOME:joe", Served: "X-c/d;TYPE=HOME:joe"},
+	}
+	for _, form := range []string{"X-c/d;HOME:joe", "X-c/d;TYPE=HOME:joe"} {
+		if err := ValidateReplacement(cardWithLines("4.0", "UID:u", "FN:x", form), stored, true); err != nil {
+			t.Errorf("ValidateReplacement() refused %q: %v", form, err)
+		}
+	}
 	if err := ValidateReplacement(cardWithLines("3.0", "UID:u", "FN:y", "line two", "X-a/b:joe "), stored, true); err != nil {
 		t.Errorf("ValidateReplacement() refused the stored card's own lines: %v", err)
 	}
@@ -119,6 +133,8 @@ func TestValidateReplacementAcceptsOnlyTheStoredNonContentLines(t *testing.T) {
 		"changed value": {"UID:u", "FN:x", "X-a/b:ann"},
 		"changed case":  {"UID:u", "FN:x", "X-A/b:joe"},
 		"repeated line": {"UID:u", "FN:x", "X-a/b:joe", "X-a/b:joe"},
+		"both forms":    {"UID:u", "FN:x", "X-c/d;HOME:joe", "X-c/d;TYPE=HOME:joe"},
+		"both reversed": {"UID:u", "FN:x", "X-c/d;TYPE=HOME:joe", "X-c/d;HOME:joe"},
 	} {
 		err := ValidateReplacement(cardWithLines("3.0", lines...), stored, true)
 		if !errors.Is(err, ErrNonContentLine) || !errors.Is(err, ErrMalformed) {

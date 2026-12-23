@@ -69,6 +69,47 @@ func TestPostgres_DAVPutKeepsOnlyTheLegacyLinesTheStoredCardHolds(t *testing.T) 
 	}
 }
 
+// A client edits the card in the version it reads, and the conversion to that
+// version may respell a legacy line's parameters.
+func TestPostgres_DAVPutKeepsLegacyLinesAsTheConversionServedThem(t *testing.T) {
+	for _, tt := range []struct {
+		name, storedVersion, readVersion, line, served string
+	}{
+		{"lower-case parameter read as 4.0", "3.0", "4.0", "X-messaging/aim;type=home:joe", "X-messaging/aim;TYPE=home:joe"},
+		{"bare parameter read as 4.0", "3.0", "4.0", "X-messaging/aim;HOME:joe", "X-messaging/aim;TYPE=HOME:joe"},
+		{"preference read as 3.0", "4.0", "3.0", "X-messaging/aim;PREF=1:joe", "X-messaging/aim;TYPE=PREF:joe"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newIdentityFixture(t)
+			stored := buildVCard(tt.storedVersion, "UID:u", "FN:Old", "N:Old;;;;", tt.line)
+			f.seedContact("u", stored)
+			target := f.bookPath + "/u.vcf"
+			read := f.do(f.owner, http.MethodGet, target, "", "Accept", "text/vcard; version="+tt.readVersion)
+			card := read.Body.String()
+			if read.Code != http.StatusOK || !strings.Contains(card, "VERSION:"+tt.readVersion+"\r\n") || !strings.Contains(card, tt.served+"\r\n") {
+				t.Fatalf("GET = %d, want version %s holding %q: %s", read.Code, tt.readVersion, tt.served, card)
+			}
+			edited := strings.Replace(card, "FN:Old", "FN:New", 1)
+
+			for name, refused := range map[string]string{
+				"changed value":       strings.Replace(edited, ":joe\r\n", ":ann\r\n", 1),
+				"repeated line":       strings.Replace(edited, tt.served, tt.served+"\r\n"+tt.served, 1),
+				"stored form as well": strings.Replace(edited, tt.served, tt.served+"\r\n"+tt.line, 1),
+			} {
+				if rr := f.do(f.owner, http.MethodPut, target, refused); rr.Code != http.StatusBadRequest {
+					t.Fatalf("PUT with %s = %d, want 400: %s", name, rr.Code, rr.Body.String())
+				}
+				f.requireCard("u", stored)
+			}
+
+			if rr := f.do(f.owner, http.MethodPut, target, edited); rr.Code != http.StatusNoContent {
+				t.Fatalf("PUT of the card as served = %d, want 204: %s", rr.Code, rr.Body.String())
+			}
+			f.requireCard("u", edited)
+		})
+	}
+}
+
 // Accepting a line because the stored card holds it would let a principal that
 // may write the contact but not read it test guesses at its content.
 func TestPostgres_DAVPutDoesNotConfirmLegacyLinesToAWriteOnlyPrincipal(t *testing.T) {

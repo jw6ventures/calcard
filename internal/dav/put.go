@@ -558,7 +558,7 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 func (h *DavServer) requireValidCard(w http.ResponseWriter, r *http.Request, user *store.User, req contactPutRequest, existing *store.Contact) bool {
 	invalid := vcard.ValidateSubmitted(req.bodyText, true)
 	if existing != nil && errors.Is(invalid, vcard.ErrNonContentLine) {
-		stored, err := h.readableStoredCard(r.Context(), user, req)
+		stored, err := h.readableStoredLines(r.Context(), user, req)
 		if err != nil {
 			writeServerFailure(w, err, "failed to load contact")
 			return false
@@ -573,19 +573,25 @@ func (h *DavServer) requireValidCard(w http.ResponseWriter, r *http.Request, use
 	return true
 }
 
-// readableStoredCard is the card stored at req's target, or "" when there is
-// none or user may not read it: accepting a line because the stored card holds
-// it would tell a principal that may only write what the card contains.
-func (h *DavServer) readableStoredCard(ctx context.Context, user *store.User, req contactPutRequest) (string, error) {
+// readableStoredLines are the lines of the card stored at req's target, paired
+// with their form in the version req's card declares. There are none when no
+// card is stored or user may not read it: accepting a line because the stored
+// card holds it would tell a principal that may only write what the card
+// contains.
+func (h *DavServer) readableStoredLines(ctx context.Context, user *store.User, req contactPutRequest) ([]vcard.StoredLine, error) {
 	readable, err := h.canReadObjectAt(ctx, user, req.cleanPath)
 	if err != nil || !readable {
-		return "", err
+		return nil, err
 	}
 	contact, err := h.store.Contacts.GetByResourceName(ctx, req.addressBookID, req.resourceName)
 	if err != nil || contact == nil {
-		return "", err
+		return nil, err
 	}
-	return contact.RawVCard, nil
+	version, err := storedVCardVersion(req.bodyText)
+	if err != nil {
+		return nil, err
+	}
+	return storedLinesServedAs(ctx, contact.RawVCard, version)
 }
 
 // authorizeContactObjectTarget decides whether user may write the contact at
