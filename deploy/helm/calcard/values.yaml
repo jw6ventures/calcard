@@ -19,9 +19,12 @@ fullnameOverride: "" # Overrides the full resource name (takes precedence over n
 replicaCount: 1 # Number of app pods. Must be 1 (or 0 to stop the app without deleting the release); the chart refuses anything higher. Every pod runs the schema migration on startup and the migration runner takes no lock, so a second replica applies the same migrations to the same database at the same time. HA needs that solved first; the release notes will say when. Only helm is held to this: kubectl scale or an HPA targeting the Deployment bypasses it, so do neither.
 
 # Application configuration. These map directly to the APP_* environment
-# variables the container reads. helm upgrade restarts the app when they change.
-# It cannot see edits inside a Secret named by an existingSecret setting; after
-# one, run kubectl rollout restart on the app Deployment.
+# variables the container reads. helm upgrade restarts the app when they change,
+# with two exceptions that need kubectl rollout restart on the app Deployment:
+#   - an edit inside a Secret named by an existingSecret setting;
+#   - a change to the app.db connection settings or password when neither
+#     app.sessionSecret nor app.oauth.clientSecret is set here. The chart then
+#     leaves them out of the pod's checksum, where the password could be guessed.
 app:
   baseUrl: "http://localhost:8080" # Public URL the app is served from. Required. Used for OAuth redirects and to derive ingress.host when that is unset.
   trustedProxies: "" # Comma-separated CIDRs/IPs to trust for X-Forwarded-* headers (e.g. your ingress/load balancer). Leave empty if not behind a proxy.

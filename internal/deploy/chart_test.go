@@ -629,6 +629,38 @@ func TestHelmChartRollsThePodsWhenConfigurationChanges(t *testing.T) {
 	}
 }
 
+// A hash whose only unknown is the database password lets anyone able to read
+// pods, but not Secrets, test guesses at it offline. The password may therefore
+// reach the pod template only beside a session or OAuth client secret; without
+// one, a password change must leave no trace there.
+func TestHelmChartHashesTheDatabasePasswordOnlyBesideAnAppSecret(t *testing.T) {
+	const (
+		externalSession = "app.sessionSecretExistingSecret.name=external-session"
+		externalOAuth   = "app.oauth.clientSecretExistingSecret.name=external-oauth"
+		emptySession    = "app.sessionSecret="
+		emptyOAuth      = "app.oauth.clientSecret="
+	)
+	for _, tc := range []struct {
+		name       string
+		appSecrets string
+		hashed     bool
+	}{
+		{"both external", externalSession + "," + externalOAuth, false},
+		{"both empty", emptySession + "," + emptyOAuth, false},
+		{"session external and oauth empty", externalSession + "," + emptyOAuth, false},
+		{"only session inline", externalOAuth, true},
+		{"only oauth inline", externalSession, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := podTemplate(t, renderChart(t, "--set", tc.appSecrets, "--set", "app.db.password=before-value"))
+			after := podTemplate(t, renderChart(t, "--set", tc.appSecrets, "--set", "app.db.password=after-value"))
+			if changed := before != after; changed != tc.hashed {
+				t.Errorf("a database password change altered the pod template: %t, want %t:\n%s\n%s", changed, tc.hashed, before, after)
+			}
+		})
+	}
+}
+
 // The ConfigMap and Secrets carry the chart version in their labels. A new chart
 // version that changes neither the image nor a setting must not restart pods.
 func TestHelmChartKeepsThePodsWhenOnlyTheChartVersionChanges(t *testing.T) {
