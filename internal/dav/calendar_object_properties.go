@@ -11,7 +11,8 @@ import (
 // 7986 §5.3) to naming something, as a component's is, and its LAST-MODIFIED
 // (§5.4) to the UTC DATE-TIME within the date limits a component's is held
 // to; every inline binary value in the object to validInlineBinary, every
-// duration to ical.ValidDuration, and every event's or task's end to
+// duration to ical.ValidDuration, every EXDATE and RDATE to
+// uniformDateList, and every event's or task's end to
 // submittedEndMatchesStart. COPY/MOVE of stored objects is not held to any of
 // these: an object stored before they applied must stay copyable and movable,
 // and every reader goes on reading it as it did.
@@ -21,7 +22,7 @@ func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
 			return true
 		}
 		for _, property := range node.properties {
-			if !validInlineBinary(property) || !strictDurations(node, property) {
+			if !validInlineBinary(property) || !strictDurations(node, property) || !uniformDateList(property) {
 				return true
 			}
 		}
@@ -47,6 +48,25 @@ func validateSubmittedCalendarProperties(root *icalNode) *calendarObjectFault {
 		}
 	}
 	return nil
+}
+
+// uniformDateList reports whether property, when it is an EXDATE or RDATE,
+// holds only DATEs or only values that are not: RFC 5545 §3.8.5.1 and §3.8.5.2
+// give the whole list one value type. A TZID qualifies no DATE (§3.2.19), so
+// tzidRewriteEdits could not correct one on a list holding both.
+func uniformDateList(property icalProperty) bool {
+	if property.name != "EXDATE" && property.name != "RDATE" {
+		return true
+	}
+	hasDate, hasOther := false, false
+	for value := range strings.SplitSeq(property.value, ",") {
+		if form, ok := parseICalDateForm(strings.TrimSpace(value)); ok && form == icalDateOnly {
+			hasDate = true
+		} else {
+			hasOther = true
+		}
+	}
+	return !hasDate || !hasOther
 }
 
 // submittedEndMatchesStart reports whether node's DTEND, for a VEVENT, or DUE,

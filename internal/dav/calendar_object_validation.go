@@ -77,7 +77,9 @@ func validateCalendarObjectReadAs(raw string, cal *store.CalendarAccess, reading
 		return nil, forbiddenFault(conditionMaxResourceSize)
 	}
 	stored := raw
-	raw = ical.TrimByteOrderMark(raw)
+	// Dropped here, and not only by UnfoldLines, so the edits a submitted
+	// object is stored with find its lines where they are in raw.
+	raw = ical.TrimLeading(raw)
 
 	if pool == nil {
 		pool = ical.NewRequestWork(nil, ical.ObjectWorkBudget)
@@ -106,7 +108,7 @@ func validateCalendarObjectReadAs(raw string, cal *store.CalendarAccess, reading
 }
 
 // calendarBody is a calendar object's octets as validation reads them: raw
-// less its byte order mark, stored as the store holds it, lines raw's
+// as ical.TrimLeading leaves it, stored as the store holds it, lines raw's
 // unfolded content lines, and readLines those lines as the stored body will
 // read.
 type calendarBody struct {
