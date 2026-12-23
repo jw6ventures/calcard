@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -74,10 +75,21 @@ func validateCardFilter(filter *cardFilter) error {
 
 var supportedCardDAVFilterParams = nameSet("TYPE", "VALUE", "PREF", "LANGUAGE", "ALTID", "PID", "MEDIATYPE", "CALSCALE", "SORT-AS", "GEO", "TZ")
 
-func parseVCardProperties(raw string) []vcardProperty {
+// vcardParseCheckInterval is how many content lines, or parameters of one
+// line, are parsed between looks at the request context.
+const vcardParseCheckInterval = 256
+
+// parseVCardProperties reads the properties a card filter is judged against,
+// stopping with the context's error once ctx ends.
+func parseVCardProperties(ctx context.Context, raw string) ([]vcardProperty, error) {
 	lines := vcard.ContentLines(raw)
 	props := make([]vcardProperty, 0, len(lines))
-	for _, text := range lines {
+	for i, text := range lines {
+		if i%vcardParseCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		text = strings.TrimSpace(text)
 		if isVCardEnvelope(text) {
 			continue
@@ -86,22 +98,37 @@ func parseVCardProperties(raw string) []vcardProperty {
 		if !ok {
 			continue
 		}
-		params := make(map[string][]string, len(line.Params))
-		for _, param := range line.Params {
-			key, _, hasValue := strings.Cut(param, "=")
-			name := strings.ToUpper(strings.TrimSpace(key))
-			if name == "" {
-				continue
-			}
-			if !hasValue { // vCard 2.1 bare parameter, kept as before
-				params[name] = append(params[name], "")
-			} else if _, seen := params[name]; !seen {
-				params[name] = line.ParamValues(name) // splits on quote-aware commas, unquotes
-			}
+		params, err := parseVCardParams(ctx, line.Params)
+		if err != nil {
+			return nil, err
 		}
 		props = append(props, vcardProperty{Name: vcardLineName(line), Params: params, Value: line.Value})
 	}
-	return props
+	return props, nil
+}
+
+// parseVCardParams collects a line's parameter values by upper-cased name, in
+// the order they were written.
+func parseVCardParams(ctx context.Context, segments []string) (map[string][]string, error) {
+	params := make(map[string][]string, len(segments))
+	for i, segment := range segments {
+		if i > 0 && i%vcardParseCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		key, list, hasValue := strings.Cut(segment, "=")
+		name := strings.ToUpper(strings.TrimSpace(key))
+		if name == "" {
+			continue
+		}
+		if !hasValue { // vCard 2.1 bare parameter
+			params[name] = append(params[name], "")
+			continue
+		}
+		params[name] = vcard.AppendParamValues(params[name], list)
+	}
+	return params, nil
 }
 
 // vcardPropertyBaseName returns the base property name stripping any group
@@ -198,14 +225,23 @@ func combineChecks(allOf bool, n int, check func(i int) bool) bool {
 	return allOf
 }
 
-func contactMatchesCardFilter(contact store.Contact, filter *cardFilter) bool {
+// contactMatchesCardFilter judges a card by filter. It fails with the context's
+// error once ctx ends, which leaves the card unjudged rather than unmatched.
+func contactMatchesCardFilter(ctx context.Context, contact store.Contact, filter *cardFilter) (bool, error) {
 	if filter == nil || len(filter.PropFilter) == 0 {
-		return true
+		return true, nil
 	}
-	props := parseVCardProperties(contact.RawVCard)
-	return combineChecks(filter.allOf, len(filter.PropFilter), func(i int) bool {
-		return matchesCardPropFilter(props, &filter.PropFilter[i])
+	props, err := parseVCardProperties(ctx, contact.RawVCard)
+	if err != nil {
+		return false, err
+	}
+	matched := combineChecks(filter.allOf, len(filter.PropFilter), func(i int) bool {
+		return ctx.Err() == nil && matchesCardPropFilter(props, &filter.PropFilter[i])
 	})
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return matched, nil
 }
 
 func matchesCardPropFilter(props []vcardProperty, filter *cardPropFilter) bool {
