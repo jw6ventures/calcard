@@ -141,10 +141,9 @@ func assertSameOffsets(t *testing.T, alias string, aliasLoc *time.Location, zone
 	}
 }
 
-// Each replica opens its own database pool and keeps its own rate-limit
-// buckets, so the startup line has to say so: a fleet's real connection count
-// and admitted rate are these numbers times the replica count.
-func TestPerReplicaLimitsStartupLine(t *testing.T) {
+// CalCard runs as a single instance, so the startup line states the limits it
+// enforces and says nothing of scaling them by a replica count.
+func TestLimitsStartupLine(t *testing.T) {
 	tests := []struct {
 		name string
 		cfg  func(*config.Config)
@@ -158,7 +157,7 @@ func TestPerReplicaLimitsStartupLine(t *testing.T) {
 				c.DB.ConnMaxLifetime = 30 * time.Minute
 				c.DAV.MaxBufferedBodyBytes = 64 << 20
 			},
-			want: []string{"per replica", "max open 25", "max idle 10", "conn max lifetime 30m0s",
+			want: []string{"max open 25", "max idle 10", "conn max lifetime 30m0s",
 				"DAV buffered request bodies 67108864 bytes",
 				"auth 5 req/s burst 10", "DAV and API 20 req/s burst 100", "per client IP"},
 		},
@@ -183,13 +182,18 @@ func TestPerReplicaLimitsStartupLine(t *testing.T) {
 			tt.cfg(cfg)
 
 			logger := &recordingLogger{}
-			logPerReplicaLimits(logger, cfg)
+			logLimits(logger, cfg)
 			if len(logger.entries) != 1 || logger.entries[0].level != jw6_utils.Info {
 				t.Fatalf("logged %#v, want one Info line", logger.entries)
 			}
 			for _, want := range tt.want {
 				if !strings.Contains(logger.entries[0].message, want) {
 					t.Errorf("startup line %q does not mention %q", logger.entries[0].message, want)
+				}
+			}
+			for _, unwanted := range []string{"replica", "fleet", "multiply"} {
+				if strings.Contains(logger.entries[0].message, unwanted) {
+					t.Errorf("startup line %q mentions %q", logger.entries[0].message, unwanted)
 				}
 			}
 		})

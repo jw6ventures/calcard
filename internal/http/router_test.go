@@ -943,7 +943,7 @@ func TestRateLimiterBucketsByTheClientNotAForwardedHeader(t *testing.T) {
 // The auth and DAV limiters take their rate and burst from the configuration,
 // each with a bucket of its own. The refill rate is far too slow to matter
 // within the test, so each route admits exactly its burst.
-// A rate of 0 turns a limiter off: a fleet that limits at its load balancer
+// A rate of 0 turns a limiter off: a deployment that limits at its load balancer
 // keeps CalCard's own buckets out of the way.
 func TestNewRouterTurnsOffALimiterWhoseRateIsZero(t *testing.T) {
 	db, _, err := sqlmock.New()
