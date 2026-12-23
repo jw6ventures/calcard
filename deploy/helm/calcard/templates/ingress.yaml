@@ -4,7 +4,9 @@
 {{- $ingressHost := .Values.ingress.host -}}
 {{- if not $ingressHost -}}
 {{- $url := required "app.baseUrl is required to derive ingress.host" .Values.app.baseUrl -}}
-{{- $ingressHost = regexReplaceAll "^(https?://)?([^/]+).*$" $url "$2" -}}
+{{- $hostAndPort := regexReplaceAll "^(https?://)?([^/]+).*$" $url "$2" -}}
+{{- /* Kubernetes refuses an Ingress host that carries a port. */ -}}
+{{- $ingressHost = regexReplaceAll ":[0-9]*$" $hostAndPort "" -}}
 {{- end -}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress

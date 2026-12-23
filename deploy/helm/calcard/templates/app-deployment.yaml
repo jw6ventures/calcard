@@ -20,6 +20,16 @@
 {{- /* Defaults match values.yaml. helm upgrade --reuse-values carries the
        previous release's values, whose chart may define no startupProbe. */ -}}
 {{- $startupProbe := default dict .Values.startupProbe -}}
+{{- /* The app reads its settings only at startup, so a changed ConfigMap or
+       Secret has to change the pod template for the pods to be replaced. Only
+       the data is hashed: the labels carry the chart version, which must not
+       restart pods on its own. Both Secrets share one hash so that a weak
+       database password is not hashed alone, where it could be guessed offline
+       by anyone able to read pods. Secrets named by an existingSecret value are
+       not rendered here, so their contents cannot be tracked. */ -}}
+{{- $config := include (print $.Template.BasePath "/configmap.yaml") . | fromYaml -}}
+{{- $appSecret := include (print $.Template.BasePath "/secret.yaml") . | fromYaml -}}
+{{- $generatedDBSecret := include (print $.Template.BasePath "/db-secret.yaml") . | fromYaml -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -46,6 +56,9 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
+      annotations:
+        checksum/config: {{ $config.data | toJson | sha256sum }}
+        checksum/secrets: {{ list $appSecret.stringData $generatedDBSecret.stringData | toJson | sha256sum }}
       labels:
         app.kubernetes.io/name: {{ $name }}
         app.kubernetes.io/instance: {{ .Release.Name }}
