@@ -52,29 +52,74 @@ func TestAlarmTimeRangeWorkIsLinearInTheAlarms(t *testing.T) {
 	}
 }
 
-// The properties §9.9 reads of an instance do not include its alarms, so a
-// property time-range costs the same however many the event carries.
-func TestPropertyTimeRangeDoesNotCopyAlarms(t *testing.T) {
-	// An occurrence runs through this range and ends after it.
-	filter := &calFilter{CompFilter: compFilter{Name: "VCALENDAR", CompFilter: []compFilter{{
-		Name: "VEVENT", PropFilter: []propFilter{{Name: "DTEND", TimeRange: &timeRange{Start: "20240601T100000Z", End: "20240601T103000Z"}}},
-	}}}}
-	allocations := func(alarms int) float64 {
-		root, err := parseICalendarObject(manyAlarmSeries(alarms))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The raw text carries no alarms, so only what is done with the
-		// parsed ones can differ.
-		matcher := newCalendarTimeRangeMatcher(manyAlarmSeries(0), root, floatingZone{})
-		return testing.AllocsPerRun(1, func() {
-			if matcherMatchesFilter(matcher, filter) {
-				t.Fatal("a DTEND matched a range none lies in")
-			}
-		})
+// matcherCarrying is a matcher over manyAlarmSeries(1) whose event also carries
+// extra before its DTSTART. The text its recurrence set is read from does not,
+// so only what is done with the parsed component can differ.
+func matcherCarrying(t *testing.T, extra []string) calendarTimeRangeMatcher {
+	t.Helper()
+	raw := manyAlarmSeries(1)
+	carrying := strings.Replace(raw, "DTSTART:", strings.Join(append(extra, "DTSTART:"), "\r\n"), 1)
+	root, err := parseICalendarObject(carrying)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if none, many := allocations(0), allocations(200); many > none+20 {
-		t.Errorf("200 alarms took %.0f allocations and none took %.0f, want the same", many, none)
+	return newCalendarTimeRangeMatcher(raw, root, floatingZone{})
+}
+
+// What a time-range test copies for an instance is the same however many
+// alarms the event carries, and however often it repeats a property the tests
+// read, which nothing refuses when it is stored.
+func TestInstanceCopiesDoNotGrowWithTheComponent(t *testing.T) {
+	filters := map[string]*calFilter{
+		"alarm range": alarmRangeFilter(betweenAlarms),
+		// An occurrence runs through this range and ends after it.
+		"DTEND range": {CompFilter: compFilter{Name: "VCALENDAR", CompFilter: []compFilter{{
+			Name: "VEVENT", PropFilter: []propFilter{{Name: "DTEND", TimeRange: &timeRange{Start: "20240601T100000Z", End: "20240601T103000Z"}}},
+		}}}},
+	}
+	carried := map[string][]string{
+		"attached components": slices.Repeat(componentLines("X-NOTE", "SUMMARY:x"), 200),
+		"repeated CREATED":    slices.Repeat([]string{"CREATED:20240101T000000Z"}, 200),
+		"repeated COMPLETED":  slices.Repeat([]string{"COMPLETED:20240101T000000Z"}, 200),
+	}
+	for filterName, filter := range filters {
+		allocations := func(extra []string) float64 {
+			matcher := matcherCarrying(t, extra)
+			return testing.AllocsPerRun(1, func() {
+				if matcherMatchesFilter(matcher, filter) {
+					t.Fatalf("%s matched a range nothing falls in", filterName)
+				}
+			})
+		}
+		plain := allocations(nil)
+		for name, extra := range carried {
+			// One property of each name is still copied for every instance.
+			if carrying := allocations(extra); carrying > 2*plain {
+				t.Errorf("%s: %s took %.0f allocations and none took %.0f, want no growth with their number", filterName, name, carrying, plain)
+			}
+		}
+	}
+}
+
+// Finding an instance's dates does not walk past every other line of the
+// component each time.
+func TestInstanceReadingsDoNotScanTheComponent(t *testing.T) {
+	skipUnderRace(t, "times are compared without the race detector, which multiplies every run")
+	skipShort(t, "timing comparison skipped in -short mode")
+	filter := alarmRangeFilter(betweenAlarms)
+	plain, carrying := matcherCarrying(t, nil), matcherCarrying(t, slices.Repeat([]string{"COMMENT:x"}, 50_000))
+	plainBest, carryingBest := time.Hour, time.Hour
+	for range linearScalingRuns {
+		started := time.Now()
+		matcherMatchesFilter(plain, filter)
+		plainBest = min(plainBest, time.Since(started))
+		started = time.Now()
+		matcherMatchesFilter(carrying, filter)
+		carryingBest = min(carryingBest, time.Since(started))
+	}
+	t.Logf("no comments took %v, 50,000 took %v", plainBest, carryingBest)
+	if carryingBest > 5*plainBest {
+		t.Errorf("50,000 comments took %v and none took %v, want about the same", carryingBest, plainBest)
 	}
 }
 

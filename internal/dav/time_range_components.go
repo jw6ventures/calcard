@@ -47,6 +47,7 @@ func (m calendarTimeRangeMatcher) eventEnd(node *icalNode, dtstart icalTimeValue
 	extent.Duration, extent.HasDuration = componentDuration(node, "DURATION")
 	if node.name == "VEVENT" && node.count("RECURRENCE-ID") > 0 && node.count("DTEND") == 0 && node.count("DURATION") == 0 {
 		if master := m.seriesMaster(node); master != nil {
+			master = m.timingComponent(master)
 			if start, ok := m.dateValue(master, "DTSTART", noShift); ok {
 				extent.InheritSeriesLength(start.isDate, m.occurrenceWindow(master, start))
 			}
