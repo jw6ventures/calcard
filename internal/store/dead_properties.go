@@ -97,6 +97,22 @@ ORDER BY resource_path, namespace_uri, local_name`
 	return result, rows.Err()
 }
 
+// deadPropertyCandidates and deadPropertyCandidatesPage are the parts the two
+// branches of deadPropertyPageQuery share: the selected properties of the path
+// p.path, each with its size, and the most of them a page can use.
+const (
+	deadPropertyCandidates = `
+		SELECT d.resource_path, d.namespace_uri, d.local_name,
+		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
+		FROM dav_dead_properties d
+		WHERE d.resource_path = p.path
+		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))`
+	deadPropertyCandidatesPage = `
+		ORDER BY d.namespace_uri, d.local_name
+		LIMIT $9::bigint + 1`
+)
+
 // deadPropertyPageQuery reads a page of the dead properties of the paths in
 // $1 whose (namespace, local name) pair is one of $2 and $3 zipped, or every
 // one when $4 is set, in order of their path's first position in $1, then
@@ -109,11 +125,16 @@ ORDER BY resource_path, namespace_uri, local_name`
 // read as truncated, and the rest are not read.
 //
 // Each path's rows are taken from the primary key in key order, at most $9
-// + 1 of them, so a page costs the database no more than that many rows a
-// path however many a resource stores. Sizes come from the stored values'
-// headers, and values are fetched by joining the chosen rows back to the
-// table, so no value is carried through the windows that size and count
-// them.
+// + 1 of them, so a page of every property costs the database no more than
+// that many rows a path however many a resource stores. The cursor's path and
+// the later ones are read by separate branches, so that the cursor bounds the
+// primary key range by itself: ORed with the path's position in a single
+// branch, it would only filter, and each page would read again every property
+// the pages before it returned.
+//
+// Sizes come from the stored values' headers, and values are fetched by
+// joining the chosen rows back to the table, so no value is carried through
+// the windows that size and count them.
 //
 // Every comparison with $5, $6 and $9 casts them to bigint: PostgreSQL types
 // a parameter from its first use, and a bare `$5 <= 0` would make it int4,
@@ -128,15 +149,11 @@ WITH paths AS (
 	SELECT p.ord, d.resource_path, d.namespace_uri, d.local_name, d.size
 	FROM paths p
 	CROSS JOIN LATERAL (
-		SELECT d.resource_path, d.namespace_uri, d.local_name,
-		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
-		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
-		FROM dav_dead_properties d
-		WHERE d.resource_path = p.path
-		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))
-		  AND (p.ord > $6::bigint OR (d.namespace_uri, d.local_name) > ($7::text, $8::text))
-		ORDER BY d.namespace_uri, d.local_name
-		LIMIT $9::bigint + 1
+		(` + deadPropertyCandidates + `
+		  AND p.ord = $6::bigint AND (d.namespace_uri, d.local_name) > ($7::text, $8::text)` + deadPropertyCandidatesPage + `)
+		UNION ALL
+		(` + deadPropertyCandidates + `
+		  AND p.ord > $6::bigint` + deadPropertyCandidatesPage + `)
 	) d
 	WHERE p.ord >= $6::bigint
 	ORDER BY p.ord, d.namespace_uri, d.local_name
