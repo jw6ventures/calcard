@@ -901,8 +901,8 @@ func TestPostgres_CalendarCollectionTransferPreservesDestinationLockTree(t *test
 				DestinationSlug: destinationSlug, ExpectedDestination: CalendarCollectionState{Exists: true, ID: destination.ID, CTag: destination.CTag},
 				DestinationStatePath: destinationRoot, DestinationLockPath: destinationRoot,
 				Members: []CalendarCollectionMember{{
-					ID: sourceResult.Event.ID, UID: "source", ResourceName: "member", RawICAL: sourceRaw,
-					ETag: "source-etag", NewETag: "copied-etag",
+					ID: sourceResult.Event.ID, UID: "source", ResourceName: "member", BodyHash: HashCalendarBody(sourceRaw),
+					ETag: "source-etag", NewETag: "copied-etag", Metadata: bodyMetadata(sourceRaw),
 				}},
 				LockPreconditions: preconditions,
 			})
@@ -972,7 +972,10 @@ func TestPostgres_CalendarCollectionTransferHonoursLocksBelowTheCollections(t *t
 					Operation: tt.operation, Depth: "infinity", Overwrite: true, SourceID: sourceID,
 					ExpectedSourceCTag: source.CTag, SourceStatePath: calendarCollectionStatePath(sourceID),
 					DestinationOwnerID: userID, DestinationSlug: "lock-null-destination",
-					Members: []CalendarCollectionMember{{ID: seeded.Event.ID, UID: "member", ResourceName: "member", RawICAL: raw, ETag: "member-etag", NewETag: "copied-etag"}},
+					Members: []CalendarCollectionMember{{ID: seeded.Event.ID, UID: "member", ResourceName: "member", BodyHash: HashCalendarBody(raw), ETag: "member-etag", NewETag: "copied-etag", Metadata: bodyMetadata(raw)}},
+				}
+				if tt.operation == CalendarCollectionDelete {
+					transfer.Members[0].BodyHash = CalendarBodyHash{}
 				}
 				lockedRoot := transfer.SourceStatePath
 				if tt.destination {
@@ -1118,8 +1121,8 @@ func TestPostgres_CalendarCollectionCopyRollsBackCreatedCollectionAndMembers(t *
 	members := make([]CalendarCollectionMember, 0, len(events))
 	for _, event := range events {
 		members = append(members, CalendarCollectionMember{
-			ID: event.ID, UID: event.UID, ResourceName: event.ResourceName, RawICAL: event.RawICAL, ETag: event.ETag,
-			NewETag: "copy-" + event.ETag,
+			ID: event.ID, UID: event.UID, ResourceName: event.ResourceName, BodyHash: HashCalendarBody(event.RawICAL), ETag: event.ETag,
+			NewETag: "copy-" + event.ETag, Metadata: bodyMetadata(event.RawICAL),
 		})
 	}
 	sourcePath := calendarCollectionStatePath(sourceID)
@@ -1221,7 +1224,7 @@ FOR EACH ROW EXECUTE FUNCTION reject_calendar_delete()`, sourceID)
 		ExpectedSourceCTag: source.CTag,
 		SourceStatePath:    sourcePath,
 		Members: []CalendarCollectionMember{{
-			ID: seeded.Event.ID, UID: "member", ResourceName: "member", RawICAL: raw, ETag: "member-etag",
+			ID: seeded.Event.ID, UID: "member", ResourceName: "member", ETag: "member-etag",
 		}},
 	})
 	if err == nil {

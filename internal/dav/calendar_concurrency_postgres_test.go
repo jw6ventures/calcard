@@ -531,8 +531,8 @@ type calendarListMutation struct {
 	done       bool
 }
 
-func (r *calendarListMutation) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
-	events, err := r.EventRepository.ListForCalendar(ctx, calendarID)
+func (r *calendarListMutation) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	events, err := r.EventRepository.ListMetadataForCalendarPageAfter(ctx, calendarID, afterID, limit, filter)
 	if err == nil && calendarID == r.calendarID && !r.done {
 		r.done = true
 		if err := r.mutate(); err != nil {

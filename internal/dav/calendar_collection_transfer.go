@@ -107,42 +107,9 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	members, failures, preflight, err := h.preflightCalendarCollectionMembers(r, user, source, depth, operation)
-	if err != nil {
-		writeServerFailure(w, err, "failed to load source calendar members")
-		return
-	}
-	if len(failures) != 0 {
-		writeCalendarCollectionMemberFailures(w, failures)
-		return
-	}
 	lockPaths := []string{destinationPath, path.Dir(destinationPath)}
-	var replacedRoots []string
-	if destination != nil {
-		destinationMembers, err := h.store.Events.ListForCalendar(r.Context(), destination.ID)
-		if err != nil {
-			writeServerFailure(w, err, "failed to load destination calendar members")
-			return
-		}
-		for i := range destinationMembers {
-			lockPaths = append(lockPaths, calendarMemberLockPath(destinationPath, eventResourceName(destinationMembers[i])))
-		}
-		replacedRoots = append(replacedRoots, calendarCollectionResourcePath(destination.ID))
-	}
 	if operation == store.CalendarCollectionMove {
 		lockPaths = append(lockPaths, sourcePath, path.Dir(sourcePath))
-		for i := range members {
-			lockPaths = append(lockPaths, calendarMemberLockPath(sourcePath, members[i].ResourceName))
-		}
-		replacedRoots = append(replacedRoots, calendarCollectionResourcePath(source.ID))
-	}
-	for _, root := range replacedRoots {
-		lockedBelow, err := h.lockedPathsBelow(r.Context(), root)
-		if err != nil {
-			writeResolutionError(w, err, "failed to verify lock state")
-			return
-		}
-		lockPaths = append(lockPaths, lockedBelow...)
 	}
 	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
 		return
@@ -151,7 +118,46 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-
+	var sourceMembers []store.Event
+	if operation == store.CalendarCollectionMove || depth != "0" {
+		sourceMembers, err = h.store.ListCalendarMemberMetadata(r.Context(), source.ID)
+		if err != nil {
+			writeServerFailure(w, err, "failed to load source calendar members")
+			return
+		}
+	}
+	var removed []removedCalendarMembers
+	if destination != nil {
+		destinationMembers, err := h.store.ListCalendarMemberMetadata(r.Context(), destination.ID)
+		if err != nil {
+			writeServerFailure(w, err, "failed to load destination calendar members")
+			return
+		}
+		removed = append(removed, removedCalendarMembers{calendarID: destination.ID, requestPath: destinationPath, members: destinationMembers})
+	}
+	if operation == store.CalendarCollectionMove {
+		removed = append(removed, removedCalendarMembers{calendarID: source.ID, requestPath: sourcePath, members: sourceMembers})
+	}
+	if len(removed) != 0 {
+		memberPaths, err := h.removedMemberLockPaths(r.Context(), removed)
+		if err != nil {
+			writeResolutionError(w, err, "failed to verify lock state")
+			return
+		}
+		lockPaths = append(lockPaths, memberPaths...)
+		if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
+			return
+		}
+	}
+	members, failures, preflight, err := h.preflightCalendarCollectionMembers(r.Context(), user, source, sourceMembers, operation)
+	if err != nil {
+		writeServerFailure(w, err, "failed to load source calendar members")
+		return
+	}
+	if len(failures) != 0 {
+		writeCalendarCollectionMemberFailures(w, failures)
+		return
+	}
 	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, lockPaths...)
 	if !ok {
 		return
@@ -317,6 +323,32 @@ func (f calendarCollectionMemberFailures) Error() string {
 	return fmt.Sprintf("%d calendar collection members cannot be transferred", len(f))
 }
 
+// removedCalendarMembers is a collection whose members a transfer removes from
+// requestPath, the path the request named it by.
+type removedCalendarMembers struct {
+	calendarID  int64
+	requestPath string
+	members     []store.Event
+}
+
+// removedMemberLockPaths lists the paths below the removed collections whose
+// locks the transfer needs the tokens of: each member's, and each lock's own,
+// a lock-null resource having no member to be found by.
+func (h *DavServer) removedMemberLockPaths(ctx context.Context, removed []removedCalendarMembers) ([]string, error) {
+	var lockPaths []string
+	for _, collection := range removed {
+		for i := range collection.members {
+			lockPaths = append(lockPaths, calendarMemberLockPath(collection.requestPath, eventResourceName(collection.members[i])))
+		}
+		lockedBelow, err := h.lockedPathsBelow(ctx, calendarCollectionResourcePath(collection.calendarID))
+		if err != nil {
+			return nil, err
+		}
+		lockPaths = append(lockPaths, lockedBelow...)
+	}
+	return lockPaths, nil
+}
+
 // calendarCollectionPreflight checks source's members for a transfer of them
 // as preflightCalendarCollectionMembers checked the ones it read.
 type calendarCollectionPreflight struct {
@@ -326,25 +358,33 @@ type calendarCollectionPreflight struct {
 	// collectionACL is the source's own ACL as the preflight read it, which
 	// the transfer's ACL guard holds in place.
 	collectionACL []store.ACLEntry
+	// bodyBatchBytes bounds the stored bodies one read holds.
+	bodyBatchBytes int
+	// textBytes is how much summary, description and location text the checked
+	// members carry, at most maxTransferTextBytes.
+	textBytes int
 }
 
-func (h *DavServer) preflightCalendarCollectionMembers(r *http.Request, user *store.User, source *store.CalendarAccess, depth string, operation store.CalendarCollectionTransferOperation) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, *calendarCollectionPreflight, error) {
-	preflight := &calendarCollectionPreflight{user: user, source: source, operation: operation}
-	if depth == "0" && operation == store.CalendarCollectionCopy {
-		return nil, nil, preflight, nil
-	}
-	events, err := h.store.Events.ListForCalendar(r.Context(), source.ID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
+// maxTransferTextBytes bounds the member text a transfer holds from its
+// preflight to its write. Members past it leave their text for the store to
+// read back from their bodies.
+const maxTransferTextBytes = 4 << 20
+
+// preflightCalendarCollectionMembers checks events, source's members read
+// without their bodies, as members of the transfer.
+func (h *DavServer) preflightCalendarCollectionMembers(ctx context.Context, user *store.User, source *store.CalendarAccess, events []store.Event, operation store.CalendarCollectionTransferOperation) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, *calendarCollectionPreflight, error) {
+	preflight := &calendarCollectionPreflight{user: user, source: source, operation: operation, bodyBatchBytes: h.reportBodyBatchBytes()}
 	var entries map[string][]store.ACLEntry
 	if operation == store.CalendarCollectionCopy {
-		if entries, err = h.prefetchMemberACLEntries(r.Context(), user, calendarCollectionResourcePath(source.ID), memberNames(events, eventResourceName)); err != nil {
+		var err error
+		if entries, err = h.prefetchMemberACLEntries(ctx, user, calendarCollectionResourcePath(source.ID), memberNames(events, eventResourceName)); err != nil {
 			return nil, nil, nil, err
 		}
 		preflight.collectionACL = entries[calendarCollectionResourcePath(source.ID)]
 	}
-	members, failures, err := preflight.check(r.Context(), events, entries)
+	members, failures, err := preflight.check(ctx, events, entries, func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
+		return h.store.Events.ReadBodies(ctx, source.ID, ids, maxBytes)
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -354,7 +394,7 @@ func (h *DavServer) preflightCalendarCollectionMembers(r *http.Request, user *st
 // revalidate is the transfer's RevalidateMembers: it checks the members that
 // changed after the preflight read them, under the transfer's locks, against
 // the ACL entries the transaction read at their paths.
-func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []store.Event, memberACL []store.ACLEntry) ([]store.CalendarCollectionMember, error) {
+func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []store.Event, memberACL []store.ACLEntry, readBodies store.CalendarBodyReader) ([]store.CalendarCollectionMember, error) {
 	var entries map[string][]store.ACLEntry
 	if p.operation == store.CalendarCollectionCopy {
 		entries = map[string][]store.ACLEntry{calendarCollectionResourcePath(p.source.ID): p.collectionACL}
@@ -365,7 +405,7 @@ func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []
 			acl.SortEntries(entries[resourcePath])
 		}
 	}
-	members, failures, err := p.check(ctx, changed, entries)
+	members, failures, err := p.check(ctx, changed, entries, readBodies)
 	if err != nil {
 		return nil, err
 	}
@@ -379,56 +419,123 @@ func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []
 // privilege on each from entries, the ACL stored at the source and at each
 // event's path. A member with no URL of its own goes with the collection on
 // the collection's terms (calendarCollectionTransferDecision), under its
-// stored name unchanged.
-func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.Event, entries map[string][]store.ACLEntry) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, error) {
-	source := p.source
+// stored name unchanged. Bodies are read a bounded batch at a time, and only
+// their hashes kept. A member deleted or renamed since events was read is left
+// out: entries does not decide it, and the store hands whatever is stored in
+// its place to revalidate.
+func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.Event, entries map[string][]store.ACLEntry, readBodies store.CalendarBodyReader) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, error) {
 	// One pool serves every member this check reads, so the recurrence and
 	// observance work of the whole collection is bounded, not each member's
 	// alone.
 	pool := ical.NewRequestWork(ctx, transferWorkBudget(len(events)))
-	var readDecider *batchedObjectACLDecider
-	policy := calendarMemberPolicy(source)
-	if p.operation == store.CalendarCollectionCopy {
-		readDecider = newBatchedObjectACLDecider(p.user, source.UserID, calendarCollectionResourcePath(source.ID), entries)
-	}
-	members := make([]store.CalendarCollectionMember, 0, len(events))
-	var failures []calendarCollectionMemberFailure
-	for i := range events {
-		if err := ctx.Err(); err != nil {
+	readable, failures := p.readableMembers(events, entries)
+	members := make([]store.CalendarCollectionMember, 0, len(readable))
+	for len(readable) > 0 {
+		ids := make([]int64, min(len(readable), multistatusPageSize))
+		for i := range ids {
+			ids[i] = readable[i].ID
+		}
+		bodies, err := readBodies(ctx, ids, p.bodyBatchBytes)
+		if err != nil {
 			return nil, nil, err
 		}
-		event := &events[i]
-		if p.operation == store.CalendarCollectionCopy {
-			if calendarCollectionTransferDecision(policy, eventResourceName(*event), "read", readDecider) != memberAccessGranted {
-				failures = append(failures, calendarCollectionMemberFailure{
-					href: calendarObjectConflictHref(source.ID, event), fault: &calendarObjectFault{status: http.StatusNotFound},
-				})
+		if bodies.Read < 1 || bodies.Read > len(ids) {
+			return nil, nil, fmt.Errorf("member body read settled %d of %d members", bodies.Read, len(ids))
+		}
+		for i := range bodies.Members {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			event := &bodies.Members[i].Row
+			if eventResourceName(*event) != eventResourceName(readable[bodies.Members[i].Ref]) {
 				continue
 			}
+			member, fault := p.checkBody(event, pool)
+			if fault != nil {
+				failures = append(failures, calendarCollectionMemberFailure{href: calendarObjectConflictHref(p.source.ID, event), fault: fault})
+				continue
+			}
+			members = append(members, member)
 		}
-		validated, fault := validateTransferredCalendarObject(event.RawICAL, source, pool)
-		if fault != nil && pool.Exhausted() {
+		readable = readable[bodies.Read:]
+	}
+	return members, failures, nil
+}
+
+// readableMembers splits events into those the transfer may read and a failure
+// for each a COPY may not. A MOVE needs no read privilege on its members.
+func (p *calendarCollectionPreflight) readableMembers(events []store.Event, entries map[string][]store.ACLEntry) ([]store.Event, []calendarCollectionMemberFailure) {
+	if p.operation != store.CalendarCollectionCopy {
+		return events, nil
+	}
+	policy := calendarMemberPolicy(p.source)
+	decider := newBatchedObjectACLDecider(p.user, p.source.UserID, calendarCollectionResourcePath(p.source.ID), entries)
+	readable := make([]store.Event, 0, len(events))
+	var failures []calendarCollectionMemberFailure
+	for i := range events {
+		if calendarCollectionTransferDecision(policy, eventResourceName(events[i]), "read", decider) != memberAccessGranted {
+			failures = append(failures, calendarCollectionMemberFailure{
+				href: calendarObjectConflictHref(p.source.ID, &events[i]), fault: &calendarObjectFault{status: http.StatusNotFound},
+			})
+			continue
+		}
+		readable = append(readable, events[i])
+	}
+	return readable, failures
+}
+
+// checkBody validates event's body and returns it as a member that retains
+// none of the body.
+func (p *calendarCollectionPreflight) checkBody(event *store.Event, pool *ical.RequestWork) (store.CalendarCollectionMember, *calendarObjectFault) {
+	validated, fault := validateTransferredCalendarObject(event.RawICAL, p.source, pool)
+	if fault != nil {
+		if pool.Exhausted() {
 			// A member refused once the transfer's work ran out was not
 			// shown invalid; it is one this transfer cannot afford to
 			// validate, which max-instances names.
 			fault = forbiddenFault(conditionMaxInstances)
 		}
-		if fault != nil {
-			failures = append(failures, calendarCollectionMemberFailure{href: calendarObjectConflictHref(source.ID, event), fault: fault})
-			continue
-		}
-		// A COPY is a new resource with an ETag of its own; a MOVE keeps the
-		// member's.
-		newETag := ""
-		if p.operation == store.CalendarCollectionCopy {
-			newETag = newCopyETag(event.RawICAL, source.ID)
-		}
-		members = append(members, store.CalendarCollectionMember{
-			ID: event.ID, UID: event.UID, ResourceName: eventResourceName(*event),
-			RawICAL: event.RawICAL, ETag: event.ETag, NewETag: newETag, Metadata: &validated.Analysis.Metadata,
-		})
+		return store.CalendarCollectionMember{}, fault
 	}
-	return members, failures, nil
+	member := store.CalendarCollectionMember{
+		ID: event.ID, UID: event.UID, ResourceName: eventResourceName(*event),
+		BodyHash: store.HashCalendarBody(event.RawICAL), ETag: event.ETag,
+	}
+	member.Metadata, member.TextOmitted = p.retainedMetadata(validated.Analysis.Metadata)
+	// A COPY is a new resource with an ETag of its own; a MOVE keeps the
+	// member's.
+	if p.operation == store.CalendarCollectionCopy {
+		member.NewETag = newCopyETag(event.RawICAL, p.source.ID)
+	}
+	return member, nil
+}
+
+// retainedMetadata returns metadata without references into the body it was
+// read from, and without its text, reporting so, when that would pass
+// maxTransferTextBytes.
+func (p *calendarCollectionPreflight) retainedMetadata(metadata store.EventWriteMetadata) (retained *store.EventWriteMetadata, textOmitted bool) {
+	text := []**string{&metadata.Summary, &metadata.Description, &metadata.Location}
+	size := 0
+	for _, value := range text {
+		if *value != nil {
+			size += len(**value)
+		}
+	}
+	textOmitted = p.textBytes+size > maxTransferTextBytes
+	if !textOmitted {
+		p.textBytes += size
+	}
+	for _, value := range text {
+		switch {
+		case textOmitted:
+			*value = nil
+		case *value != nil:
+			// The text may be a substring of the body, which it would keep in
+			// memory.
+			*value = stringPtr(strings.Clone(**value))
+		}
+	}
+	return &metadata, textOmitted
 }
 
 // writeCalendarCollectionMemberFailures reports a preflight that found members

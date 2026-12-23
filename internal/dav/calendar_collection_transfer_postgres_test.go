@@ -722,8 +722,8 @@ type calendarListChurn struct {
 	added      int
 }
 
-func (r *calendarListChurn) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
-	events, err := r.EventRepository.ListForCalendar(ctx, calendarID)
+func (r *calendarListChurn) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	events, err := r.EventRepository.ListMetadataForCalendarPageAfter(ctx, calendarID, afterID, limit, filter)
 	if err == nil && calendarID == r.calendarID {
 		r.added++
 		if err := r.add(r.added); err != nil {

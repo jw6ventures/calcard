@@ -3684,16 +3684,8 @@ func parseICalFields(raw string) (summary, description, location *string, dtstar
 	if component == nil {
 		return nil, nil, nil, nil, nil, false
 	}
+	summary, description, location = componentText(component)
 	times := icalpkg.NewObjectTimes(icalpkg.UnfoldLines(raw), nil, nil)
-	if property, ok := icalpkg.ComponentProperty(component, "SUMMARY"); ok {
-		summary = util.StrPtr(icalpkg.UnescapeText(property.Value))
-	}
-	if property, ok := icalpkg.ComponentProperty(component, "DESCRIPTION"); ok {
-		description = util.StrPtr(icalpkg.UnescapeText(property.Value))
-	}
-	if property, ok := icalpkg.ComponentProperty(component, "LOCATION"); ok {
-		location = util.StrPtr(icalpkg.UnescapeText(property.Value))
-	}
 	if property, ok := icalpkg.ComponentProperty(component, "DTSTART"); ok {
 		if parsed, ok := times.ResolvePropertyTime(property.KeyPart, property.Value); ok {
 			dtstart = &parsed
@@ -3708,6 +3700,26 @@ func parseICalFields(raw string) (summary, description, location *string, dtstar
 	_, hasDuration := icalpkg.ComponentProperty(component, "DURATION")
 	dtend = icalpkg.StoredEventEnd(dtstart, allDay, dtend, hasDuration)
 	return summary, description, location, dtstart, dtend, allDay
+}
+
+// parseICalText reads the text columns parseICalFields reads, and no others.
+func parseICalText(raw string) (summary, description, location *string) {
+	component := icalpkg.PrimaryVEventComponent(raw)
+	if component == nil {
+		return nil, nil, nil
+	}
+	return componentText(component)
+}
+
+func componentText(component *icalpkg.Component) (summary, description, location *string) {
+	text := func(name string) *string {
+		property, ok := icalpkg.ComponentProperty(component, name)
+		if !ok {
+			return nil
+		}
+		return util.StrPtr(icalpkg.UnescapeText(property.Value))
+	}
+	return text("SUMMARY"), text("DESCRIPTION"), text("LOCATION")
 }
 
 // recurrenceBoundsFromICal computes the recurrence_start and recurrence_until
