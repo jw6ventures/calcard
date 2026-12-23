@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/auth"
+	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -156,6 +158,94 @@ func TestPostgres_InheritedACLListingStaysWithinItsMemoryBudget(t *testing.T) {
 	// octets of the buffers the answer is written through.
 	if allocated := after.Mallocs - before.Mallocs; allocated > members*aces {
 		t.Errorf("PROPFIND made %d allocations listing %d ACEs on each of %d members, want at most one per listed ACE", allocated, aces, members)
+	}
+}
+
+// multistatusLimit is a configuration with the multistatus byte ceiling set.
+func multistatusLimit(maxBytes int) *config.Config {
+	cfg := &config.Config{}
+	cfg.DAV.MaxMultistatusBytes = maxBytes
+	return cfg
+}
+
+// leadingReadRecorder records the most entries a read of members' ACLs
+// returned.
+type leadingReadRecorder struct {
+	store.ACLRepository
+	reads, most int
+}
+
+func (r *leadingReadRecorder) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	leading, err := r.ACLRepository.ListByLeadingResources(ctx, paths, maxEntries)
+	r.reads++
+	r.most = max(r.most, len(leading.Entries))
+	return leading, err
+}
+
+// Members that each store an ACL at the entry limit are read a bounded number
+// of entries at a time, for the owner and a sharee, by PROPFIND and REPORT.
+// An answer they fit lists every entry. One they do not is refused without
+// reading, or building, the ACLs of the members past the byte ceiling.
+func TestPostgres_MembersOwnLargeACLsAreReadAndBuiltInBounds(t *testing.T) {
+	const members, aces = 60, maxACLEntries
+	f := newIdentityFixture(t)
+	grants := []store.ACLEntry{
+		{ResourcePath: f.calendarPath, PrincipalHref: f.shareeHref, IsGrant: true, Privilege: "read"},
+		{ResourcePath: f.calendarPath, PrincipalHref: f.shareeHref, IsGrant: true, Privilege: "read-acl"},
+	}
+	if err := f.database.ACLEntries.SetACL(t.Context(), f.calendarPath, grants); err != nil {
+		t.Fatal(err)
+	}
+	for i := range members {
+		name := fmt.Sprintf("m%d", i)
+		f.putEvent(f.calendarPath+"/"+name+".ics", name)
+		if err := f.database.ACLEntries.SetACL(t.Context(), f.calendarPath+"/"+name, distinctEntries(f.calendarPath+"/"+name, aces)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const query = `<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:acl/></d:prop><c:filter><c:comp-filter name="VCALENDAR"/></c:filter></c:calendar-query>`
+
+	for _, tc := range []struct {
+		name, method, body string
+		user               *store.User
+	}{
+		{"owner PROPFIND", "PROPFIND", propfindACLBody, f.owner},
+		{"sharee PROPFIND", "PROPFIND", propfindACLBody, f.sharee},
+		{"owner REPORT", "REPORT", query, f.owner},
+		{"sharee REPORT", "REPORT", query, f.sharee},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := func(maxBytes int) (*httptest.ResponseRecorder, *leadingReadRecorder, uint64) {
+				counted := *f.database
+				reads := &leadingReadRecorder{ACLRepository: f.database.ACLEntries}
+				counted.ACLEntries = reads
+				f.handler = NewDavServer(Options{Store: &counted, Config: multistatusLimit(maxBytes)})
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				rr := f.do(tc.user, tc.method, f.calendarPath+"/", tc.body, "Depth", "1")
+				runtime.ReadMemStats(&after)
+				return rr, reads, after.Mallocs - before.Mallocs
+			}
+			rr, reads, whole := list(defaultMaxMultistatusBytes)
+			if rr.Code != http.StatusMultiStatus {
+				t.Fatalf("listing = %d: %.300s", rr.Code, rr.Body.String())
+			}
+			if got := strings.Count(rr.Body.String(), "/dav/principals/1000"); got != members*aces {
+				t.Errorf("listing names %d entries, want %d", got, members*aces)
+			}
+			if reads.most > maxACLEntriesPerRead || reads.reads < 2 {
+				t.Errorf("%d reads of at most %d entries, want several of at most %d", reads.reads, reads.most, maxACLEntriesPerRead)
+			}
+			// A ceiling two members' ACLs pass.
+			rr, _, refused := list(300 << 10)
+			if rr.Code != http.StatusInsufficientStorage {
+				t.Errorf("listing past the ceiling = %d, want 507: %.300s", rr.Code, rr.Body.String())
+			}
+			// Deciding the sharee's reads takes every member's ACL.
+			if refused > whole*2/3 {
+				t.Errorf("refused listing made %d allocations, the whole one %d", refused, whole)
+			}
+		})
 	}
 }
 
@@ -306,5 +396,50 @@ func TestPostgres_PaddedCalendarNameIsAuthorizedByItsOwnACL(t *testing.T) {
 	}
 	if rr := f.do(f.sharee, "PROPFIND", "/dav/calendars/Team%20/", "", "Depth", "0"); rr.Code != http.StatusMultiStatus {
 		t.Errorf("PROPFIND of the shared calendar = %d, want 207: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// A name written with surrounding white space whose trimmed name a collection
+// already takes is neither that collection nor one that can be created: every
+// method says so, whichever home the collection is in, and nothing is locked.
+func TestPostgres_PaddedNameOfAnExistingCollectionCannotBeLockedOrCreated(t *testing.T) {
+	for _, tc := range []struct {
+		home, create string
+		created      int
+	}{
+		{addressBookPrefix, "MKCOL", http.StatusMethodNotAllowed},
+		{calendarPrefix, "MKCALENDAR", http.StatusConflict},
+	} {
+		t.Run(tc.create, func(t *testing.T) {
+			f := newIdentityFixture(t)
+			if rr := f.do(f.owner, tc.create, tc.home+"/Team/", ""); rr.Code != http.StatusCreated {
+				t.Fatalf("%s = %d: %s", tc.create, rr.Code, rr.Body.String())
+			}
+			for _, padded := range []string{"Team%20", "%20Team"} {
+				target := tc.home + "/" + padded + "/"
+				if rr := f.do(f.owner, "LOCK", target, identityLockBody, "Depth", "0"); rr.Code != http.StatusNotFound {
+					t.Errorf("LOCK %s = %d, want 404: %s", target, rr.Code, rr.Body.String())
+				}
+				if rr := f.do(f.owner, tc.create, target, ""); rr.Code != tc.created {
+					t.Errorf("%s %s = %d, want %d: %s", tc.create, target, rr.Code, tc.created, rr.Body.String())
+				}
+				if allow := f.do(f.owner, http.MethodOptions, target, "").Header().Get("Allow"); strings.Contains(allow, "MKCOL") {
+					t.Errorf("OPTIONS %s allows %s, want no MKCOL", target, allow)
+				}
+			}
+			if locks, err := f.database.Locks.ListByResourcePrefix(t.Context(), tc.home); err != nil || len(locks) != 0 {
+				t.Errorf("refused LOCKs left %d locks, %v", len(locks), err)
+			}
+			// Another user, to whom the name is free, still locks and takes it.
+			target := tc.home + "/Team%20/"
+			if tc.home == addressBookPrefix {
+				if allow := f.do(f.stranger, http.MethodOptions, target, "").Header().Get("Allow"); !strings.Contains(allow, "MKCOL") {
+					t.Errorf("OPTIONS where the name is free allows %s, want MKCOL", allow)
+				}
+			}
+			if rr := f.do(f.stranger, "LOCK", target, identityLockBody, "Depth", "0"); rr.Code != http.StatusCreated {
+				t.Errorf("LOCK where the name is free = %d, want 201: %s", rr.Code, rr.Body.String())
+			}
+		})
 	}
 }

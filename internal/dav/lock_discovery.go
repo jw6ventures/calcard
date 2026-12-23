@@ -29,8 +29,15 @@ func (h *DavServer) lockDiscoveryForPath(ctx context.Context, resourcePath strin
 	activeLocks := make([]activeLock, 0, len(locks))
 	for i := range locks {
 		lock := locks[i]
-		if !sameLockRoot(lock.ResourcePath, resourcePath) && lock.Depth != depthInfinity {
-			continue
+		if !sameLockRoot(lock.ResourcePath, resourcePath) {
+			if lock.Depth != depthInfinity {
+				continue
+			}
+			// The owner is text of the holder's choosing, which RFC 4918
+			// §14.1 leaves optional. It is reported at the lock's root, not
+			// again on every resource below, where a few locks of one user
+			// would make the collection too large to list for every other.
+			lock.OwnerInfo = ""
 		}
 		activeLocks = append(activeLocks, activeLockFromStoreLock(&lock, user != nil && lock.UserID == user.ID))
 	}

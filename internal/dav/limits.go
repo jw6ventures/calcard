@@ -22,9 +22,15 @@ const (
 // privileges each fit.
 const maxACLEntries = 1000
 
+// maxACLEntriesPerRead bounds the ACL entries one read of a page of members
+// returns, past which the page's ACLs are read in several: members may each
+// store an ACL of maxACLEntries. A page of members with a few entries each
+// is read at once.
+const maxACLEntriesPerRead = 16 * maxACLEntries
+
 // maxLockOwnerOctets bounds the DAV:owner a lock stores, in the octets it
-// takes once escaped: DAV:lockdiscovery sends a depth-infinity lock's owner on
-// every resource below its root. Clients send a name or an address.
+// takes once escaped: DAV:lockdiscovery sends it to everyone who can read the
+// lock's root. Clients send a name or an address.
 const maxLockOwnerOctets = 2 << 10
 
 const (

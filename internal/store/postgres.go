@@ -3435,6 +3435,44 @@ func (r *aclRepo) ListByResources(ctx context.Context, resourcePaths []string) (
 	return scanACLEntries(rows)
 }
 
+func (r *aclRepo) ListByLeadingResources(ctx context.Context, resourcePaths []string, maxEntries int) (LeadingACLEntries, error) {
+	if len(resourcePaths) == 0 {
+		return LeadingACLEntries{}, nil
+	}
+	// One entry past the cap tells a read that left entries out from one that
+	// holds exactly the cap.
+	entries, err := r.listLeadingEntries(ctx, resourcePaths, maxEntries+1)
+	if err != nil {
+		return LeadingACLEntries{}, err
+	}
+	if len(entries) <= maxEntries {
+		return LeadingACLEntries{Entries: entries, Read: len(resourcePaths)}, nil
+	}
+	// The last resource reached may have entries the read left out.
+	cut := entries[len(entries)-1].ResourcePath
+	if cut == resourcePaths[0] {
+		entries, err = r.ListByResource(ctx, cut)
+		return LeadingACLEntries{Entries: entries, Read: 1}, err
+	}
+	kept := slices.IndexFunc(entries, func(entry ACLEntry) bool { return entry.ResourcePath == cut })
+	return LeadingACLEntries{Entries: entries[:kept], Read: slices.Index(resourcePaths, cut)}, nil
+}
+
+// listLeadingEntries reads the first limit entries of the ACLs of
+// resourcePaths, in the order of the paths.
+func (r *aclRepo) listLeadingEntries(ctx context.Context, resourcePaths []string, limit int) ([]ACLEntry, error) {
+	const q = `SELECT e.id, e.resource_path, e.principal_href, e.is_grant, e.privilege, e.ace_order, e.created_at
+FROM unnest($1::text[]) WITH ORDINALITY AS p(path, ord) JOIN acl_entries e ON e.resource_path = p.path
+ORDER BY p.ord, e.ace_order, e.id LIMIT $2`
+	defer observeDB(ctx, "acl.list_by_leading_resources")()
+	rows, err := r.pool.QueryContext(ctx, q, pq.Array(resourcePaths), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanACLEntries(rows)
+}
+
 func (r *aclRepo) ListByResourcesAndPrincipals(ctx context.Context, resourcePaths, principalHrefs []string) ([]ACLEntry, error) {
 	if len(resourcePaths) == 0 || len(principalHrefs) == 0 {
 		return []ACLEntry{}, nil

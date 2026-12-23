@@ -433,6 +433,9 @@ type unsupportedPrivilege struct {
 
 type aclProp struct {
 	ACE []aceResp `xml:"d:ace"`
+	// StoredACEs are the DAV:ace elements stored on the resource itself,
+	// already encoded (encodeACEs), at a fraction of what their trees hold.
+	StoredACEs []byte `xml:",innerxml"`
 	// InheritedACEs are the DAV:ace elements a member inherits, already
 	// encoded (inheritedACEs): the members of a collection share one encoding
 	// rather than each holding the collection's whole ACL.

@@ -420,7 +420,7 @@ func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, c
 			projection = newCalendarDataProjection(request.Prop.CalendarData, floatingZone{}).withPool(reportProjectionWork(r.Context()))
 		}
 		m.mask = decorationMaskFor(m.selection)
-		m.mask.deadBudget = m.budget
+		m.mask.budget = m.budget
 	}
 	m.responses = []response{}
 	if err := h.walkPropfindCandidates(r.Context(), cleanPath, depthInfinity, user, m.selection, projection, m.budget, m.batch); err != nil {

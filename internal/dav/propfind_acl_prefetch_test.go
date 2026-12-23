@@ -34,6 +34,10 @@ func (r *aclPathReadCounter) ListByResources(ctx context.Context, paths []string
 	return r.fakeACLRepo.ListByResources(ctx, paths)
 }
 
+func (r *aclPathReadCounter) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, r.ListByResources, paths, maxEntries)
+}
+
 // rereadPaths lists the paths read more than once, with their read counts.
 func (r *aclPathReadCounter) rereadPaths() map[string]int {
 	reread := map[string]int{}

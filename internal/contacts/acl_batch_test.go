@@ -11,6 +11,11 @@ func (f *fakeACL) ListByResources(_ context.Context, paths []string) ([]store.AC
 	return filterTestACLEntries(f.entries, paths, nil), nil
 }
 
+func (f *fakeACL) ListByLeadingResources(ctx context.Context, paths []string, _ int) (store.LeadingACLEntries, error) {
+	entries, err := f.ListByResources(ctx, paths)
+	return store.LeadingACLEntries{Entries: entries, Read: len(paths)}, err
+}
+
 func (f *fakeACL) ListByResourcesAndPrincipals(_ context.Context, paths, principals []string) ([]store.ACLEntry, error) {
 	return filterTestACLEntries(f.entries, paths, principals), nil
 }

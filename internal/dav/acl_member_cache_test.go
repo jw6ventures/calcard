@@ -38,7 +38,7 @@ func TestMemberACLDeciderCachesWhatSingleReadsAnswer(t *testing.T) {
 	h, _ := aclPrefetchServer()
 	sharee := &store.User{ID: aclPrefetchSharee}
 	ctx := withDAVRequestState(context.Background())
-	if _, err := h.memberACLDecider(ctx, sharee, 1, aclPrefetchCollection, aclPrefetchMemberNames()); err != nil {
+	if _, _, err := h.memberACLDecider(ctx, sharee, 1, aclPrefetchCollection, aclPrefetchMemberNames()); err != nil {
 		t.Fatal(err)
 	}
 	cache := aclEntryCacheFromContext(ctx)
@@ -79,7 +79,7 @@ func TestMemberACLDeciderReadsAgainAfterInvalidation(t *testing.T) {
 	policy := calendarMemberPolicy(&store.CalendarAccess{Calendar: store.Calendar{ID: 12, UserID: 1}, Privileges: store.CalendarPrivileges{Read: true}, PrivilegesResolved: true})
 	decideWrite := func() memberAccess {
 		t.Helper()
-		decider, err := h.memberACLDecider(ctx, sharee, 1, aclPrefetchCollection, []string{"c"})
+		decider, _, err := h.memberACLDecider(ctx, sharee, 1, aclPrefetchCollection, []string{"c"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +128,7 @@ func TestMemberACLDeciderKeepsOneBatchOfMembers(t *testing.T) {
 	sharee := &store.User{ID: aclPrefetchSharee}
 	ctx := withDAVRequestState(context.Background())
 	for _, page := range [][]string{{"a", "b"}, {"c"}} {
-		if _, err := h.memberACLDecider(ctx, sharee, 1, aclPrefetchCollection, page); err != nil {
+		if _, _, err := h.memberACLDecider(ctx, sharee, 1, aclPrefetchCollection, page); err != nil {
 			t.Fatal(err)
 		}
 	}

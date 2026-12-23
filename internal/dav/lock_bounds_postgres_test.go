@@ -63,8 +63,41 @@ func TestPostgres_LockOwnersAndSharedLocksAreBounded(t *testing.T) {
 		}
 	}
 	rr := f.do(f.owner, "PROPFIND", f.calendarPath+"/", propfindLockDiscoveryBody, "Depth", "1")
-	if rr.Code != http.StatusMultiStatus || strings.Count(rr.Body.String(), owner) != 2*granted {
-		t.Errorf("listing = %d with %d owners, want 207 with all %d locks on the calendar and its member", rr.Code, strings.Count(rr.Body.String(), owner), granted)
+	locks, owners := strings.Count(rr.Body.String(), "<d:activelock>"), strings.Count(rr.Body.String(), owner)
+	if rr.Code != http.StatusMultiStatus || locks != 2*granted || owners != granted {
+		t.Errorf("listing = %d with %d locks and %d owners, want 207 with %d locks on the calendar and its member, and their owners on the calendar alone", rr.Code, locks, owners, 2*granted)
+	}
+}
+
+// A user who may write a calendar cannot lock it so that its owner can no
+// longer list it. At the default multistatus byte ceiling the owner can list
+// 5,000 events; one tenth of both is listed here.
+func TestPostgres_ShareesLocksLeaveALargeCalendarListable(t *testing.T) {
+	const members = 5000 / 10
+	f := newIdentityFixture(t)
+	f.handler = NewDavServer(Options{Store: f.database, Config: multistatusLimit(defaultMaxMultistatusBytes / 10)})
+	for i := range members {
+		if _, err := f.database.Events.Upsert(t.Context(), store.Event{CalendarID: f.calendarID, UID: fmt.Sprintf("m%d", i), ResourceName: fmt.Sprintf("m%d", i), RawICAL: buildCalendarObject(buildVEvent(fmt.Sprintf("m%d", i))), ETag: "etag"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.setACL(f.calendarPath+"/", identityACE(f.shareeHref, true, "read", "write"))
+	owner := strings.Repeat("a", maxLockOwnerOctets)
+	granted := 0
+	for f.do(f.sharee, "LOCK", f.calendarPath+"/", lockBodyOwnedBy("shared", owner), "Depth", "infinity").Code == http.StatusOK {
+		granted++
+	}
+	if granted == 0 {
+		t.Fatal("the sharee took no lock")
+	}
+
+	const allprop = `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:allprop/></d:propfind>`
+	rr := f.do(f.owner, "PROPFIND", f.calendarPath+"/", allprop, "Depth", "1")
+	if rr.Code != http.StatusMultiStatus {
+		t.Fatalf("owner's listing under %d locks = %d, want 207: %.200s", granted, rr.Code, rr.Body.String())
+	}
+	if got, want := strings.Count(rr.Body.String(), "<d:activelock>"), granted*(members+1); got != want {
+		t.Errorf("listing reports %d locks, want %d", got, want)
 	}
 }
 

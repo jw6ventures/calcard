@@ -179,3 +179,52 @@ VALUES ($1, '/dav/calendars/1/' || $1, $2, 'exclusive', 'write', '0', $3, 3600, 
 		}
 	}
 }
+
+// A capped read of ACLs returns whole ACLs in the order of the resources asked
+// for, and always the first however large.
+func TestPostgres_ListByLeadingResourcesStopsAtTheEntryCap(t *testing.T) {
+	s := New(newPostgresPool(t))
+	sizes := map[string]int{"/dav/calendars/1/b": 3, "/dav/calendars/1/a": 2, "/dav/calendars/1/c": 4}
+	for resourcePath, n := range sizes {
+		entries := make([]ACLEntry, n)
+		for i := range entries {
+			entries[i] = ACLEntry{ResourcePath: resourcePath, PrincipalHref: fmt.Sprintf("/dav/principals/%d/", n-i), IsGrant: true, Privilege: "read", Position: i}
+		}
+		if err := s.ACLEntries.SetACL(t.Context(), resourcePath, entries); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := []string{"/dav/calendars/1/none", "/dav/calendars/1/b", "/dav/calendars/1/a", "/dav/calendars/1/c"}
+	for _, tc := range []struct {
+		paths            []string
+		max, read, total int
+	}{
+		{nil, 5, 0, 0},
+		{paths, 9, 4, 9},
+		{paths, 8, 3, 5},
+		{paths, 5, 3, 5},
+		{paths, 4, 2, 3},
+		{paths, 2, 1, 0},
+		{paths[1:], 2, 1, 3},
+	} {
+		got, err := s.ACLEntries.ListByLeadingResources(t.Context(), tc.paths, tc.max)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Read != tc.read || len(got.Entries) != tc.total {
+			t.Errorf("%v at most %d entries: read %d resources and %d entries, want %d and %d", tc.paths, tc.max, got.Read, len(got.Entries), tc.read, tc.total)
+			continue
+		}
+		var want []string
+		for _, resourcePath := range tc.paths[:tc.read] {
+			for i := range sizes[resourcePath] {
+				want = append(want, fmt.Sprintf("%s %d", resourcePath, i))
+			}
+		}
+		for i, entry := range got.Entries {
+			if at := fmt.Sprintf("%s %d", entry.ResourcePath, entry.Position); at != want[i] {
+				t.Errorf("%v at most %d entries: entry %d is %s, want %s", tc.paths, tc.max, i, at, want[i])
+			}
+		}
+	}
+}

@@ -215,6 +215,16 @@ type DigestNonceRepository interface {
 	DeleteExpired(ctx context.Context) (int64, error)
 }
 
+// LeadingACLEntries is one capped read of the ACLs of a list of resources.
+type LeadingACLEntries struct {
+	// Entries holds the whole ACL of each of the first Read resources, in
+	// their order and each in ACE order.
+	Entries []ACLEntry
+	// Read is how many leading resources the read settled, at least one for a
+	// read of any: the rest were left for a later read.
+	Read int
+}
+
 // ACLRepository handles WebDAV access control entries.
 type ACLRepository interface {
 	SetACL(ctx context.Context, resourcePath string, entries []ACLEntry) error
@@ -239,6 +249,10 @@ type ACLRepository interface {
 	RevokePrincipalGrants(ctx context.Context, collectionPath, principalHref string, collectionPrivileges []string) error
 	ListByResource(ctx context.Context, resourcePath string) ([]ACLEntry, error)
 	ListByResources(ctx context.Context, resourcePaths []string) ([]ACLEntry, error)
+	// ListByLeadingResources reads the ACLs of as many leading resourcePaths,
+	// which are distinct, as hold at most maxEntries entries together, or of
+	// the first alone when it holds more.
+	ListByLeadingResources(ctx context.Context, resourcePaths []string, maxEntries int) (LeadingACLEntries, error)
 	ListByResourcesAndPrincipals(ctx context.Context, resourcePaths, principalHrefs []string) ([]ACLEntry, error)
 	ListByPrincipal(ctx context.Context, principalHref string) ([]ACLEntry, error)
 	ListByPrincipals(ctx context.Context, principalHrefs []string) ([]ACLEntry, error)

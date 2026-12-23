@@ -11,6 +11,11 @@ func (f *fakeACLRepo) ListByResources(_ context.Context, paths []string) ([]stor
 	return eventTestBatchEntries(f.entries, paths, nil), nil
 }
 
+func (f *fakeACLRepo) ListByLeadingResources(ctx context.Context, paths []string, _ int) (store.LeadingACLEntries, error) {
+	entries, err := f.ListByResources(ctx, paths)
+	return store.LeadingACLEntries{Entries: entries, Read: len(paths)}, err
+}
+
 func (f *fakeACLRepo) ListByResourcesAndPrincipals(_ context.Context, paths, principals []string) ([]store.ACLEntry, error) {
 	return eventTestBatchEntries(f.entries, paths, principals), nil
 }

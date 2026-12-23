@@ -106,7 +106,22 @@ func inheritedACEs(ctx context.Context, collectionPath string, entries []store.A
 			return encoded, nil
 		}
 	}
-	inherited := &aceInheritedResp{Href: ensureCollectionHref(collectionPath)}
+	encoded, err := encodeACEs(entries, &aceInheritedResp{Href: ensureCollectionHref(collectionPath)})
+	if err != nil {
+		return nil, err
+	}
+	if cache != nil {
+		cache.putInheritedACEs(collectionPath, encoded)
+	}
+	return encoded, nil
+}
+
+// encodeACEs encodes entries, one resource's ACL, as the DAV:ace elements
+// DAV:acl lists them in, marked inherited when it is set.
+func encodeACEs(entries []store.ACLEntry, inherited *aceInheritedResp) ([]byte, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
 	var encoded bytes.Buffer
 	encoder := xml.NewEncoder(&encoded)
 	for _, ace := range buildACLPropFromEntries(entries).ACE {
@@ -117,9 +132,6 @@ func inheritedACEs(ctx context.Context, collectionPath string, entries []store.A
 	}
 	if err := encoder.Flush(); err != nil {
 		return nil, err
-	}
-	if cache != nil {
-		cache.putInheritedACEs(collectionPath, encoded.Bytes())
 	}
 	return encoded.Bytes(), nil
 }

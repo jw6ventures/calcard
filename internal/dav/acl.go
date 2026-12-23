@@ -866,6 +866,13 @@ func (h *DavServer) aclEntriesForResource(ctx context.Context, resourcePath stri
 		if entries, ok := cache.get(resourcePath); ok {
 			return entries, nil
 		}
+		if planned := cache.plannedFrom(resourcePath); len(planned) != 0 {
+			if err := h.readPlannedACLEntries(ctx, cache, planned); err != nil {
+				return nil, err
+			}
+			entries, _ := cache.get(resourcePath)
+			return entries, nil
+		}
 	}
 
 	result, err := h.store.ACLEntries.ListByResources(ctx, []string{resourcePath})
