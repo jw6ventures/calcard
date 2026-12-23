@@ -197,6 +197,55 @@ func TestPostgres_CalendarCollectionTransferHeapDoesNotGrowWithStoredBodies(t *t
 	}
 }
 
+// A transfer indexes a member's text alike whether the preflight carried it or,
+// past maxTransferTextBytes, the store read it back from the body: white space
+// ending a content line is dropped, and an escaped newline before it kept.
+func TestPostgres_CalendarCollectionTransferIndexesTextAlikeOnBothSidesOfTheTextBound(t *testing.T) {
+	const descriptionLines = (maxTransferTextBytes*5/8)/60 + 1
+	description := strings.Repeat("d", 60*descriptionLines)
+	folded := strings.Repeat(strings.Repeat("d", 60)+"\r\n ", descriptionLines)
+	for _, ending := range []struct{ name, written, indexed string }{
+		{"nothing", "", ""},
+		{"spaces", "  ", ""},
+		{"a tab", "\t", ""},
+		{"a no-break space", "\u00a0", ""},
+		{"an escaped newline", `\n`, "\n"},
+		{"an escaped newline and spaces", `\n  `, "\n"},
+		{"spaces and an escaped newline", `  \n`, "  \n"},
+		{"escaped punctuation and a space", `\,\;\\ `, `,;\`},
+	} {
+		for _, method := range []string{"COPY", "MOVE"} {
+			t.Run(ending.name+"/"+method, func(t *testing.T) {
+				// Either description fits the bound, and the two together pass it.
+				f := newCollectionBodyFixture(t, 2, func(uid string) string {
+					return buildCalendarObject(buildVEvent(uid, "DTSTART:20240101T000000Z", "SUMMARY:Lunch"+ending.written,
+						"LOCATION:Cafe"+ending.written, "DESCRIPTION:"+folded+"end"+ending.written))
+				})
+				if rr := f.serve(t, method, "created", nil); rr.Code != http.StatusCreated {
+					t.Fatalf("%s = %d, want 201: %.300s", method, rr.Code, rr.Body.String())
+				}
+				members := storedMembersByName(t, f.db, calendarWithSlug(t, f.db, f.owner.ID, "created").ID)
+				for _, name := range []string{"source-0", "source-1"} {
+					member := members[name]
+					if member.Summary == nil || member.Location == nil || member.Description == nil {
+						t.Fatalf("%s is stored without its text", name)
+					}
+					if want := "Lunch" + ending.indexed; *member.Summary != want {
+						t.Errorf("%s summary = %q, want %q", name, *member.Summary, want)
+					}
+					if want := "Cafe" + ending.indexed; *member.Location != want {
+						t.Errorf("%s location = %q, want %q", name, *member.Location, want)
+					}
+					if want := description + "end" + ending.indexed; *member.Description != want {
+						t.Errorf("%s description of %d octets ends %q, want %d octets ending %q", name,
+							len(*member.Description), (*member.Description)[max(0, len(*member.Description)-10):], len(want), want[len(want)-10:])
+					}
+				}
+			})
+		}
+	}
+}
+
 // storedMemberDescriptions maps each member of a calendar to the sizes of its
 // description column and body, read a member at a time.
 func storedMemberDescriptions(t *testing.T, f collectionBodyFixture, calendarID int64) map[string][2]int {

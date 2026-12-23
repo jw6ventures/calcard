@@ -197,6 +197,60 @@ func TestPostgres_CalendarCollectionWritesHonourEveryMembersLock(t *testing.T) {
 	}
 }
 
+// A request refused both by a stale If-Match and by a lock on what it removes
+// answers for the collection's own lock first, then for the precondition, and
+// only then for its members' locks, so a false precondition reads no member.
+func TestPostgres_CalendarCollectionRefusalOrderOfLocksAndPreconditions(t *testing.T) {
+	for _, request := range []struct {
+		name, method, destination string
+		lockDestination           bool
+	}{
+		{"DELETE", http.MethodDelete, "", false},
+		{"MOVE", "MOVE", "created", false},
+		{"MOVE over a calendar", "MOVE", "target", true},
+		{"COPY over a calendar", "COPY", "target", true},
+	} {
+		for _, locked := range []struct {
+			name, member string
+			want         int
+		}{
+			{"member", "-0.ics", http.StatusPreconditionFailed},
+			{"collection", "", http.StatusLocked},
+		} {
+			t.Run(request.name+"/locked "+locked.name, func(t *testing.T) {
+				f := newCollectionBodyFixture(t, 2, func(uid string) string {
+					return buildCalendarObject(buildVEvent(uid, "SUMMARY:x"))
+				})
+				calendar, slug := f.source, "source"
+				if request.lockDestination {
+					calendar, slug = f.target, "target"
+				}
+				lockPath := calendarCollectionResourcePath(calendar.ID) + "/"
+				if locked.member != "" {
+					lockPath += slug + locked.member
+				}
+				const exclusive = `<?xml version="1.0" encoding="utf-8"?><d:lockinfo xmlns:d="DAV:"><d:lockscope><d:exclusive/></d:lockscope><d:locktype><d:write/></d:locktype></d:lockinfo>`
+				lock := serveDirectAs(f.h, f.owner, "LOCK", lockPath, "0", exclusive)
+				if lock.Code != http.StatusOK {
+					t.Fatalf("LOCK %s = %d, want 200: %s", lockPath, lock.Code, lock.Body.String())
+				}
+
+				rr := f.serve(t, request.method, request.destination, map[string]string{"If-Match": `"stale"`})
+				if rr.Code != locked.want {
+					t.Errorf("%s with a stale If-Match and a locked %s = %d, want %d: %s", request.name, locked.name, rr.Code, locked.want, rr.Body.String())
+				}
+				if source, target := len(storedMembersByName(t, f.db, f.source.ID)), len(storedMembersByName(t, f.db, f.target.ID)); source != 2 || target != 1 {
+					t.Errorf("source and target hold %d and %d members after the refusal, want 2 and 1", source, target)
+				}
+				token := strings.Trim(lock.Header().Get("Lock-Token"), "<>")
+				if held, err := f.db.Locks.GetByToken(t.Context(), token); err != nil || held == nil {
+					t.Errorf("the refusal left lock %s = %#v, %v", token, held, err)
+				}
+			})
+		}
+	}
+}
+
 // An ACE names its principal by any href that denotes it, and a deny stored
 // under another spelling of the sharee's principal URL than the canonical one
 // still refuses the sharee: GET and every listing hide the member, and a

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	icalpkg "github.com/jw6ventures/calcard/internal/ical"
@@ -3684,7 +3685,7 @@ func parseICalFields(raw string) (summary, description, location *string, dtstar
 	if component == nil {
 		return nil, nil, nil, nil, nil, false
 	}
-	summary, description, location = componentText(component)
+	summary, description, location = componentText(component, icalpkg.UnescapeText)
 	times := icalpkg.NewObjectTimes(icalpkg.UnfoldLines(raw), nil, nil)
 	if property, ok := icalpkg.ComponentProperty(component, "DTSTART"); ok {
 		if parsed, ok := times.ResolvePropertyTime(property.KeyPart, property.Value); ok {
@@ -3702,22 +3703,27 @@ func parseICalFields(raw string) (summary, description, location *string, dtstar
 	return summary, description, location, dtstart, dtend, allDay
 }
 
-// parseICalText reads the text columns parseICalFields reads, and no others.
+// parseICalText reads the text columns of raw as the DAV validation that
+// accepted it does, which drops the white space ending a content line before it
+// unescapes the value: an escaped newline there is text, and is kept.
 func parseICalText(raw string) (summary, description, location *string) {
 	component := icalpkg.PrimaryVEventComponent(raw)
 	if component == nil {
 		return nil, nil, nil
 	}
-	return componentText(component)
+	return componentText(component, func(value string) string {
+		return icalpkg.UnescapeText(strings.TrimRightFunc(value, unicode.IsSpace))
+	})
 }
 
-func componentText(component *icalpkg.Component) (summary, description, location *string) {
+// componentText reads component's text columns, each value through read.
+func componentText(component *icalpkg.Component, read func(value string) string) (summary, description, location *string) {
 	text := func(name string) *string {
 		property, ok := icalpkg.ComponentProperty(component, name)
 		if !ok {
 			return nil
 		}
-		return util.StrPtr(icalpkg.UnescapeText(property.Value))
+		return util.StrPtr(read(property.Value))
 	}
 	return text("SUMMARY"), text("DESCRIPTION"), text("LOCATION")
 }
