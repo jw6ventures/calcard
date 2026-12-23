@@ -430,9 +430,6 @@ CREATE TABLE IF NOT EXISTS dav_dead_properties (
     PRIMARY KEY (resource_path, namespace_uri, local_name)
 );
 
-CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource
-    ON dav_dead_properties (resource_path);
-
 CREATE INDEX IF NOT EXISTS idx_acl_resource_principal
     ON acl_entries (resource_path, principal_href);
 

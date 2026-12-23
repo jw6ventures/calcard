@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math"
 	"slices"
@@ -209,12 +210,74 @@ WHERE p.path = $3 OR n <= 1000`, pq.Array(paths), ns, legacy); err != nil {
 	// The cursor's path and the later one each offer a page and its lookahead
 	// row, and the rows chosen from those are joined back to the table.
 	const maxRowsRead = 3 * (DeadPropertyPageRows + 1)
+	assertDeadPropertyPageReads(t, pool, paths, after, maxRowsRead)
+}
+
+// Most resources store a few properties, so PostgreSQL expects few of any
+// path and would as soon read a whole path and sort it, had it an index on
+// the path alone, as read the primary key in order up to a page. Every path
+// from the cursor on is held to a page of rows all the same, on a first read
+// as on a later one, and the statements that look a path up by itself still
+// find it in an index.
+func TestPostgres_DeadPropertyPageBoundsLargeResourcesAmongSmallOnes(t *testing.T) {
+	pool := newPostgresPool(t)
+	ctx := context.Background()
+	const ns = "urn:example:"
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	paths := []string{collection + "1", collection + "2", collection + "3"}
+	if _, err := pool.ExecContext(ctx, `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)
+SELECT $1 || '/small-' || r, $2, 'p' || n, 'v' FROM generate_series(1, 20000) r, generate_series(1, 3) n
+UNION ALL
+SELECT p.path, $2, lpad(n::text, 6, '0'), 'v'
+FROM unnest($3::text[]) AS p(path), generate_series(1, 50000) n
+WHERE p.path = $4 OR n <= 1000`, collection, ns, pq.Array(paths), paths[2]); err != nil {
+		t.Fatalf("seed properties: %v", err)
+	}
+	if _, err := pool.ExecContext(ctx, `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each path offers a page and its lookahead row, and the rows chosen from
+	// those are joined back to the table.
+	maxRowsRead := (len(paths) + 1) * (DeadPropertyPageRows + 1)
+	assertDeadPropertyPageReads(t, pool, paths, nil, maxRowsRead)
+	assertDeadPropertyPageReads(t, pool, paths, &DeadProperty{ResourcePath: paths[0], NamespaceURI: ns, LocalName: "000256"}, maxRowsRead)
+
+	small := collection + "/small-1"
+	for name, statement := range map[string]struct {
+		query string
+		args  []any
+	}{
+		"usage":           {`SELECT COUNT(*) FROM dav_dead_properties WHERE resource_path = $1`, []any{small}},
+		"delete":          {`DELETE FROM dav_dead_properties WHERE resource_path=$1`, []any{small}},
+		"delete of a set": {`DELETE FROM dav_dead_properties WHERE resource_path = ANY($1::text[])`, []any{"{" + small + "}"}},
+		"move":            {`UPDATE dav_dead_properties SET resource_path=$1, updated_at=NOW() WHERE resource_path=$2`, []any{small + "-moved", small}},
+	} {
+		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
+			plan, raw := explainPlan(t, pool, planCacheMode, statement.query, statement.args...)
+			if _, seqScanned := planReads(plan, ""); len(seqScanned) != 0 {
+				t.Errorf("%s (%s) scans %v: %s", name, planCacheMode, seqScanned, raw)
+			}
+		}
+	}
+}
+
+// assertDeadPropertyPageReads checks that a page of every property of paths
+// after the given one reads at most maxRowsRead stored rows, whether
+// PostgreSQL plans it for its arguments or generically.
+func assertDeadPropertyPageReads(t *testing.T, pool *sql.DB, paths []string, after *DeadProperty, maxRowsRead int) {
+	t.Helper()
+	afterOrd, cursor := 0, DeadProperty{}
+	if after != nil {
+		afterOrd, cursor = slices.Index(paths, after.ResourcePath)+1, *after
+	}
 	for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 		plan, raw := explainPlan(t, pool, planCacheMode, deadPropertyPageQuery,
-			"{"+strings.Join(paths, ",")+"}", "{}", "{}", true, 0, slices.Index(paths, legacy)+1, ns, cursor,
+			"{"+strings.Join(paths, ",")+"}", "{}", "{}", true, 0, afterOrd, cursor.NamespaceURI, cursor.LocalName,
 			DeadPropertyPageRows, false, DeadPropertyRowOverhead)
-		if read := deadPropertyRowsRead(plan); read == 0 || read > maxRowsRead {
-			t.Errorf("%s: a late page read %v stored rows, want at most %d: %s", planCacheMode, read, maxRowsRead, raw)
+		if read := deadPropertyRowsRead(plan); read == 0 || read > float64(maxRowsRead) {
+			t.Errorf("%s: a page after position %d %q read %v stored rows, want at most %d: %s", planCacheMode, afterOrd, cursor.LocalName, read, maxRowsRead, raw)
 		}
 	}
 }

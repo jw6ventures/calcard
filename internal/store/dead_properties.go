@@ -126,11 +126,14 @@ const (
 //
 // Each path's rows are taken from the primary key in key order, at most $9
 // + 1 of them, so a page of every property costs the database no more than
-// that many rows a path however many a resource stores. The cursor's path and
-// the later ones are read by separate branches, so that the cursor bounds the
-// primary key range by itself: ORed with the path's position in a single
-// branch, it would only filter, and each page would read again every property
-// the pages before it returned.
+// that many rows a path however many a resource stores. An index on
+// resource_path alone would undo that: expecting few rows a path, PostgreSQL
+// would read all of a path's from it and sort them.
+//
+// The cursor's path and the later ones are read by separate branches, so that
+// the cursor bounds the primary key range by itself: ORed with the path's
+// position in a single branch, it would only filter, and each page would read
+// again every property the pages before it returned.
 //
 // Sizes come from the stored values' headers, and values are fetched by
 // joining the chosen rows back to the table, so no value is carried through
