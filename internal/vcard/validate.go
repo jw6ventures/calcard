@@ -96,9 +96,9 @@ type Structure struct {
 	// RFC 6350 Section 6.2.1 requires FN and an empty text value is grammatical.
 	HasFN bool
 	HasN  bool
-	// NonContentLines counts the lines that are not RFC 6350 Section 3.3
-	// content lines.
-	NonContentLines int
+	// NonContentLine describes the first line that is not an RFC 6350 Section
+	// 3.3 content line, or is "" when every line is one.
+	NonContentLine string
 }
 
 // ReadStructure reads the Structure of a card whose envelope is valid.
@@ -108,11 +108,11 @@ func ReadStructure(data string) Structure {
 
 func readStructure(lines []string) Structure {
 	var s Structure
-	for _, raw := range lines {
+	for i, raw := range lines {
 		raw = strings.TrimSpace(raw)
 		line, ok := ParseLine(raw)
-		if !ok || !isContentLineName(raw) {
-			s.NonContentLines++
+		if s.NonContentLine == "" && (!ok || !isContentLineName(raw)) {
+			s.NonContentLine = describeNonContentLine(i+1, raw)
 		}
 		if !ok {
 			continue
@@ -135,6 +135,28 @@ func readStructure(lines []string) Structure {
 		}
 	}
 	return s
+}
+
+// maxDescribedNameOctets bounds the property name describeNonContentLine quotes.
+const maxDescribedNameOctets = 64
+
+// describeNonContentLine identifies a refused line by its number, counted over
+// the card's unfolded, non-blank lines, and by its property name. The
+// description is logged, so it never quotes contact data: text in front of a
+// colon that holds white space, "=" or a quote may be a fragment of a value,
+// such as a quoted-printable continuation, and is left out.
+func describeNonContentLine(number int, raw string) string {
+	description := fmt.Sprintf("unfolded line %d", number)
+	colon := strings.IndexByte(raw, ':')
+	if colon <= 0 {
+		return description
+	}
+	name, _, _ := strings.Cut(raw[:colon], ";")
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(name) > maxDescribedNameOctets || strings.ContainsAny(trimmed, " \t=\"") {
+		return description
+	}
+	return fmt.Sprintf("%s, property name %q", description, name)
 }
 
 // isContentLineName reports whether the group and name in front of a line's
@@ -186,8 +208,8 @@ func InspectSubmitted(data string, requireUID bool) (Structure, error) {
 	if err != nil {
 		return Structure{}, err
 	}
-	if s.NonContentLines > 0 {
-		return Structure{}, malformed("VCARD contains a line that is not a content line")
+	if s.NonContentLine != "" {
+		return Structure{}, malformed("VCARD contains a line that is not a content line: " + s.NonContentLine)
 	}
 	return s, nil
 }

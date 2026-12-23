@@ -80,3 +80,32 @@ func TestValidateAcceptsAnEmptyFormattedName(t *testing.T) {
 		t.Fatalf("Validate() without any FN error = %v, want ErrMissingFN", err)
 	}
 }
+
+// The refusal names the line, for whoever has to fix the card, but it is
+// logged, so it never quotes a value.
+func TestValidateSubmittedDescribesTheRefusedLine(t *testing.T) {
+	const prefix = "VCARD contains a line that is not a content line: "
+	tests := []struct {
+		name string
+		line string
+		want string
+	}{
+		{name: "slash in a name", line: "X-messaging/aim-All:joe", want: `unfolded line 5, property name "X-messaging/aim-All"`},
+		{name: "parameters left out", line: "X-a/b;TYPE=secret:joe", want: `unfolded line 5, property name "X-a/b"`},
+		{name: "space before the colon", line: "X-LEGACY :joe", want: `unfolded line 5, property name "X-LEGACY "`},
+		{name: "control character escaped", line: "X-a\x1bb:joe", want: `unfolded line 5, property name "X-a\x1bb"`},
+		{name: "no colon", line: "secret", want: "unfolded line 5"},
+		{name: "empty name", line: ":secret", want: "unfolded line 5"},
+		{name: "prose fragment", line: "call the secret number at 5:30", want: "unfolded line 5"},
+		{name: "quoted-printable fragment", line: "=73ecret:x", want: "unfolded line 5"},
+		{name: "overlong name", line: strings.Repeat("s/", 40) + ":x", want: "unfolded line 5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateSubmitted(cardWithLines("3.0", "UID:u", "FN:x", tt.line, "also not a content line"), true)
+			if err == nil || err.Error() != prefix+tt.want {
+				t.Fatalf("ValidateSubmitted() error = %v, want %q", err, prefix+tt.want)
+			}
+		})
+	}
+}

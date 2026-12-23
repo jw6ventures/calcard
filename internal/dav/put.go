@@ -530,7 +530,12 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 		storedAsSent:  stored == submitted,
 	}
 
-	if err := vcard.ValidateSubmitted(req.bodyText, true); err != nil || !cardMatchesDeclaredVersion(contentType, req.bodyText) {
+	if err := vcard.ValidateSubmitted(req.bodyText, true); err != nil {
+		h.logger().Warn("Put", "refused contact %q in address book %d: %v", resourceName, addressBookID, err)
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
+		return
+	}
+	if !cardMatchesDeclaredVersion(contentType, req.bodyText) {
 		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
 		return
 	}
