@@ -543,8 +543,8 @@ func (h *DavServer) readMkcalendarRequest(w http.ResponseWriter, r *http.Request
 	if len(bytes.TrimSpace(body)) == 0 {
 		return request, true
 	}
-	if err := safeUnmarshalXML(body, request); err != nil {
-		http.Error(w, "invalid MKCALENDAR body", http.StatusBadRequest)
+	if err := safeUnmarshalXMLContext(r.Context(), body, request); err != nil {
+		h.writePropertyBodyError(w, r, err, "invalid MKCALENDAR body")
 		return nil, false
 	}
 	return request, true

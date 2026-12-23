@@ -82,7 +82,11 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request proppatchRequest
-	if err := safeUnmarshalXML(body, &request); err != nil || len(request.Instructions) == 0 {
+	if err := safeUnmarshalXMLContext(r.Context(), body, &request); err != nil {
+		h.writePropertyBodyError(w, r, err, "invalid PROPPATCH body")
+		return
+	}
+	if len(request.Instructions) == 0 {
 		http.Error(w, "invalid PROPPATCH body", http.StatusBadRequest)
 		return
 	}

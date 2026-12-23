@@ -1,62 +1,61 @@
 package dav
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
+// rawXMLValue is a stored property value, written as the property's content.
 type rawXMLValue string
 
 func (r rawXMLValue) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
-	if err := enc.EncodeToken(start); err != nil {
-		return err
+	content, err := replayXMLFragment(string(r), start.Name.Space)
+	if err != nil {
+		// Only a row stored before values were checked gets here. It answers
+		// empty: one bad value must not fail every resource in the response.
+		content = ""
 	}
-	wrapped := "<dead-property>" + string(r) + "</dead-property>"
-	dec := xml.NewDecoder(strings.NewReader(wrapped))
-	// The property element carries its own namespace as the default
-	// declaration, so a child in that same namespace needs none of its own.
-	fragment := newXMLFragmentWriter(enc, start.Name.Space, nil, false)
-	depth := 0
+	return enc.EncodeElement(struct {
+		Content string `xml:",innerxml"`
+	}{content}, start)
+}
+
+// replayXMLFragment re-serializes a stored fragment for insertion where
+// enclosingNS is the default namespace. It leaves out what no conforming
+// parser accepts, and fails for a fragment that cannot be repaired that way.
+func replayXMLFragment(stored, enclosingNS string) (string, error) {
+	dec := xml.NewDecoder(strings.NewReader("<dead-property>" + stored + "</dead-property>"))
+	if _, err := dec.Token(); err != nil {
+		return "", err
+	}
+	fragment := newXMLFragmentWriter(newXMLNamespaceScope(), math.MaxInt)
+	fragment.enclosingNS = enclosingNS
+	fragment.repair = true
 	for {
 		token, err := dec.Token()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return err
+			return "", err
 		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			depth++
-			if depth == 1 {
-				continue
-			}
-			if err := fragment.writeToken(token); err != nil {
-				return err
-			}
-		case xml.EndElement:
-			if depth == 1 {
-				depth--
-				continue
-			}
-			if err := fragment.writeToken(token); err != nil {
-				return err
-			}
-			depth--
-		default:
-			if depth > 0 {
-				if err := fragment.writeToken(token); err != nil {
-					return err
-				}
-			}
+		if _, ok := token.(xml.EndElement); ok && fragment.atTopLevel() {
+			break
+		}
+		if err := fragment.writeToken(token); err != nil {
+			return "", err
 		}
 	}
-	return enc.EncodeToken(start.End())
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", errInvalidXMLValue
+	}
+	return fragment.finish()
 }
 
 // xmlFragmentWriter re-serializes decoded XML tokens, keeping the prefixes and
@@ -70,160 +69,201 @@ func (r rawXMLValue) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 // prefix from the bindings in scope, and spells names as prefixed local names,
 // which encoding/xml writes verbatim.
 //
-// The fragment is written into a document whose other bindings are unknown,
-// so every top-level element re-declares every binding in scope for it,
-// including those inherited from outside the fragment. Below the top level the
-// output scope then equals the input scope, and only each element's own
-// declarations need writing.
+// The fragment is read back without its ancestors, so each top-level element
+// also declares the inherited bindings its subtree uses. Which those are is
+// known only once the element closes, so it is written to element first and its
+// declarations are spliced into the start tag on the way to out.
 type xmlFragmentWriter struct {
-	enc *xml.Encoder
+	scope *xmlNamespaceScope
+	// inherited is how many of the scope's bindings the fragment's ancestors
+	// declared, and used the indexes of those the open top-level element uses.
+	inherited int
+	used      map[int]struct{}
+
 	// enclosingNS is the default namespace in force where the fragment is
 	// inserted.
 	enclosingNS string
-	// bindings is the input scope, innermost last; frames records its length
-	// at each open element.
-	bindings []xmlNamespaceBinding
-	frames   []int
-	// rejectUnbound refuses a prefix no declaration binds, which leaves a
-	// captured value without the namespace it names. Stored fragments are read
-	// leniently, so a legacy row still renders.
-	rejectUnbound bool
+	// repair leaves out what cannot be written, and declares a prefix the
+	// fragment does not, where a value being captured is refused.
+	repair bool
+	// limit bounds the octets written.
+	limit int
+
+	out     strings.Builder
+	element bytes.Buffer
+	enc     *xml.Encoder
+	open    []openXMLElement
+	// generated counts the prefixes made up for unbound attribute namespaces.
+	generated int
 }
 
-type xmlNamespaceBinding struct {
-	prefix string // "" for the default namespace
-	uri    string
+type openXMLElement struct {
+	name       string
+	scopeDepth int
 }
 
-var errUnboundXMLPrefix = errors.New("XML prefix is not bound to a namespace")
+// newXMLFragmentWriter returns a writer of a fragment whose ancestors declared
+// the bindings scope holds, refusing to write more than limit octets.
+func newXMLFragmentWriter(scope *xmlNamespaceScope, limit int) *xmlFragmentWriter {
+	w := &xmlFragmentWriter{scope: scope, inherited: len(scope.bindings), used: map[int]struct{}{}, limit: limit}
+	w.enc = xml.NewEncoder(&w.element)
+	return w
+}
 
-// newXMLFragmentWriter returns a writer of a fragment into enc. enclosingNS is
-// the default namespace in force at the insertion point, and inherited holds
-// the bindings the fragment's own ancestors declared.
-func newXMLFragmentWriter(enc *xml.Encoder, enclosingNS string, inherited []xmlNamespaceBinding, rejectUnbound bool) *xmlFragmentWriter {
-	return &xmlFragmentWriter{
-		enc:           enc,
-		enclosingNS:   enclosingNS,
-		bindings:      append([]xmlNamespaceBinding(nil), inherited...),
-		rejectUnbound: rejectUnbound,
+func (w *xmlFragmentWriter) atTopLevel() bool { return len(w.open) == 0 }
+
+// finish returns the fragment written.
+func (w *xmlFragmentWriter) finish() (string, error) {
+	if err := w.moveContent(); err != nil {
+		return "", err
 	}
-}
-
-// inScopeNamespaces returns inherited extended by the declarations on start.
-func inScopeNamespaces(start xml.StartElement, inherited []xmlNamespaceBinding) []xmlNamespaceBinding {
-	scope := inherited
-	for _, attr := range start.Attr {
-		if binding, ok := xmlnsBinding(attr); ok {
-			if len(scope) == len(inherited) {
-				scope = append([]xmlNamespaceBinding(nil), inherited...)
-			}
-			scope = append(scope, binding)
-		}
-	}
-	return scope
+	return w.out.String(), nil
 }
 
 func (w *xmlFragmentWriter) writeToken(token xml.Token) error {
+	var err error
 	switch token := token.(type) {
 	case xml.StartElement:
-		return w.writeStart(token)
+		err = w.writeStart(token)
 	case xml.EndElement:
-		name, _ := w.elementName(token.Name)
-		if n := len(w.frames); n > 0 {
-			w.bindings = w.bindings[:w.frames[n-1]]
-			w.frames = w.frames[:n-1]
+		err = w.writeEnd()
+	case xml.CharData:
+		w.useContentPrefixes(string(token))
+		err = w.enc.EncodeToken(token)
+	case xml.Comment:
+		// The decoder checks the characters of text but not of comments.
+		if wellFormedXMLCharData(string(token)) {
+			err = w.enc.EncodeToken(token)
+		} else if !w.repair {
+			err = fmt.Errorf("%w: invalid character in comment", errInvalidXMLValue)
 		}
-		return w.enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: name}})
 	default:
-		return w.enc.EncodeToken(token)
+		// An XML declaration or a DOCTYPE is not well-formed inside an
+		// element, and other processing instructions are not data to keep.
+		if !w.repair {
+			err = fmt.Errorf("%w: processing instruction or directive", errInvalidXMLValue)
+		}
 	}
+	if err != nil {
+		return err
+	}
+	return w.checkSize(0)
+}
+
+func (w *xmlFragmentWriter) checkSize(more int) error {
+	if w.out.Len()+w.element.Len() > w.limit-more {
+		return fmt.Errorf("%w: more than %d octets", errXMLValueTooLarge, w.limit)
+	}
+	return nil
 }
 
 func (w *xmlFragmentWriter) writeStart(start xml.StartElement) error {
-	topLevel := len(w.frames) == 0
-	w.frames = append(w.frames, len(w.bindings))
-	var attrs []xml.Attr
-	for _, attr := range start.Attr {
-		if binding, ok := xmlnsBinding(attr); ok {
-			w.bindings = append(w.bindings, binding)
-		}
-	}
+	topLevel := w.atTopLevel()
 	if topLevel {
-		attrs = w.declareScope(attrs)
-	} else {
-		attrs = w.declareOwn(attrs, len(start.Attr))
-	}
-
-	name, bound := w.elementName(start.Name)
-	if !bound {
-		if w.rejectUnbound {
-			return fmt.Errorf("%w: element %q", errUnboundXMLPrefix, start.Name.Space)
-		}
-		// Only a legacy stored row gets here; it is written in the namespace
-		// the decoder reported, as the default.
-		w.bindings = append(w.bindings, xmlNamespaceBinding{uri: start.Name.Space})
-		attrs = slices.DeleteFunc(attrs, func(attr xml.Attr) bool { return attr.Name.Local == "xmlns" })
-		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: start.Name.Space})
-		name = start.Name.Local
-	}
-
-	for _, attr := range start.Attr {
-		if _, ok := xmlnsBinding(attr); ok {
-			continue
-		}
-		name, err := w.attributeName(attr.Name, &attrs)
-		if err != nil {
+		if err := w.moveContent(); err != nil {
 			return err
 		}
-		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: name}, Value: attr.Value})
 	}
+	attrs, err := checkedXMLAttributes(start.Attr, w.repair)
+	if err != nil {
+		return err
+	}
+	scopeDepth := len(w.scope.bindings)
+	if err := w.scope.pushDeclarations(attrs); err != nil {
+		return err
+	}
+	name, err := w.elementName(start.Name)
+	if err != nil {
+		return err
+	}
+	attrs, err = w.writtenAttributes(attrs)
+	if err != nil {
+		return err
+	}
+	// Naming the element and its attributes may have declared more prefixes,
+	// so the declarations are collected last.
+	attrs = append(w.ownDeclarations(scopeDepth, topLevel), attrs...)
+	w.open = append(w.open, openXMLElement{name: name, scopeDepth: scopeDepth})
 	return w.enc.EncodeToken(xml.StartElement{Name: xml.Name{Local: name}, Attr: attrs})
 }
 
-// declareOwn writes the declarations the current element made, once per
-// prefix; a stored row can carry one twice.
-func (w *xmlFragmentWriter) declareOwn(attrs []xml.Attr, capacity int) []xml.Attr {
-	own := w.bindings[w.frames[len(w.frames)-1]:]
-	for i, binding := range own {
-		if w.redeclaredLater(own[i+1:], binding.prefix) {
+func (w *xmlFragmentWriter) writeEnd() error {
+	if w.atTopLevel() {
+		return fmt.Errorf("%w: unexpected end element", errInvalidXMLValue)
+	}
+	element := w.open[len(w.open)-1]
+	w.open = w.open[:len(w.open)-1]
+	w.scope.popTo(element.scopeDepth)
+	if err := w.enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: element.name}}); err != nil {
+		return err
+	}
+	if !w.atTopLevel() {
+		return nil
+	}
+	return w.closeTopLevel(element.name)
+}
+
+// closeTopLevel moves the top-level element just written to out, declaring the
+// inherited bindings it used in its start tag.
+func (w *xmlFragmentWriter) closeTopLevel(name string) error {
+	if err := w.enc.Flush(); err != nil {
+		return err
+	}
+	nameEnd := len("<") + len(name)
+	w.out.Write(w.element.Bytes()[:nameEnd])
+	for _, index := range slices.Sorted(maps.Keys(w.used)) {
+		declaration := declarationAttr(w.scope.bindings[index].xmlNamespaceBinding)
+		if err := w.checkSize(len(declaration.Value)); err != nil {
+			return err
+		}
+		w.out.WriteString(" " + declaration.Name.Local + `="`)
+		if err := xml.EscapeText(&w.out, []byte(declaration.Value)); err != nil {
+			return err
+		}
+		w.out.WriteString(`"`)
+	}
+	w.out.Write(w.element.Bytes()[nameEnd:])
+	w.element.Reset()
+	clear(w.used)
+	return nil
+}
+
+// moveContent moves text and comments written between top-level elements to
+// out.
+func (w *xmlFragmentWriter) moveContent() error {
+	if err := w.enc.Flush(); err != nil {
+		return err
+	}
+	w.out.Write(w.element.Bytes())
+	w.element.Reset()
+	// A name in top-level text has no element of the fragment to declare it.
+	clear(w.used)
+	return w.checkSize(0)
+}
+
+// ownDeclarations returns the declarations made since the scope held depth
+// bindings, once per prefix.
+func (w *xmlFragmentWriter) ownDeclarations(depth int, topLevel bool) []xml.Attr {
+	var attrs []xml.Attr
+	declaresDefault := false
+	for index := depth; index < len(w.scope.bindings); index++ {
+		binding := w.scope.bindings[index].xmlNamespaceBinding
+		if !w.scope.inForce(index) {
 			continue
 		}
-		if attrs == nil {
-			attrs = make([]xml.Attr, 0, capacity)
+		if binding.prefix == "" {
+			declaresDefault = true
+			if topLevel && binding.uri == w.enclosingNS {
+				continue
+			}
 		}
 		attrs = append(attrs, declarationAttr(binding))
 	}
-	return attrs
-}
-
-// declareScope writes every binding in scope for a top-level element, the
-// default only where it differs from the one the insertion point has.
-func (w *xmlFragmentWriter) declareScope(attrs []xml.Attr) []xml.Attr {
-	for i, binding := range w.bindings {
-		if w.redeclaredLater(w.bindings[i+1:], binding.prefix) {
-			continue
-		}
-		if binding.prefix == "" && binding.uri == w.enclosingNS {
-			continue
-		}
-		if binding.prefix != "" && binding.uri == "" {
-			continue
-		}
-		attrs = append(attrs, declarationAttr(binding))
-	}
-	if w.lookup("") != w.enclosingNS && !w.declares("") {
-		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: "xmlns"}})
+	// The insertion point's default namespace must not reach the fragment.
+	if topLevel && !declaresDefault && w.enclosingNS != "" {
+		attrs = append(attrs, declarationAttr(xmlNamespaceBinding{}))
 	}
 	return attrs
-}
-
-func (w *xmlFragmentWriter) redeclaredLater(later []xmlNamespaceBinding, prefix string) bool {
-	for _, binding := range later {
-		if binding.prefix == prefix {
-			return true
-		}
-	}
-	return false
 }
 
 func declarationAttr(binding xmlNamespaceBinding) xml.Attr {
@@ -233,93 +273,112 @@ func declarationAttr(binding xmlNamespaceBinding) xml.Attr {
 	return xml.Attr{Name: xml.Name{Local: "xmlns:" + binding.prefix}, Value: binding.uri}
 }
 
-func (w *xmlFragmentWriter) declares(prefix string) bool {
-	for _, binding := range w.bindings {
-		if binding.prefix == prefix {
-			return true
-		}
+func (w *xmlFragmentWriter) elementName(name xml.Name) (string, error) {
+	if len(name.Space) > maxXMLNamespaceBytes {
+		return "", fmt.Errorf("%w: element namespace is too long", errXMLValueTooLarge)
 	}
-	return false
+	if !validXMLNCName(name.Local) {
+		return "", fmt.Errorf("%w: element name %q", errInvalidXMLValue, name.Local)
+	}
+	if w.scope.defaultURI() == name.Space {
+		w.use("")
+		return name.Local, nil
+	}
+	if prefix, ok := w.scope.prefixFor(name.Space); ok {
+		w.use(prefix)
+		return prefix + ":" + name.Local, nil
+	}
+	if !w.repair {
+		return "", fmt.Errorf("%w: element prefix %q is reserved or not bound to a namespace", errInvalidXMLValue, name.Space)
+	}
+	if name.Space == xmlLangNamespace {
+		return "xml:" + name.Local, nil
+	}
+	// The element is written in the namespace the decoder reported.
+	binding := xmlNamespaceBinding{uri: name.Space}
+	if !validXMLDeclaration(binding) {
+		return "", fmt.Errorf("%w: element namespace %q", errInvalidXMLValue, name.Space)
+	}
+	return name.Local, w.scope.push(binding)
 }
 
-// lookup returns the namespace a prefix is bound to in the input scope; an
-// undeclared default is no namespace.
-func (w *xmlFragmentWriter) lookup(prefix string) string {
-	for i := len(w.bindings) - 1; i >= 0; i-- {
-		if w.bindings[i].prefix == prefix {
-			return w.bindings[i].uri
+// writtenAttributes returns attrs without their declarations, each name
+// spelled as it is written.
+func (w *xmlFragmentWriter) writtenAttributes(attrs []xml.Attr) ([]xml.Attr, error) {
+	written := make([]xml.Attr, 0, len(attrs))
+	for _, attr := range attrs {
+		if _, ok := xmlnsBinding(attr); ok {
+			continue
 		}
-	}
-	return ""
-}
-
-// prefixFor returns a prefix bound to uri and not shadowed, preferring the
-// default namespace when elements may use it.
-func (w *xmlFragmentWriter) prefixFor(uri string, allowDefault bool) (string, bool) {
-	if allowDefault && w.lookup("") == uri {
-		return "", true
-	}
-	for i := len(w.bindings) - 1; i >= 0; i-- {
-		binding := w.bindings[i]
-		if binding.prefix != "" && binding.uri == uri && w.lookup(binding.prefix) == uri {
-			return binding.prefix, true
+		name, err := w.attributeName(attr.Name)
+		if err != nil {
+			return nil, err
 		}
+		w.useContentPrefixes(attr.Value)
+		written = append(written, xml.Attr{Name: xml.Name{Local: name}, Value: attr.Value})
 	}
-	return "", false
-}
-
-func (w *xmlFragmentWriter) elementName(name xml.Name) (string, bool) {
-	prefix, ok := w.prefixFor(name.Space, true)
-	if !ok {
-		return name.Local, false
-	}
-	if prefix == "" {
-		return name.Local, true
-	}
-	return prefix + ":" + name.Local, true
+	return written, nil
 }
 
 // attributeName spells a qualified attribute with a bound prefix. XML
 // Namespaces Section 6.2: the default declaration never reaches an attribute.
-func (w *xmlFragmentWriter) attributeName(name xml.Name, attrs *[]xml.Attr) (string, error) {
+func (w *xmlFragmentWriter) attributeName(name xml.Name) (string, error) {
 	switch name.Space {
 	case "":
 		return name.Local, nil
 	case xmlLangNamespace:
 		return "xml:" + name.Local, nil
 	}
-	if prefix, ok := w.prefixFor(name.Space, false); ok {
+	if prefix, ok := w.scope.prefixFor(name.Space); ok {
+		w.use(prefix)
 		return prefix + ":" + name.Local, nil
 	}
-	if w.rejectUnbound {
-		return "", fmt.Errorf("%w: attribute %q", errUnboundXMLPrefix, name.Space)
+	if !w.repair {
+		return "", fmt.Errorf("%w: attribute prefix %q is not bound to a namespace", errInvalidXMLValue, name.Space)
 	}
-	prefix := w.freshPrefix()
-	w.bindings = append(w.bindings, xmlNamespaceBinding{prefix: prefix, uri: name.Space})
-	*attrs = append(*attrs, xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: name.Space})
-	return prefix + ":" + name.Local, nil
+	binding := xmlNamespaceBinding{prefix: w.freshPrefix(), uri: name.Space}
+	if !validXMLDeclaration(binding) {
+		return "", fmt.Errorf("%w: attribute namespace %q", errInvalidXMLValue, name.Space)
+	}
+	return binding.prefix + ":" + name.Local, w.scope.push(binding)
 }
 
 func (w *xmlFragmentWriter) freshPrefix() string {
-	for n := 1; ; n++ {
-		prefix := "ns" + strconv.Itoa(n)
-		if !w.declares(prefix) {
+	for {
+		w.generated++
+		prefix := "ns" + strconv.Itoa(w.generated)
+		if _, declared := w.scope.current[prefix]; !declared {
 			return prefix
 		}
 	}
 }
 
-// xmlnsBinding reads an xmlns attribute as the binding it declares.
-// Decoder.Token leaves xmlns:d as {Space: "xmlns", Local: "d"} and a bare xmlns
-// as {Local: "xmlns"}.
-func xmlnsBinding(attr xml.Attr) (xmlNamespaceBinding, bool) {
-	switch {
-	case attr.Name.Space == "xmlns":
-		return xmlNamespaceBinding{prefix: attr.Name.Local, uri: attr.Value}, true
-	case attr.Name.Space == "" && attr.Name.Local == "xmlns":
-		return xmlNamespaceBinding{uri: attr.Value}, true
-	default:
-		return xmlNamespaceBinding{}, false
+// use records that the open top-level element depends on the binding in force
+// for prefix, when the fragment inherited it.
+func (w *xmlFragmentWriter) use(prefix string) {
+	if index, ok := w.scope.current[prefix]; ok && index < w.inherited {
+		w.used[index] = struct{}{}
+	}
+}
+
+// useContentPrefixes records the prefixes text or an attribute value may name
+// something with. Only the vocabulary knows which values hold QNames, so
+// anything shaped like a prefix counts, and any value may hold an unprefixed
+// name, which resolves against the default namespace.
+func (w *xmlFragmentWriter) useContentPrefixes(value string) {
+	if w.inherited == 0 || strings.Trim(value, xmlWhitespace) == "" {
+		return
+	}
+	w.use("")
+	nameStart := 0
+	for i, r := range value {
+		switch {
+		case r == ':':
+			w.use(strings.TrimLeftFunc(value[nameStart:i], func(r rune) bool { return !xmlNameStartCharacter(r) }))
+			nameStart = i + 1
+		case !xmlNameCharacter(r):
+			nameStart = i + utf8.RuneLen(r)
+		}
 	}
 }
 
