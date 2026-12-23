@@ -153,6 +153,14 @@ func TestRFC6352_QueryTextMatchCollations(t *testing.T) {
 			wantPrecondition: "supported-collation",
 		},
 		{
+			name:  "Section8_3_RejectsUnsupportedCollationBeforeASupportedOne",
+			depth: "1",
+			body: addressbookQuery(getetagProp,
+				`<card:filter><card:prop-filter name="FN"><card:text-match collation="i;not-supported">alice</card:text-match><card:text-match>alice</card:text-match></card:prop-filter></card:filter>`),
+			wantStatus:       http.StatusNotImplemented,
+			wantPrecondition: "supported-collation",
+		},
+		{
 			name:             "Section8_3_RejectsWildcardCollationIdentifiers",
 			depth:            "1",
 			body:             propTextMatchQuery("FN", `collation="i;unicode-*" match-type="contains"`, "alice"),

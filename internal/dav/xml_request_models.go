@@ -288,11 +288,13 @@ type cardFilter struct {
 	allOf bool // prepared by prepareCardFilter
 }
 
+// cardPropFilter is CARDDAV:prop-filter, whose Test combines any number of
+// text-matches and param-filters (RFC 6352 §10.5.1).
 type cardPropFilter struct {
 	Test         string            `xml:"test,attr,omitempty"`
 	Name         string            `xml:"name,attr"`
 	IsNotDefined *struct{}         `xml:"urn:ietf:params:xml:ns:carddav is-not-defined"`
-	TextMatch    *textMatch        `xml:"urn:ietf:params:xml:ns:carddav text-match"`
+	TextMatch    []textMatch       `xml:"urn:ietf:params:xml:ns:carddav text-match"`
 	ParamFilter  []cardParamFilter `xml:"urn:ietf:params:xml:ns:carddav param-filter"`
 
 	// Prepared by prepareCardFilter.

@@ -189,11 +189,9 @@ func TestSearchedPrincipalHrefsAreReadable(t *testing.T) {
 	user := &store.User{ID: 1, FullName: "Owner"}
 	h := principalSearchServer()
 	search := serveDirectAs(h, user, "REPORT", "/dav/principals/", "", principalSearchBody(` test="anyof"`, propertySearch("ali", "<D:displayname/>"), propertySearch("o", "<D:displayname/>")))
-	hrefs := decodeMultistatus(t, search).hrefs()
-	if want := []string{"/dav/principals/1/", "/dav/principals/3/"}; !slices.Equal(hrefs, want) {
-		t.Fatalf("search lists %v, want %v", hrefs, want)
-	}
-	for _, href := range hrefs {
+	listed := decodeMultistatus(t, search)
+	listed.assertHrefs(t, "/dav/principals/1/", "/dav/principals/3/")
+	for _, href := range listed.hrefs() {
 		rr := serveDirectAs(h, user, "PROPFIND", href, "0", propfindSelectorBody("<D:displayname/><D:principal-URL/><D:current-user-principal/>"))
 		if rr.Code != http.StatusMultiStatus {
 			t.Fatalf("PROPFIND %s = %d, want 207: %s", href, rr.Code, rr.Body.String())

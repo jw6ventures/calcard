@@ -103,7 +103,7 @@ func TestPreparedCardDAVTextMatchesKeepCollationAndParameterSemantics(t *testing
 func BenchmarkPreparedCardDAVTextMatch(b *testing.B) {
 	for _, size := range []int{64, 65536} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
-			filter := &cardFilter{PropFilter: []cardPropFilter{{Name: "NOTE", TextMatch: &textMatch{Text: strings.Repeat("z", size)}}}}
+			filter := &cardFilter{PropFilter: []cardPropFilter{{Name: "NOTE", TextMatch: []textMatch{{Text: strings.Repeat("z", size)}}}}}
 			prepareCardFilter(filter)
 			contact := store.Contact{RawVCard: buildVCard("3.0", "UID:bench", "FN:Person", "NOTE:a note")}
 			b.ReportAllocs()

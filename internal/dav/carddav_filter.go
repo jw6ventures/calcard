@@ -57,8 +57,10 @@ func validateCardFilter(filter *cardFilter) error {
 		if !supportedCardDAVFilterProps.contains(baseName) && !strings.HasPrefix(baseName, "X-") {
 			return errUnsupportedCardFilter
 		}
-		if propFilter.TextMatch != nil && !collationSupported(propFilter.TextMatch) {
-			return errUnsupportedCardCollation
+		for i := range propFilter.TextMatch {
+			if !collationSupported(&propFilter.TextMatch[i]) {
+				return errUnsupportedCardCollation
+			}
 		}
 		for _, paramFilter := range propFilter.ParamFilter {
 			if !supportedCardDAVFilterParams.contains(paramFilter.normalizedName()) {
@@ -149,7 +151,9 @@ func prepareCardFilter(filter *cardFilter) {
 		pf := &filter.PropFilter[i]
 		pf.target = pf.normalizedName()
 		pf.allOf = strings.EqualFold(strings.TrimSpace(pf.Test), "allof")
-		prepare(pf.TextMatch)
+		for j := range pf.TextMatch {
+			prepare(&pf.TextMatch[j])
+		}
 		for j := range pf.ParamFilter {
 			param := &pf.ParamFilter[j]
 			param.target = param.normalizedName()
@@ -227,19 +231,16 @@ func matchesCardPropFilter(props []vcardProperty, filter *cardPropFilter) bool {
 }
 
 func matchesCardProp(prop *vcardProperty, filter *cardPropFilter) bool {
-	offset := 0
-	if filter.TextMatch != nil {
-		offset = 1
-	}
-	n := offset + len(filter.ParamFilter)
+	textMatches := len(filter.TextMatch)
+	n := textMatches + len(filter.ParamFilter)
 	if n == 0 {
 		return true
 	}
 	return combineChecks(filter.allOf, n, func(i int) bool {
-		if i < offset {
-			return matchTextValue(prop.Value, filter.TextMatch)
+		if i < textMatches {
+			return matchTextValue(prop.Value, &filter.TextMatch[i])
 		}
-		return matchesCardParamFilter(prop, &filter.ParamFilter[i-offset])
+		return matchesCardParamFilter(prop, &filter.ParamFilter[i-textMatches])
 	})
 }
 
@@ -268,41 +269,59 @@ func matchesCardParamFilter(prop *vcardProperty, filter *cardParamFilter) bool {
 // store.ContactRepository.ListMetadataForBookPageAfterWithTerms tests. A
 // property value is a substring of its unfolded content line
 // (vcard.ContentLines, vcard.ParseLine), so a value matching a text-match
-// puts the match's term in the body. ok is false for a filter that can match
+// puts the match's term in the body. It reports false for a filter that can match
 // a card holding no such term: one matching by a property's absence, by a
 // negated or empty text-match, by a parameter alone, or by text the store
 // cannot compare as the collation folds it.
-func cardFilterBodyTerms(filter *cardFilter) (terms []string, ok bool) {
+func cardFilterBodyTerms(filter *cardFilter) ([]string, bool) {
 	if filter == nil || len(filter.PropFilter) == 0 {
 		return nil, false
 	}
 	if filter.allOf {
-		// A match satisfies every prop-filter, so the terms of one suffice.
-		for i := range filter.PropFilter {
-			if terms, ok := cardPropFilterBodyTerms(&filter.PropFilter[i]); ok {
-				return terms, true
-			}
-		}
-		return nil, false
+		return firstBodyTerms(filter.PropFilter, cardPropFilterBodyTerms)
 	}
-	for i := range filter.PropFilter {
-		propTerms, ok := cardPropFilterBodyTerms(&filter.PropFilter[i])
-		if !ok {
-			return nil, false
-		}
-		terms = append(terms, propTerms...)
-	}
-	slices.Sort(terms)
-	return slices.Compact(terms), true
+	return allBodyTerms(filter.PropFilter, cardPropFilterBodyTerms)
 }
 
 // cardPropFilterBodyTerms is cardFilterBodyTerms for one prop-filter, which
-// only a text-match every matching property satisfies constrains.
+// its text-matches alone constrain: under anyof, a param-filter beside them
+// lets a property holding none of their terms match.
 func cardPropFilterBodyTerms(filter *cardPropFilter) ([]string, bool) {
-	if filter.IsNotDefined != nil || filter.TextMatch == nil || (!filter.allOf && len(filter.ParamFilter) > 0) {
+	switch {
+	case filter.IsNotDefined != nil || len(filter.TextMatch) == 0:
+		return nil, false
+	case filter.allOf:
+		return firstBodyTerms(filter.TextMatch, textMatchBodyTerms)
+	case len(filter.ParamFilter) > 0:
 		return nil, false
 	}
-	return textMatchBodyTerms(filter.TextMatch)
+	return allBodyTerms(filter.TextMatch, textMatchBodyTerms)
+}
+
+// firstBodyTerms is the body terms of conditions a match satisfies all of,
+// for which those of any one suffice.
+func firstBodyTerms[T any](conditions []T, bodyTerms func(*T) ([]string, bool)) ([]string, bool) {
+	for i := range conditions {
+		if terms, ok := bodyTerms(&conditions[i]); ok {
+			return terms, true
+		}
+	}
+	return nil, false
+}
+
+// allBodyTerms is the body terms of conditions a match satisfies any of: those
+// of every one, and none where one condition has none.
+func allBodyTerms[T any](conditions []T, bodyTerms func(*T) ([]string, bool)) ([]string, bool) {
+	var all []string
+	for i := range conditions {
+		terms, ok := bodyTerms(&conditions[i])
+		if !ok {
+			return nil, false
+		}
+		all = append(all, terms...)
+	}
+	slices.Sort(all)
+	return slices.Compact(all), true
 }
 
 // textMatchBodyTerms names what a value matching match holds. Every match
