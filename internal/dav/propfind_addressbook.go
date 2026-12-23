@@ -66,7 +66,7 @@ func (b *propfindBuild) addressBookMemberResponses(ctx context.Context, cleanPat
 	if !ok {
 		return nil, http.ErrNotSupported
 	}
-	bookID, ok, err := h.resolveAddressBookID(ctx, user, strings.TrimSpace(segments[0]))
+	bookID, ok, err := h.resolveAddressBookID(ctx, user, segments[0])
 	if err != nil {
 		if errors.Is(err, errAmbiguousAddressBook) {
 			return nil, errAmbiguousAddressBook

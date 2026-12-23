@@ -22,6 +22,9 @@ type aclEntryCache struct {
 	// follows it. The next batch replaces them, so a REPORT paging through a
 	// large collection holds one page of them, not every page's.
 	members map[string][]store.ACLEntry
+	// inherited holds, by collection path, the entries of the collection as
+	// inheritedACEs encodes them for its members.
+	inherited map[string][]byte
 }
 
 func newACLEntryCache() *aclEntryCache {
@@ -60,6 +63,22 @@ func (c *aclEntryCache) put(key string, entries []store.ACLEntry) {
 	c.entries[key] = entries
 }
 
+func (c *aclEntryCache) inheritedACEs(collectionPath string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	encoded, ok := c.inherited[collectionPath]
+	return encoded, ok
+}
+
+func (c *aclEntryCache) putInheritedACEs(collectionPath string, encoded []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inherited == nil {
+		c.inherited = make(map[string][]byte)
+	}
+	c.inherited[collectionPath] = encoded
+}
+
 // putMemberBatch replaces the member entries of the last batch with members.
 func (c *aclEntryCache) putMemberBatch(members map[string][]store.ACLEntry) {
 	c.mu.Lock()
@@ -72,6 +91,7 @@ func (c *aclEntryCache) invalidate() {
 	defer c.mu.Unlock()
 	clear(c.entries)
 	c.members = nil
+	c.inherited = nil
 }
 
 // cacheACLEntries reads, in one query, the ACL of each of paths the request's

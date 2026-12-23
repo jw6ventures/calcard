@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -47,35 +48,13 @@ func (h *DavServer) resolveMemberName(ctx context.Context, domain davPathDomain,
 // exists is read, in one metadata read without the members' bodies: a URL
 // resolved for a getetag-only REPORT must not cost a body read.
 func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, collectionID int64, name, legacy string) (string, error) {
-	// A legacy reading of the segment that has no path of its own is no
-	// member the URL can name: a/..b never answers for the member a/.
-	candidates := make([]string, 0, 2)
-	for _, candidate := range []string{name, legacy} {
-		if addressableMemberName(candidate) {
-			candidates = append(candidates, candidate)
-		}
-	}
+	candidates := addressableMemberNames(name, legacy)
 	if len(candidates) == 0 {
 		return name, nil
 	}
-	stored := make(map[string]struct{}, len(candidates))
-	switch {
-	case domain == davPathCalendar && h.store.Events != nil:
-		events, err := h.store.Events.ListMetadataByResourceNames(ctx, collectionID, candidates)
-		if err != nil {
-			return "", err
-		}
-		for i := range events {
-			stored[eventResourceName(events[i])] = struct{}{}
-		}
-	case domain == davPathAddressBook && h.store.Contacts != nil:
-		contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, collectionID, candidates)
-		if err != nil {
-			return "", err
-		}
-		for i := range contacts {
-			stored[contactResourceName(contacts[i])] = struct{}{}
-		}
+	stored, err := h.storedMemberNames(ctx, domain, collectionID, candidates)
+	if err != nil {
+		return "", err
 	}
 	for _, candidate := range candidates {
 		if _, ok := stored[candidate]; ok {
@@ -83,6 +62,48 @@ func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, 
 		}
 	}
 	return name, nil
+}
+
+// addressableMemberNames are those of names a member can answer at. A legacy
+// reading of a segment that has no path of its own is no member the URL can
+// name: a/..b never answers for the member a/.
+func addressableMemberNames(names ...string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return !addressableMemberName(name) })
+}
+
+// memberNameCandidates are the stored names a member answering at segment can
+// have, as resolveMemberName tries them.
+func memberNameCandidates(segment string, domain davPathDomain) []string {
+	name, legacy := memberNameFromSegment(segment, domain), legacyMemberName(segment)
+	if legacy == name || legacy == "" {
+		return addressableMemberNames(name)
+	}
+	return addressableMemberNames(name, legacy)
+}
+
+// storedMemberNames is the set of names the members of collectionID are
+// stored under, read in one metadata read without the members' bodies.
+func (h *DavServer) storedMemberNames(ctx context.Context, domain davPathDomain, collectionID int64, names []string) (map[string]struct{}, error) {
+	stored := make(map[string]struct{}, len(names))
+	switch {
+	case domain == davPathCalendar && h.store.Events != nil:
+		events, err := h.store.Events.ListMetadataByResourceNames(ctx, collectionID, names)
+		if err != nil {
+			return nil, err
+		}
+		for i := range events {
+			stored[eventResourceName(events[i])] = struct{}{}
+		}
+	case domain == davPathAddressBook && h.store.Contacts != nil:
+		contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, collectionID, names)
+		if err != nil {
+			return nil, err
+		}
+		for i := range contacts {
+			stored[contactResourceName(contacts[i])] = struct{}{}
+		}
+	}
+	return stored, nil
 }
 
 // invalidateRequestResolution drops what the request has read and resolved --

@@ -4636,6 +4636,7 @@ func (f *fakeUserRepo) ListActive(ctx context.Context) ([]store.User, error) {
 	return result, nil
 }
 
+func (f *fakeUserRepo) ListByIDs(context.Context, []int64) ([]store.User, error) { return nil, nil }
 func (f *fakeUserRepo) ListActiveContaining(context.Context, store.ActiveUserSearch) ([]store.User, error) {
 	return nil, nil
 }

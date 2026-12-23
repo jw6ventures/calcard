@@ -350,12 +350,9 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 				}
 			}
 			p.ACL = buildACLPropFromEntries(entries)
-			if len(inheritedEntries) != 0 {
-				inherited := buildACLPropFromEntries(inheritedEntries)
-				for i := range inherited.ACE {
-					inherited.ACE[i].Inherited = &aceInheritedResp{Href: ensureCollectionHref(inheritedACLPath)}
-				}
-				p.ACL.ACE = append(p.ACL.ACE, inherited.ACE...)
+			p.ACL.InheritedACEs, err = inheritedACEs(ctx, inheritedACLPath, inheritedEntries)
+			if err != nil {
+				return err
 			}
 			if ownerHref != "" {
 				p.ACL.ACE = append([]aceResp{protectedOwnerACEForPath(ctx, resourcePath, ownerHref)}, p.ACL.ACE...)

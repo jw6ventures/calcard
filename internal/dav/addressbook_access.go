@@ -33,6 +33,12 @@ func (h *DavServer) loadAddressBookByName(ctx context.Context, user *store.User,
 	if err != nil {
 		return nil, err
 	}
+	return addressBookBoundBy(books, name)
+}
+
+// addressBookBoundBy is the address book of books, those one user owns, that
+// the collection segment name binds.
+func addressBookBoundBy(books []store.AddressBook, name string) (*store.AddressBook, error) {
 	var match *store.AddressBook
 	for _, book := range books {
 		if book.Name != name {

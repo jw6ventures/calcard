@@ -189,7 +189,7 @@ func (h *DavServer) loadCalendarWithPrivilege(ctx context.Context, user *store.U
 	if err != nil {
 		return nil, err
 	}
-	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
+	decisionPath, err := h.collectionDecisionPath(ctx, user, calendarPrefix, id, cleanPath)
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +349,12 @@ func (h *DavServer) loadCalendarByName(ctx context.Context, user *store.User, na
 	if err != nil {
 		return nil, err
 	}
+	return calendarBoundBy(accessible, user, name)
+}
+
+// calendarBoundBy is the calendar of accessible, those user can access, that
+// the collection segment name binds.
+func calendarBoundBy(accessible []store.CalendarAccess, user *store.User, name string) (*store.CalendarAccess, error) {
 	var match *store.CalendarAccess
 	best, ambiguous := store.CalendarUnbound, false
 	for i := range accessible {

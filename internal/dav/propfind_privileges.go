@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path"
-	"strconv"
 	"strings"
 
 	aclutil "github.com/jw6ventures/calcard/internal/acl"
@@ -32,7 +31,7 @@ func (h *DavServer) ownerPrincipalForPath(ctx context.Context, user *store.User,
 	cleanPath := cleanDAVPath(resourcePath)
 	switch {
 	case strings.HasPrefix(cleanPath, principalPrefix+"/"):
-		if id, err := strconv.ParseInt(collectionSegmentOf(cleanPath, principalPrefix), 10, 64); err == nil {
+		if id, ok := parsePrincipalPath(cleanPath); ok {
 			return aclutil.PrincipalHref(id), nil
 		}
 	case strings.HasPrefix(cleanPath, calendarPrefix+"/"):

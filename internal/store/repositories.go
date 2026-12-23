@@ -9,6 +9,8 @@ import (
 type UserRepository interface {
 	UpsertOAuthUser(ctx context.Context, subject, email, fullName, firstName string) (*User, error)
 	GetByID(ctx context.Context, id int64) (*User, error)
+	// ListByIDs lists the users with ids; an ID no user has is left out.
+	ListByIDs(ctx context.Context, ids []int64) ([]User, error)
 	GetByEmail(ctx context.Context, email string) (*User, error)
 	ListActive(ctx context.Context) ([]User, error)
 	// ListActiveContaining returns, in ListActive's order, exactly the active
@@ -180,13 +182,21 @@ type SessionRepository interface {
 // LockRepository handles WebDAV lock storage. It judges lock expiry by its own
 // clock: its lookups return only the locks active by it, and a lock created
 // with a zero ExpiresAt, or refreshed with a zero newExpiry, expires its
-// timeout in seconds from it.
+// timeout in seconds from it. Only ListByResourcesWithOwners, Create and
+// Refresh return a lock's OwnerInfo: the other lookups serve decisions that
+// never read it, so they do not fetch it.
 type LockRepository interface {
 	Create(ctx context.Context, lock Lock) (*Lock, error)
 	GetByToken(ctx context.Context, token string) (*Lock, error)
 	ListByResource(ctx context.Context, resourcePath string) ([]Lock, error)
 	ListByResources(ctx context.Context, paths []string) ([]Lock, error)
+	// ListByResourcesWithOwners is ListByResources with each lock's
+	// OwnerInfo, for DAV:lockdiscovery.
+	ListByResourcesWithOwners(ctx context.Context, paths []string) ([]Lock, error)
 	ListByResourcePrefix(ctx context.Context, prefix string) ([]Lock, error)
+	// ListByResourcePrefixes is ListByResourcePrefix for each of prefixes, no
+	// one of which starts with another, in one read.
+	ListByResourcePrefixes(ctx context.Context, prefixes []string) ([]Lock, error)
 	MoveResourcePath(ctx context.Context, fromPath, toPath string) error
 	DeleteByResourcePath(ctx context.Context, resourcePath string) error
 	Delete(ctx context.Context, token string) error

@@ -2184,6 +2184,15 @@ type lockRepo struct {
 	pool dbPool
 }
 
+// Every resource a lock covers reports it in DAV:lockdiscovery, to everyone who
+// can read the resource, so the number of locks is bounded: the active ones
+// rooted at one resource, which only shared locks can make more than one, and
+// the active ones one user holds.
+const (
+	maxLocksPerResource = 8
+	maxLocksPerUser     = 1000
+)
+
 func validateLockDepth(depth string) error {
 	switch strings.ToLower(strings.TrimSpace(depth)) {
 	case "0", "infinity":
@@ -2251,12 +2260,14 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 	if err != nil {
 		return nil, err
 	}
+	sharing := 0
 	for rows.Next() {
 		var existingScope string
 		if err := rows.Scan(&existingScope); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		sharing++
 		if existingScope == "exclusive" || lock.LockScope == "exclusive" {
 			rows.Close()
 			return nil, ErrLockConflict
@@ -2265,6 +2276,9 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if sharing >= maxLocksPerResource {
+		return nil, ErrLockLimit
 	}
 
 	// Check for depth-infinity ancestor locks that would conflict.
@@ -2321,18 +2335,28 @@ func createLockTx(ctx context.Context, tx *sql.Tx, lock Lock, acl *ACLGuard) (*L
 		}
 	}
 
+	// LOCKs of one user on different resources do not wait for each other, so
+	// those running at once can each find room here: the bound can be passed
+	// by the few that do.
+	const heldQ = `SELECT count(*) FROM locks WHERE user_id = $1 AND expires_at > clock_timestamp()`
+	var held int
+	if err := tx.QueryRowContext(ctx, heldQ, lock.UserID).Scan(&held); err != nil {
+		return nil, err
+	}
+	if held >= maxLocksPerUser {
+		return nil, ErrLockLimit
+	}
+
 	const insertQ = `
 INSERT INTO locks (token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp() + $8::integer * interval '1 second'))
-RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at
-`
+RETURNING ` + lockColumnsWithOwner
 	var expiresAt *time.Time
 	if !lock.ExpiresAt.IsZero() {
 		expiresAt = &lock.ExpiresAt
 	}
-	row := tx.QueryRowContext(ctx, insertQ, lock.Token, lock.ResourcePath, lock.UserID, lock.LockScope, lock.LockType, lock.Depth, lock.OwnerInfo, lock.TimeoutSeconds, expiresAt)
-	var l Lock
-	if err := row.Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
+	l, err := scanLockWithOwner(tx.QueryRowContext(ctx, insertQ, lock.Token, lock.ResourcePath, lock.UserID, lock.LockScope, lock.LockType, lock.Depth, lock.OwnerInfo, lock.TimeoutSeconds, expiresAt).Scan)
+	if err != nil {
 		return nil, err
 	}
 	return &l, nil
@@ -2647,69 +2671,70 @@ func lockAncestorPaths(p string) []string {
 	return ancestors
 }
 
-func (r *lockRepo) GetByToken(ctx context.Context, token string) (*Lock, error) {
-	const q = `SELECT id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at FROM locks WHERE token=$1 AND expires_at > NOW()`
-	defer observeDB(ctx, "locks.get_by_token")()
+// lockColumns are a lock's columns but owner_info, which nothing but
+// DAV:lockdiscovery and the answer to a LOCK reads.
+const (
+	lockColumns          = `id, token, resource_path, user_id, lock_scope, lock_type, depth, timeout_seconds, created_at, expires_at`
+	lockColumnsWithOwner = lockColumns + `, owner_info`
+)
+
+// scanLock scans the lockColumns of a row.
+func scanLock(scan rowScanner) (Lock, error) {
 	var l Lock
-	if err := r.pool.QueryRowContext(ctx, q, token).Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
+	err := scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt)
+	return l, err
+}
+
+// scanLockWithOwner scans the lockColumnsWithOwner of a row.
+func scanLockWithOwner(scan rowScanner) (Lock, error) {
+	var l Lock
+	err := scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt, &l.OwnerInfo)
+	return l, err
+}
+
+func (r *lockRepo) GetByToken(ctx context.Context, token string) (*Lock, error) {
+	const q = `SELECT ` + lockColumns + ` FROM locks WHERE token=$1 AND expires_at > NOW()`
+	defer observeDB(ctx, "locks.get_by_token")()
+	l, err := scanLock(r.pool.QueryRowContext(ctx, q, token).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &l, nil
 }
 
 func (r *lockRepo) ListByResource(ctx context.Context, resourcePath string) ([]Lock, error) {
-	const q = `SELECT id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at FROM locks WHERE resource_path=$1 AND expires_at > NOW() ORDER BY created_at`
+	const q = `SELECT ` + lockColumns + ` FROM locks WHERE resource_path=$1 AND expires_at > NOW() ORDER BY created_at`
 	defer observeDB(ctx, "locks.list_by_resource")()
-	rows, err := r.pool.QueryContext(ctx, q, resourcePath)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []Lock
-	for rows.Next() {
-		var l Lock
-		if err := rows.Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
-			return nil, err
-		}
-		result = append(result, l)
-	}
-	return result, rows.Err()
+	return queryMembers(ctx, r.pool, q, scanLock, resourcePath)
 }
 
 func (r *lockRepo) ListByResources(ctx context.Context, paths []string) ([]Lock, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	const q = `SELECT id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at, id`
+	const q = `SELECT ` + lockColumns + ` FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at, id`
 	defer observeDB(ctx, "locks.list_by_resources")()
-	rows, err := r.pool.QueryContext(ctx, q, pq.Array(paths))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []Lock
-	for rows.Next() {
-		var l Lock
-		if err := rows.Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
-			return nil, err
-		}
-		result = append(result, l)
-	}
-	return result, rows.Err()
+	return queryMembers(ctx, r.pool, q, scanLock, pq.Array(paths))
 }
 
-const lockColumns = `id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at`
+func (r *lockRepo) ListByResourcesWithOwners(ctx context.Context, paths []string) ([]Lock, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	const q = `SELECT ` + lockColumnsWithOwner + ` FROM locks WHERE resource_path = ANY($1) AND expires_at > NOW() ORDER BY created_at, id`
+	defer observeDB(ctx, "locks.list_by_resources_with_owners")()
+	return queryMembers(ctx, r.pool, q, scanLockWithOwner, pq.Array(paths))
+}
 
 // The active locks at paths starting with a prefix, read as the byte range
 // lockPathPrefixRange gives, which idx_locks_resource_path_pattern serves under
 // a generic plan as well as a custom one; starts_with keeps the range exact.
 const (
 	lockPrefixQuery                   = `SELECT ` + lockColumns + ` FROM locks WHERE resource_path ~>=~ $1 AND resource_path ~<~ $2 AND starts_with(resource_path, $1) AND expires_at > NOW() ORDER BY created_at`
+	lockPrefixesQuery                 = `SELECT ` + lockColumns + ` FROM unnest($1::text[], $2::text[]) AS prefix(low, high) JOIN locks ON resource_path ~>=~ prefix.low AND resource_path ~<~ prefix.high AND starts_with(resource_path, prefix.low) WHERE expires_at > NOW() ORDER BY created_at, id`
 	lockDescendantScopeQuery          = `SELECT lock_scope FROM locks WHERE resource_path ~>=~ $1 AND resource_path ~<~ $2 AND starts_with(resource_path, $1) AND expires_at > clock_timestamp()`
 	lockUnboundedPrefixQuery          = `SELECT ` + lockColumns + ` FROM locks WHERE starts_with(resource_path, $1) AND expires_at > NOW() ORDER BY created_at`
 	lockUnboundedDescendantScopeQuery = `SELECT lock_scope FROM locks WHERE starts_with(resource_path, $1) AND expires_at > clock_timestamp()`
@@ -2736,21 +2761,23 @@ func (r *lockRepo) ListByResourcePrefix(ctx context.Context, prefix string) ([]L
 	if !bounded {
 		query, args = lockUnboundedPrefixQuery, []any{prefix}
 	}
-	rows, err := r.pool.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	return queryMembers(ctx, r.pool, query, scanLock, args...)
+}
 
-	var result []Lock
-	for rows.Next() {
-		var l Lock
-		if err := rows.Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt); err != nil {
-			return nil, err
+func (r *lockRepo) ListByResourcePrefixes(ctx context.Context, prefixes []string) ([]Lock, error) {
+	defer observeDB(ctx, "locks.list_by_resource_prefixes")()
+	lows, highs := make([]string, 0, len(prefixes)), make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		low, high, bounded := lockPathPrefixRange(prefix)
+		if !bounded {
+			return nil, fmt.Errorf("lock path prefix %q has no upper bound", prefix)
 		}
-		result = append(result, l)
+		lows, highs = append(lows, low), append(highs, high)
 	}
-	return result, rows.Err()
+	if len(lows) == 0 {
+		return nil, nil
+	}
+	return queryMembers(ctx, r.pool, lockPrefixesQuery, scanLock, pq.Array(lows), pq.Array(highs))
 }
 
 func (r *lockRepo) MoveResourcePath(ctx context.Context, fromPath, toPath string) error {
@@ -2932,9 +2959,8 @@ func refreshLockUnderPathLocks(ctx context.Context, pool txBeginner, token, root
 	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, resourcePath); err != nil {
 		return nil, err
 	}
-	const q = `UPDATE locks SET timeout_seconds=$1, expires_at=COALESCE($2::timestamptz, clock_timestamp() + $1::integer * interval '1 second') WHERE token=$3 AND resource_path=$4 AND expires_at > clock_timestamp() RETURNING ` + lockColumns
-	var l Lock
-	err = tx.QueryRowContext(ctx, q, newTimeout, newExpiry, token, resourcePath).Scan(&l.ID, &l.Token, &l.ResourcePath, &l.UserID, &l.LockScope, &l.LockType, &l.Depth, &l.OwnerInfo, &l.TimeoutSeconds, &l.CreatedAt, &l.ExpiresAt)
+	const q = `UPDATE locks SET timeout_seconds=$1, expires_at=COALESCE($2::timestamptz, clock_timestamp() + $1::integer * interval '1 second') WHERE token=$3 AND resource_path=$4 AND expires_at > clock_timestamp() RETURNING ` + lockColumnsWithOwner
+	l, err := scanLockWithOwner(tx.QueryRowContext(ctx, q, newTimeout, newExpiry, token, resourcePath).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -3200,9 +3226,12 @@ func setACLTx(ctx context.Context, tx *sql.Tx, resourcePath string, entries []AC
 		return err
 	}
 
-	// Insert the new entries
-	const insertQ = `INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at) VALUES ($1, $2, $3, $4, $5, $6)`
-	for _, entry := range entries {
+	principals := make([]string, len(entries))
+	grants := make([]bool, len(entries))
+	privileges := make([]string, len(entries))
+	positions := make([]int64, len(entries))
+	createdAts := make([]string, len(entries))
+	for i, entry := range entries {
 		createdAt := entry.CreatedAt
 		if createdAt.IsZero() {
 			if preserved, ok := existingCreatedAt[aclIdentity{
@@ -3215,7 +3244,19 @@ func setACLTx(ctx context.Context, tx *sql.Tx, resourcePath string, entries []AC
 				createdAt = time.Now().UTC()
 			}
 		}
-		if _, err := tx.ExecContext(ctx, insertQ, resourcePath, entry.PrincipalHref, entry.IsGrant, entry.Privilege, entry.Position, createdAt); err != nil {
+		principals[i], grants[i], privileges[i] = entry.PrincipalHref, entry.IsGrant, entry.Privilege
+		positions[i], createdAts[i] = int64(entry.Position), createdAt.Format(time.RFC3339Nano)
+	}
+	if len(entries) > 0 {
+		// Entries of one position are read back in id order, so the ids are
+		// assigned in the order the entries were given.
+		const insertQ = `
+INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at)
+SELECT $1, entry.principal_href, entry.is_grant, entry.privilege, entry.ace_order, entry.created_at
+FROM unnest($2::text[], $3::boolean[], $4::text[], $5::integer[], $6::timestamptz[])
+     WITH ORDINALITY AS entry(principal_href, is_grant, privilege, ace_order, created_at, ordinal)
+ORDER BY entry.ordinal`
+		if _, err := tx.ExecContext(ctx, insertQ, resourcePath, pq.Array(principals), pq.Array(grants), pq.Array(privileges), pq.Array(positions), pq.Array(createdAts)); err != nil {
 			return err
 		}
 	}

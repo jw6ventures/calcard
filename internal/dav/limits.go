@@ -15,6 +15,18 @@ const (
 	maxReportBodyBatchBytes = 4 << 20
 )
 
+// maxACLEntries is how many distinct (principal, grant or deny, privilege)
+// entries one ACL request may store on a resource. DAV:acl lists a
+// collection's entries again on each of its members, so their number
+// multiplies by the member count. Hundreds of principals with a few
+// privileges each fit.
+const maxACLEntries = 1000
+
+// maxLockOwnerOctets bounds the DAV:owner a lock stores, in the octets it
+// takes once escaped: DAV:lockdiscovery sends a depth-infinity lock's owner on
+// every resource below its root. Clients send a name or an address.
+const maxLockOwnerOctets = 2 << 10
+
 const (
 	defaultMaxFilterElements        = 100
 	defaultMaxReportElementDepth    = 20
