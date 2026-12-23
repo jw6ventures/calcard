@@ -215,10 +215,7 @@ func icalRecurrenceUntil(root, node *icalNode, property icalProperty) ([]time.Ti
 
 	// A task may recur without a DTSTART, anchored on its DUE (RFC 5545
 	// requires no DTSTART of a VTODO), whose value type UNTIL then follows.
-	dtstart, ok := node.first("DTSTART")
-	if !ok && node.name == "VTODO" {
-		dtstart, ok = node.first("DUE")
-	}
+	dtstart, ok := node.first(seriesStartName(node))
 	if !ok {
 		return nil, false
 	}
