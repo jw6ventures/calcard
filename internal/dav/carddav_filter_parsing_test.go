@@ -99,8 +99,8 @@ func (c *pollCountingContext) Err() error {
 
 func TestParseVCardPropertiesStopsWhenTheContextEnds(t *testing.T) {
 	for name, card := range map[string]string{
-		"within one line": cardWithManyParameters(4 * vcardParseCheckInterval),
-		"between lines":   buildVCard("3.0", slices.Repeat([]string{"NOTE:line"}, 4*vcardParseCheckInterval)...),
+		"within one line": cardWithManyParameters(4 * cardFilterCheckInterval),
+		"between lines":   buildVCard("3.0", slices.Repeat([]string{"NOTE:line"}, 4*cardFilterCheckInterval)...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := &pollCountingContext{Context: t.Context(), polls: 2}
@@ -121,11 +121,45 @@ func TestContactMatchesCardFilterReportsAnEndedContextRatherThanNoMatch(t *testi
 	}
 }
 
-// putManyParameterCard stores a card of count distinct parameters through PUT,
-// showing the server accepts it.
-func putManyParameterCard(t *testing.T, h *DavServer, count int) {
+func TestCardMatchingStopsWhenTheContextEnds(t *testing.T) {
+	const count = 4 * cardFilterCheckInterval
+	wanted := &textMatch{Text: "wanted"}
+	filter := &cardFilter{PropFilter: []cardPropFilter{
+		{Name: "TEL", TextMatch: wanted},
+		{Name: "TEL", ParamFilter: []cardParamFilter{{Name: "TYPE", TextMatch: wanted}}},
+	}}
+	prepareCardFilter(filter)
+
+	// Only the last property, or the last value of one, matches.
+	manyProps := slices.Repeat([]vcardProperty{{Name: "TEL", Value: "other"}}, count)
+	manyProps[count-1].Value = "wanted"
+	values := slices.Repeat([]string{"other"}, count)
+	values[count-1] = "wanted"
+	manyValues := []vcardProperty{{Name: "TEL", Params: map[string][]string{"TYPE": values}}}
+
+	for _, tc := range []struct {
+		name   string
+		props  []vcardProperty
+		filter *cardPropFilter
+	}{
+		{"among properties", manyProps, &filter.PropFilter[0]},
+		{"among parameter values", manyValues, &filter.PropFilter[1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !matchesCardPropFilter(t.Context(), tc.props, tc.filter) {
+				t.Fatal("a live context did not reach the match")
+			}
+			if matchesCardPropFilter(&pollCountingContext{Context: t.Context(), polls: 2}, tc.props, tc.filter) {
+				t.Fatal("matching ran on to the end after its context ended")
+			}
+		})
+	}
+}
+
+// putCard stores card through PUT, showing the server accepts it.
+func putCard(t *testing.T, h *DavServer, card string) {
 	t.Helper()
-	body := strings.Replace(cardWithManyParameters(count), "UID:u", "UID:many", 1)
+	body := strings.Replace(card, "UID:u", "UID:many", 1)
 	rr := serveDirectAs(h, &store.User{ID: 1}, http.MethodPut, "/dav/addressbooks/5/many.vcf", "", body)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("PUT = %d %s, want 201", rr.Code, rr.Body.String())
@@ -136,7 +170,7 @@ func TestAddressBookQueryOverAnAcceptedManyParameterCardMeetsItsDeadline(t *test
 	cfg := &config.Config{}
 	cfg.DAV.ReportTimeout = conversionTimeBudget
 	h := cardLimitsTestServer(t, cfg, 1)
-	putManyParameterCard(t, h, 100_000)
+	putCard(t, h, cardWithManyParameters(100_000))
 
 	started := time.Now()
 	ms := decodeMultistatus(t, cardLimitsReportRequest(t, h, fnDefinedQuery))
@@ -145,5 +179,26 @@ func TestAddressBookQueryOverAnAcceptedManyParameterCardMeetsItsDeadline(t *test
 	}
 	if len(ms.Responses) != 2 {
 		t.Fatalf("matches = %d, want both cards", len(ms.Responses))
+	}
+}
+
+// A small query can ask for far more matching than its deadline allows: each
+// of its param-filters reads every value of the parameter.
+func TestAddressBookQueryStopsMatchingAtItsDeadline(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.DAV.ReportTimeout = 500 * time.Millisecond
+	h := cardLimitsTestServer(t, cfg, 1)
+	putCard(t, h, strings.Replace(cardWithOneParameterOfManyValues(400_000), "X-A;P=", "X-A;TYPE=", 1))
+
+	paramFilter := `<card:param-filter name="TYPE"><card:text-match>absent</card:text-match></card:param-filter>`
+	query := strings.Replace(fnDefinedQuery, `<card:prop-filter name="FN"/>`,
+		`<card:prop-filter name="X-A">`+strings.Repeat(paramFilter, 48)+`</card:prop-filter>`, 1)
+	started := time.Now()
+	rr := cardLimitsReportRequest(t, h, query)
+	if elapsed := time.Since(started); elapsed > conversionTimeBudget {
+		t.Errorf("REPORT took %v against a %v deadline", elapsed, cfg.DAV.ReportTimeout)
+	}
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "number-of-matches-within-limits") {
+		t.Fatalf("%d %s, want 403 number-of-matches-within-limits", rr.Code, rr.Body.String())
 	}
 }

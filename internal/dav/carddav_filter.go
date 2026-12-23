@@ -75,9 +75,10 @@ func validateCardFilter(filter *cardFilter) error {
 
 var supportedCardDAVFilterParams = nameSet("TYPE", "VALUE", "PREF", "LANGUAGE", "ALTID", "PID", "MEDIATYPE", "CALSCALE", "SORT-AS", "GEO", "TZ")
 
-// vcardParseCheckInterval is how many content lines, or parameters of one
-// line, are parsed between looks at the request context.
-const vcardParseCheckInterval = 256
+// cardFilterCheckInterval is how many content lines, parameters of a line,
+// properties or parameter values a card filter reads between looks at the
+// request context.
+const cardFilterCheckInterval = 256
 
 // parseVCardProperties reads the properties a card filter is judged against,
 // stopping with the context's error once ctx ends.
@@ -85,7 +86,7 @@ func parseVCardProperties(ctx context.Context, raw string) ([]vcardProperty, err
 	lines := vcard.ContentLines(raw)
 	props := make([]vcardProperty, 0, len(lines))
 	for i, text := range lines {
-		if i%vcardParseCheckInterval == 0 {
+		if i%cardFilterCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -112,7 +113,7 @@ func parseVCardProperties(ctx context.Context, raw string) ([]vcardProperty, err
 func parseVCardParams(ctx context.Context, segments []string) (map[string][]string, error) {
 	params := make(map[string][]string, len(segments))
 	for i, segment := range segments {
-		if i > 0 && i%vcardParseCheckInterval == 0 {
+		if i > 0 && i%cardFilterCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -236,22 +237,28 @@ func contactMatchesCardFilter(ctx context.Context, contact store.Contact, filter
 		return false, err
 	}
 	matched := combineChecks(filter.allOf, len(filter.PropFilter), func(i int) bool {
-		return ctx.Err() == nil && matchesCardPropFilter(props, &filter.PropFilter[i])
+		return matchesCardPropFilter(ctx, props, &filter.PropFilter[i])
 	})
+	// Matching gives up without a verdict once ctx ends.
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	return matched, nil
 }
 
-func matchesCardPropFilter(props []vcardProperty, filter *cardPropFilter) bool {
+// matchesCardPropFilter's answer, like those of the matchers it calls, means
+// nothing once ctx has ended; contactMatchesCardFilter discards it.
+func matchesCardPropFilter(ctx context.Context, props []vcardProperty, filter *cardPropFilter) bool {
 	defined, matched := false, false
 	for i := range props {
+		if i%cardFilterCheckInterval == 0 && ctx.Err() != nil {
+			return false
+		}
 		if !vcardNameMatches(props[i].Name, filter.target) {
 			continue
 		}
 		defined = true
-		if filter.IsNotDefined != nil || matchesCardProp(&props[i], filter) {
+		if filter.IsNotDefined != nil || matchesCardProp(ctx, &props[i], filter) {
 			matched = filter.IsNotDefined == nil
 			break
 		}
@@ -262,7 +269,7 @@ func matchesCardPropFilter(props []vcardProperty, filter *cardPropFilter) bool {
 	return matched
 }
 
-func matchesCardProp(prop *vcardProperty, filter *cardPropFilter) bool {
+func matchesCardProp(ctx context.Context, prop *vcardProperty, filter *cardPropFilter) bool {
 	offset := 0
 	if filter.TextMatch != nil {
 		offset = 1
@@ -275,11 +282,11 @@ func matchesCardProp(prop *vcardProperty, filter *cardPropFilter) bool {
 		if i < offset {
 			return matchTextValue(prop.Value, filter.TextMatch)
 		}
-		return matchesCardParamFilter(prop, &filter.ParamFilter[i-offset])
+		return matchesCardParamFilter(ctx, prop, &filter.ParamFilter[i-offset])
 	})
 }
 
-func matchesCardParamFilter(prop *vcardProperty, filter *cardParamFilter) bool {
+func matchesCardParamFilter(ctx context.Context, prop *vcardProperty, filter *cardParamFilter) bool {
 	values := prop.Params[filter.target]
 	if filter.IsNotDefined != nil {
 		return len(values) == 0
@@ -290,7 +297,10 @@ func matchesCardParamFilter(prop *vcardProperty, filter *cardParamFilter) bool {
 	if filter.TextMatch == nil {
 		return true
 	}
-	for _, value := range values {
+	for i, value := range values {
+		if i%cardFilterCheckInterval == 0 && ctx.Err() != nil {
+			return false
+		}
 		if matchTextValue(value, filter.TextMatch) {
 			return true
 		}
