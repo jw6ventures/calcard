@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 
@@ -55,6 +57,8 @@ type changeStream[T any] struct {
 	// changes, and a sync REPORT reads the bodies it sends in batches sized
 	// by BodySize.
 	members string
+	// tombstones reads the collection's tombstones (tombstonesAfterQuery).
+	tombstones string
 	// liveNames returns which of the names in $2 collection $1 holds.
 	liveNames string
 	scan      func(rowScanner) (T, error)
@@ -62,7 +66,12 @@ type changeStream[T any] struct {
 	id        func(T) int64
 }
 
-const tombstonesAfterQuery = `SELECT id, resource_type, collection_id, uid, resource_name, deleted_at FROM deleted_resources WHERE resource_type=$1 AND collection_id=$2 AND (resource_type, collection_id, deleted_at, id) > ($1, $2, $3, $4) ORDER BY resource_type ASC, collection_id ASC, deleted_at ASC, id ASC LIMIT $5`
+// tombstonesAfterQuery reads the tombstones of type $1 after ($3, $4) of
+// collection $2 in stream order, at most $5 of them, with denyingACL as the
+// column scanDeletedResource reads their recorded ACL from.
+func tombstonesAfterQuery(denyingACL string) string {
+	return `SELECT id, resource_type, collection_id, uid, resource_name, deleted_at, ` + denyingACL + ` FROM deleted_resources WHERE resource_type=$1 AND collection_id=$2 AND (resource_type, collection_id, deleted_at, id) > ($1, $2, $3, $4) ORDER BY resource_type ASC, collection_id ASC, deleted_at ASC, id ASC LIMIT $5`
+}
 
 var eventChangeStream = changeStream[Event]{
 	operation:    "events.list_changes_after",
@@ -71,17 +80,21 @@ var eventChangeStream = changeStream[Event]{
 	// cursor is one bound on idx_events_change_stream; the equality beside it
 	// keeps the read inside the calendar, since the row comparison alone also
 	// admits every row of a calendar with a higher id.
-	members:   `SELECT ` + eventMetadataColumns + ` FROM events WHERE calendar_id=$1 AND (calendar_id, last_modified, id) > ($1, $2, $3) ORDER BY calendar_id ASC, last_modified ASC, id ASC LIMIT $4`,
-	liveNames: `SELECT CASE WHEN resource_name <> '' THEN resource_name ELSE uid END FROM events WHERE calendar_id=$1 AND (resource_name = ANY($2) OR (resource_name = '' AND uid = ANY($2)))`,
-	scan:      scanEventMetadata,
-	stamp:     func(ev Event) time.Time { return ev.LastModified },
-	id:        func(ev Event) int64 { return ev.ID },
+	members: `SELECT ` + eventMetadataColumns + ` FROM events WHERE calendar_id=$1 AND (calendar_id, last_modified, id) > ($1, $2, $3) ORDER BY calendar_id ASC, last_modified ASC, id ASC LIMIT $4`,
+	// Only a contact's tombstone records an ACL: a calendar sync reports a
+	// member the requester was denied as removed.
+	tombstones: tombstonesAfterQuery(`NULL::jsonb`),
+	liveNames:  `SELECT CASE WHEN resource_name <> '' THEN resource_name ELSE uid END FROM events WHERE calendar_id=$1 AND (resource_name = ANY($2) OR (resource_name = '' AND uid = ANY($2)))`,
+	scan:       scanEventMetadata,
+	stamp:      func(ev Event) time.Time { return ev.LastModified },
+	id:         func(ev Event) int64 { return ev.ID },
 }
 
 var contactChangeStream = changeStream[Contact]{
 	operation:    "contacts.list_changes_after",
 	resourceType: "contact",
 	members:      `SELECT ` + contactMetadataColumns + ` FROM contacts WHERE address_book_id=$1 AND (address_book_id, last_modified, id) > ($1, $2, $3) ORDER BY address_book_id ASC, last_modified ASC, id ASC LIMIT $4`,
+	tombstones:   tombstonesAfterQuery(`denying_acl`),
 	liveNames:    `SELECT CASE WHEN resource_name <> '' THEN resource_name ELSE uid END FROM contacts WHERE address_book_id=$1 AND (resource_name = ANY($2) OR (resource_name = '' AND uid = ANY($2)))`,
 	scan:         scanContactMetadata,
 	stamp:        func(c Contact) time.Time { return c.LastModified },
@@ -147,7 +160,7 @@ func (s changeStream[T]) read(ctx context.Context, tx querier, collectionID int6
 		if after.Removal {
 			tombstoneAfterID = after.ID
 		}
-		tombstones, err = queryMembers(ctx, tx, tombstonesAfterQuery, scanDeletedResource, s.resourceType, collectionID, after.Stamp, tombstoneAfterID, fetch)
+		tombstones, err = queryMembers(ctx, tx, s.tombstones, scanDeletedResource, s.resourceType, collectionID, after.Stamp, tombstoneAfterID, fetch)
 		if err != nil {
 			return page, err
 		}
@@ -216,6 +229,32 @@ func tombstoneResourceName(tombstone DeletedResource) string {
 
 func scanDeletedResource(scan rowScanner) (DeletedResource, error) {
 	var d DeletedResource
-	err := scan(&d.ID, &d.ResourceType, &d.CollectionID, &d.UID, &d.ResourceName, &d.DeletedAt)
+	var denyingACL []byte
+	if err := scan(&d.ID, &d.ResourceType, &d.CollectionID, &d.UID, &d.ResourceName, &d.DeletedAt, &denyingACL); err != nil {
+		return d, err
+	}
+	var err error
+	d.DenyingACL, err = decodeDenyingACL(denyingACL)
 	return d, err
+}
+
+// decodeDenyingACL reads the ACL the stamp_deleted_resource trigger recorded
+// on a tombstone, or none for one that carries no record.
+func decodeDenyingACL(recorded []byte) ([]ACLEntry, error) {
+	if len(recorded) == 0 {
+		return nil, nil
+	}
+	var aces []struct {
+		PrincipalHref string `json:"principal_href"`
+		IsGrant       bool   `json:"is_grant"`
+		Privilege     string `json:"privilege"`
+	}
+	if err := json.Unmarshal(recorded, &aces); err != nil {
+		return nil, fmt.Errorf("decode the ACL recorded on a tombstone: %w", err)
+	}
+	entries := make([]ACLEntry, len(aces))
+	for i, ace := range aces {
+		entries[i] = ACLEntry{PrincipalHref: ace.PrincipalHref, IsGrant: ace.IsGrant, Privilege: ace.Privilege, Position: i}
+	}
+	return entries, nil
 }

@@ -1643,6 +1643,12 @@ func TestPostgres_V120MigrationStampsSyncChangesLikeBaselineSchema(t *testing.T)
 	applyV120Migration(t, pool)
 	applyV130Migration(t, pool)
 	applyV130Migration(t, pool)
+	var denyingACLType string
+	if err := pool.QueryRow(`
+SELECT data_type FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'deleted_resources' AND column_name = 'denying_acl'`).Scan(&denyingACLType); err != nil || denyingACLType != "jsonb" {
+		t.Errorf("deleted_resources.denying_acl after the upgrade = %q, %v; want jsonb", denyingACLType, err)
+	}
 	got := syncStampDefinitions(t, pool)
 	for name, definition := range want {
 		if got[name] != definition {

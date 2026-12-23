@@ -512,7 +512,9 @@ func TestReportAddressBookSyncCollectionUsesStoredResourceNames(t *testing.T) {
 	}
 }
 
-func TestReportAddressBookSyncCollectionUsesCollectionACLAfterObjectDelete(t *testing.T) {
+// A tombstone that recorded no denial, such as one an earlier release left, is
+// decided by the address book's ACL once the contact's own is cleared.
+func TestReportAddressBookSyncCollectionUsesCollectionACLForATombstoneWithoutARecordedDenial(t *testing.T) {
 	now := store.Now()
 	bookRepo := &fakeAddressBookRepo{
 		books: map[int64]*store.AddressBook{
@@ -572,6 +574,6 @@ func TestReportAddressBookSyncCollectionUsesCollectionACLAfterObjectDelete(t *te
 		t.Fatalf("expected collection-level read grant to expose unrelated deleted tombstones, got %s", respBody)
 	}
 	if !strings.Contains(respBody, "secret.vcf") {
-		t.Fatalf("expected deleted object ACL cleanup to leave tombstone visibility governed by the collection, got %s", respBody)
+		t.Fatalf("expected a tombstone without a recorded denial to be governed by the collection, got %s", respBody)
 	}
 }

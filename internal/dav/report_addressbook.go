@@ -380,14 +380,13 @@ func (h *DavServer) addressBookSyncCollection(ctx context.Context, user *store.U
 // addressBookSyncPage reports up to limit changes of the address book's change
 // stream after position, on the terms calendarSyncPage reports a calendar's.
 //
-// A contact the requester cannot read is never named, not even as removed:
-// reporting the change since a client's token refuses the token instead, and
-// the client's full resynchronization reconciles what it lost. A listing
-// leaves such contacts out, as its first page does, since a refusal there
-// would restart a listing that reaches the same contact again. A contact or
-// tombstone whose name has no path of its own (addressableMemberName) is not
-// one the requester was denied: no href names it for anyone, so it is passed
-// over without refusing the token, and the cursor still moves past it.
+// A contact the requester cannot read, or could not when it was deleted, is
+// never named, not even as removed: a change to one that the client may hold
+// refuses the token instead (hidesHeldChange), and the client's full
+// resynchronization reconciles what it lost. A contact or tombstone whose name
+// has no path of its own (addressableMemberName) is not one the requester was
+// denied: no href names it for anyone, so it is passed over without refusing
+// the token, and the cursor still moves past it.
 func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, book *store.AddressBook, principalHref, cleanPath string, report *reportRequest, position syncPosition, limit int) ([]response, string, error) {
 	page, err := h.store.Contacts.ListChangesAfter(ctx, book.ID, position.after, !position.fresh, limit)
 	if err != nil {
@@ -395,12 +394,14 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 	}
 	members := addressableMembers(page.Members, contactResourceName)
 	kind := h.addressBookMemberKind(user, book)
-	contacts, _, err := kind.readable(ctx, members)
+	contacts, access, err := kind.readable(ctx, members)
 	if err != nil {
 		return nil, "", err
 	}
-	if !position.listing && len(contacts) != len(members) {
-		return nil, "", errInvalidSyncToken
+	for i, contact := range members {
+		if access[i] != memberAccessGranted && position.hidesHeldChange(contact.LastModified) {
+			return nil, "", errInvalidSyncToken
+		}
 	}
 
 	collectionHref := requestCollectionHref(cleanPath)
@@ -429,39 +430,56 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 	}
 	responses := out.responses
 
-	var names []string
-	for _, tombstone := range page.Removals {
-		if name := deletedResourceName(tombstone); addressableMemberName(name) {
-			names = append(names, name)
-		}
+	removals, err := h.addressBookSyncRemovals(ctx, user, book, collectionHref, page.Removals, position)
+	if err != nil {
+		return nil, "", err
 	}
-	if len(names) > 0 {
-		decider, err := h.memberACLDecider(ctx, user, book.UserID, addressBookCollectionResourcePath(book.ID), names)
-		if err != nil {
-			return nil, "", err
-		}
-		removed := make(map[string]struct{}, len(names))
-		for _, name := range names {
-			if decider.member(addressBookMemberPolicy, name, "read") != memberAccessGranted {
-				if position.listing {
-					continue
-				}
-				return nil, "", errInvalidSyncToken
-			}
-			href := addressObjectHref(collectionHref, name)
-			if _, ok := removed[href]; ok {
-				continue
-			}
-			removed[href] = struct{}{}
-			responses = append(responses, deletedResponse(href))
-		}
-	}
+	responses = append(responses, removals...)
 
 	if page.More {
 		responses = append(responses, syncTruncationMarker(collectionHref))
 		syncToken = buildSyncPageToken(syncKindAddressBook, book.ID, position, page.Last)
 	}
 	return responses, syncToken, nil
+}
+
+// addressBookSyncRemovals reports the contacts tombstones name as removed, on
+// the terms addressBookSyncPage gives for those the requester was denied.
+func (h *DavServer) addressBookSyncRemovals(ctx context.Context, user *store.User, book *store.AddressBook, collectionHref string, tombstones []store.DeletedResource, position syncPosition) ([]response, error) {
+	var names []string
+	for _, tombstone := range tombstones {
+		if name := deletedResourceName(tombstone); addressableMemberName(name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	decider, err := h.memberACLDecider(ctx, user, book.UserID, addressBookCollectionResourcePath(book.ID), names)
+	if err != nil {
+		return nil, err
+	}
+	var responses []response
+	removed := make(map[string]struct{}, len(names))
+	for _, tombstone := range tombstones {
+		switch decider.deletedMember(addressBookMemberPolicy, tombstone, "read") {
+		case memberAccessGranted:
+		case memberAccessUnaddressable:
+			continue
+		default:
+			if position.hidesHeldChange(tombstone.DeletedAt) {
+				return nil, errInvalidSyncToken
+			}
+			continue
+		}
+		href := addressObjectHref(collectionHref, deletedResourceName(tombstone))
+		if _, ok := removed[href]; ok {
+			continue
+		}
+		removed[href] = struct{}{}
+		responses = append(responses, deletedResponse(href))
+	}
+	return responses, nil
 }
 
 // addAddressBookSyncMembers adds the responses of a sync page's readable

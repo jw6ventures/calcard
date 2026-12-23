@@ -573,10 +573,17 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- The ACL a deleted contact held when it denied anyone anything, in ACE order,
+-- and NULL otherwise. Deleting a contact clears its acl_entries, so without
+-- this a sync could not tell that a sharee was never allowed to learn its name.
+ALTER TABLE deleted_resources ADD COLUMN IF NOT EXISTS denying_acl JSONB;
+
 -- A tombstone moves its collection's sync token and takes the new token as its
 -- own stamp: a client holding an older token is told of the removal, and one
 -- holding the new token already has a state without the resource. The
--- collection may already be gone when its members are removed with it.
+-- collection may already be gone when its members are removed with it. A writer
+-- clears or moves a contact's ACL only after the write that leaves its
+-- tombstone, so the entries are still there to record.
 CREATE OR REPLACE FUNCTION stamp_deleted_resource()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -588,6 +595,12 @@ BEGIN
     ELSIF NEW.resource_type = 'contact' THEN
         UPDATE address_books SET updated_at = clock_timestamp() WHERE id = NEW.collection_id
         RETURNING updated_at INTO stamped;
+        SELECT jsonb_agg(jsonb_build_object('principal_href', principal_href, 'is_grant', is_grant,
+                                            'privilege', privilege) ORDER BY ace_order, id)
+        INTO NEW.denying_acl
+        FROM acl_entries
+        WHERE resource_path = '/dav/addressbooks/' || NEW.collection_id::text || '/' || COALESCE(NULLIF(NEW.resource_name, ''), NEW.uid)
+        HAVING NOT bool_and(is_grant);
     END IF;
     NEW.deleted_at = COALESCE(stamped, clock_timestamp());
     RETURN NEW;

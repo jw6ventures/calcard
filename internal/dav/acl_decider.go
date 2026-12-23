@@ -200,6 +200,21 @@ func (d *batchedObjectACLDecider) member(p memberPolicy, resourceName, privilege
 	return p.settle(p.namedDenies && d.hasApplicable(resourceName), privilege)
 }
 
+// deletedMember is member for the deleted member a tombstone names, which the
+// ACL recorded on the tombstone can only deny further: deleting the member
+// cleared its own entries, so the stored ones no longer show whom it denied.
+func (d *batchedObjectACLDecider) deletedMember(p memberPolicy, tombstone store.DeletedResource, privilege string) memberAccess {
+	access := d.member(p, deletedResourceName(tombstone), privilege)
+	if access != memberAccessGranted || d.owner || len(tombstone.DenyingACL) == 0 {
+		return access
+	}
+	granted, applicable := acl.DecisionThroughLayers(d.principals, privilege, tombstone.DenyingACL, d.collectionEntries)
+	if applicable && !granted {
+		return memberAccessDenied
+	}
+	return access
+}
+
 // collectionMember is what the collection's own entries make of privilege on
 // any of its members, settled by p where they decide nothing.
 func (d *batchedObjectACLDecider) collectionMember(p memberPolicy, privilege string) memberAccess {

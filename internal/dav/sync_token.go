@@ -119,6 +119,19 @@ type syncPosition struct {
 	anchor time.Time
 }
 
+// hidesHeldChange reports whether leaving a change stamped at stamp out of the
+// report could leave the client holding a resource it may no longer read. A
+// client reporting changes may hold any resource. One part way through a
+// listing holds only what the listing's earlier pages sent, all of it readable
+// then, so a resource unchanged since the listing began was never among it:
+// refusing over that one would restart the listing forever.
+func (p syncPosition) hidesHeldChange(stamp time.Time) bool {
+	if p.fresh {
+		return false
+	}
+	return !p.listing || stamp.After(p.anchor)
+}
+
 // The two kinds of truncated page a token resumes.
 const (
 	syncPageListing = "listing"
