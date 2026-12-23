@@ -150,7 +150,9 @@ type Config struct {
 	}
 
 	// RateLimit holds the per-client-IP token buckets for the auth endpoints
-	// and for /dav and /api. A rate of 0 turns that limiter off.
+	// and for /dav and /api. Each process keeps its own buckets, so behind a
+	// load balancer spreading one client over N replicas the client is
+	// admitted up to N times these rates. A rate of 0 turns that limiter off.
 	RateLimit struct {
 		AuthRPS   float64
 		AuthBurst int
@@ -477,8 +479,8 @@ func getenvWindowDefault(key string, def time.Duration) (time.Duration, error) {
 	return d, nil
 }
 
-// Default rate limits, per client IP. DAV sync clients fan out many small
-// PROPFIND and REPORT requests at once, so DAV gets the larger burst.
+// Default rate limits, per replica and per client IP. DAV sync clients fan out
+// many small PROPFIND and REPORT requests at once, so DAV gets the larger burst.
 const (
 	DefaultAuthRateLimitRPS   = 5.0
 	DefaultAuthRateLimitBurst = 10
@@ -487,8 +489,8 @@ const (
 )
 
 // getenvRateDefault reads a token-bucket refill rate in requests per second.
-// Fractions are accepted for rates below, or between, whole requests per
-// second, and 0 turns the limiter off, for a deployment that limits at its
+// Fractions are accepted so an operator can divide a fleet-wide rate across
+// replicas, and 0 turns the limiter off, for a deployment that limits at the
 // load balancer instead.
 func getenvRateDefault(key string, def float64) (float64, error) {
 	v := strings.TrimSpace(os.Getenv(key))

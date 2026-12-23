@@ -1250,9 +1250,10 @@ func TestHelmChartReportTimeoutIsADuration(t *testing.T) {
 	}
 }
 
-// Rates may be fractional, which --set passes as a string and a values file as
-// a number. Left unset, no key reaches the server, which then applies its own
-// defaults.
+// The rate limits are per replica, and an operator dividing a fleet-wide rate
+// across replicas needs a fractional rate, which --set passes as a string and a
+// values file as a number. Left unset, no key reaches the server, which then
+// applies its own defaults.
 func TestHelmChartRateLimitsReachTheConfigMap(t *testing.T) {
 	if configmap := requireDocument(t, renderChart(t), "configmap.yaml"); strings.Contains(configmap, "APP_RATE_LIMIT_") {
 		t.Errorf("an unset rate limit reached the server:\n%s", configmap)
