@@ -481,3 +481,37 @@ func TestRecurrenceBoundsLeaveTheDatesOfAComponentThatDoesNotRecurUnresolved(t *
 		}
 	}
 }
+
+// Work done outside an evaluation is granted whole or not at all: a refusal
+// leaves the pool the units it could not grant, and is reported by Exhausted
+// as an evaluation's is.
+func TestRequestWorkSpend(t *testing.T) {
+	var none *RequestWork
+	if !none.Spend(1) {
+		t.Error("a nil pool refused work")
+	}
+
+	pool := NewRequestWork(t.Context(), 10)
+	if !pool.Spend(4) || !pool.Spend(6) || pool.Exhausted() {
+		t.Error("a pool refused, or was exhausted by, work it held the units for")
+	}
+
+	short := NewRequestWork(t.Context(), 10)
+	if short.Spend(11) || !short.Exhausted() {
+		t.Error("a pool granted more than it held, or did not report refusing it")
+	}
+	if left := short.remaining.Load(); left != 10 {
+		t.Errorf("a refusal left %d units, want the 10 it could not grant", left)
+	}
+
+	parent := NewRequestWork(t.Context(), 5)
+	if parent.Allowance(5).Spend(11) || parent.remaining.Load() != 5 {
+		t.Errorf("a refused allowance left its parent %d units, want its 5 back", parent.remaining.Load())
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if NewRequestWork(ctx, 10).Spend(1) {
+		t.Error("a pool whose context ended granted work")
+	}
+}

@@ -148,6 +148,36 @@ func (m calendarTimeRangeMatcher) expandSeries(root, master *icalNode, start, en
 	return expanded
 }
 
+// instanceWorkUnits is what reading the dates of one generated instance is
+// charged to the request's pool, and seriesOctetsPerUnit how many octets of
+// the resource one unit reads again for the recurrence set. Both cost about
+// what the units an evaluation spends on candidates do.
+const (
+	instanceWorkUnits   = 50
+	seriesOctetsPerUnit = 32
+)
+
+// anyInstanceMatches reports whether matches holds for an instance of
+// master's recurrence set reaching the range, or for node alone when master is
+// nil. Each instance is charged to the request's pool before it is judged, and
+// so is reading the set again for each alarm of a component, since neither the
+// alarms nor the instances they reach are otherwise bounded together.
+//
+// An answer cut short is a match: a set this server cannot expand, one only
+// partly visited, and one the pool ran out on may all hold an instance in the
+// range, and leaving the resource out would hide one that does occur there.
+func (m calendarTimeRangeMatcher) anyInstanceMatches(node, master *icalNode, start, end time.Time, matches func(recurrenceInstance) bool) bool {
+	if master != nil && node != master && !m.pool.Spend(len(m.raw)/seriesOctetsPerUnit) {
+		return true
+	}
+	matched := false
+	expandable, settled := m.visitRecurrenceInstances(node, master, start, end, func(instance recurrenceInstance) bool {
+		matched = master != nil && !m.pool.Spend(instanceWorkUnits) || matches(instance)
+		return matched
+	})
+	return matched || !expandable || !settled
+}
+
 // visitRecurrenceInstances hands visit each instance of the recurrence set that
 // reaches the range, carrying its effective duration and original identity, and
 // stops as soon as visit returns true. expandable is false when nothing here can

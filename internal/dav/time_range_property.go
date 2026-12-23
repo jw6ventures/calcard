@@ -48,7 +48,8 @@ var inferredTimeRangeProperties = map[string]string{
 // reports false for any other property, and for a component whose own
 // properties already answer, which the caller has tested first.
 func (m calendarTimeRangeMatcher) inferredPropertyInTimeRange(name string, node, parent *icalNode, start, end time.Time) bool {
-	if inferredTimeRangeProperties[node.name] != strings.ToUpper(name) {
+	name = strings.ToUpper(name)
+	if inferredTimeRangeProperties[node.name] != name {
 		return false
 	}
 	dtstart, ok := m.dateValue(node, "DTSTART", noShift)
@@ -59,7 +60,7 @@ func (m calendarTimeRangeMatcher) inferredPropertyInTimeRange(name string, node,
 	if !ok {
 		return false
 	}
-	return m.shiftedInstantInTimeRange(dtstart.instant.Add(duration), name, node, parent, start, end)
+	return m.shiftedInstantInTimeRange(m.startPlusDuration(dtstart, duration), name, node, parent, start, end)
 }
 
 // shiftedInstantInTimeRange applies `start <= value AND end > value` to the
@@ -67,11 +68,10 @@ func (m calendarTimeRangeMatcher) inferredPropertyInTimeRange(name string, node,
 // every instance to be considered and makes one match enough.
 func (m calendarTimeRangeMatcher) shiftedInstantInTimeRange(instant time.Time, name string, node, parent *icalNode, start, end time.Time) bool {
 	master := m.recurrenceMaster(node, parent)
-	matched := false
-	expandable, settled := m.visitRecurrenceInstances(node, master, start, end, func(instance recurrenceInstance) bool {
+	return m.anyInstanceMatches(node, master, start, end, func(instance recurrenceInstance) bool {
 		effective := instance.shift.apply(instant)
 		if master == node {
-			occurrence := expandedInstance(m, m.root, master, instance)
+			occurrence := instanceTiming(m, m.root, master, instance)
 			if value, ok := m.dateValue(occurrence, name, noShift); ok {
 				effective = value.instant
 			} else if name == "DTEND" || name == "DUE" {
@@ -80,11 +80,6 @@ func (m calendarTimeRangeMatcher) shiftedInstantInTimeRange(instant time.Time, n
 				}
 			}
 		}
-		matched = !start.After(effective) && end.After(effective)
-		return matched
+		return !start.After(effective) && end.After(effective)
 	})
-	if !expandable {
-		return true
-	}
-	return matched || !settled
 }
