@@ -5,11 +5,11 @@ import (
 )
 
 // reportBodyBatchBytes is how many octets of stored bodies one repository read
-// of a REPORT may return: maxReportBodyBatchBytes, or the multistatus byte
-// ceiling when that is lower. A read returns at least one body, whatever its
-// size. Batches are sized by the BodySize the metadata reads give, so a
-// report holds at most one batch of stored objects besides the answer it has
-// built.
+// of a REPORT or a calendar collection COPY or MOVE may return:
+// maxReportBodyBatchBytes, or the multistatus byte ceiling when that is lower.
+// A read returns at least one body, whatever its size. Batches are sized by
+// the bodies' stored sizes, so a report holds at most one batch of stored
+// objects besides the answer it has built.
 func (h *DavServer) reportBodyBatchBytes() int {
 	_, maxBytes := h.multistatusLimits()
 	return min(maxBytes, maxReportBodyBatchBytes)
