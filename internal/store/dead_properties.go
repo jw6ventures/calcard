@@ -97,22 +97,6 @@ ORDER BY resource_path, namespace_uri, local_name`
 	return result, rows.Err()
 }
 
-// deadPropertyCandidates and deadPropertyCandidatesPage are the parts the two
-// branches of deadPropertyPageQuery share: the selected properties of the path
-// p.path, each with its size, and the most of them a page can use.
-const (
-	deadPropertyCandidates = `
-		SELECT d.resource_path, d.namespace_uri, d.local_name,
-		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
-		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
-		FROM dav_dead_properties d
-		WHERE d.resource_path = p.path
-		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))`
-	deadPropertyCandidatesPage = `
-		ORDER BY d.namespace_uri, d.local_name
-		LIMIT $9::bigint + 1`
-)
-
 // deadPropertyPageQuery reads a page of the dead properties of the paths in
 // $1 whose (namespace, local name) pair is one of $2 and $3 zipped, or every
 // one when $4 is set, in order of their path's first position in $1, then
@@ -124,20 +108,30 @@ const (
 // more row is then returned without its value but with its size, marking the
 // read as truncated, and the rest are not read.
 //
-// Each path's rows are taken from the primary key in key order, at most $9
-// + 1 of them, so a page of every property costs the database no more than
-// that many rows a path however many a resource stores. An index on
-// resource_path alone would undo that: expecting few rows a path, PostgreSQL
-// would read all of a path's from it and sort them.
+// Each path's rows are taken from the primary key in key order, starting after
+// the cursor on the cursor's path, so a page of every property reads at most $9
+// + 1 rows a path however many a resource stores. PostgreSQL has to choose that
+// plan, and the query is written so that it does once the table has
+// statistics; without them it may still read all of a path in a table of a few
+// thousand rows:
 //
-// The cursor's path and the later ones are read by separate branches, so that
-// the cursor bounds the primary key range by itself: ORed with the path's
-// position in a single branch, it would only filter, and each page would read
-// again every property the pages before it returned.
+//   - A path is a range of the key, not resource_path = p.path. Where most
+//     resources store few properties the equality is expected to match few
+//     rows, and all of a path's are then fetched and sorted. The upper bound
+//     ends the scan with the path, so a small one costs only its own rows.
+//   - A chosen row is found again as the first at or after its key. Joined by
+//     equality, it may be looked up by path alone, reading the whole path for
+//     each row of the page.
+//   - No index may lead with resource_path in its default order beside the
+//     primary key: it offers the ranges a cheaper scan that has to be sorted.
 //
-// Sizes come from the stored values' headers, and values are fetched by
-// joining the chosen rows back to the table, so no value is carried through
-// the windows that size and count them.
+// A read of named properties filters the same range, so it may read all of a
+// path. Starting after two empty strings leaves no property out: a local name
+// is never empty.
+//
+// Sizes come from the stored values' headers, and values are fetched only for
+// the chosen rows, so no value is carried through the windows that size and
+// count them.
 //
 // Every comparison with $5, $6 and $9 casts them to bigint: PostgreSQL types
 // a parameter from its first use, and a bare `$5 <= 0` would make it int4,
@@ -145,18 +139,24 @@ const (
 // fail to bind.
 const deadPropertyPageQuery = `
 WITH paths AS (
-	SELECT p.path, MIN(p.ord) AS ord
+	SELECT p.path, MIN(p.ord) AS ord,
+	       CASE WHEN MIN(p.ord) = $6::bigint THEN $7::text ELSE '' END AS after_namespace,
+	       CASE WHEN MIN(p.ord) = $6::bigint THEN $8::text ELSE '' END AS after_local
 	FROM unnest($1::text[]) WITH ORDINALITY AS p(path, ord)
 	GROUP BY p.path
 ), candidates AS (
 	SELECT p.ord, d.resource_path, d.namespace_uri, d.local_name, d.size
 	FROM paths p
 	CROSS JOIN LATERAL (
-		(` + deadPropertyCandidates + `
-		  AND p.ord = $6::bigint AND (d.namespace_uri, d.local_name) > ($7::text, $8::text)` + deadPropertyCandidatesPage + `)
-		UNION ALL
-		(` + deadPropertyCandidates + `
-		  AND p.ord > $6::bigint` + deadPropertyCandidatesPage + `)
+		SELECT d.resource_path, d.namespace_uri, d.local_name,
+		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
+		FROM dav_dead_properties d
+		WHERE (d.resource_path, d.namespace_uri, d.local_name) > (p.path, p.after_namespace, p.after_local)
+		  AND d.resource_path <= p.path
+		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))
+		ORDER BY d.resource_path, d.namespace_uri, d.local_name
+		LIMIT $9::bigint + 1
 	) d
 	WHERE p.ord >= $6::bigint
 	ORDER BY p.ord, d.namespace_uri, d.local_name
@@ -170,8 +170,13 @@ SELECT s.resource_path, s.namespace_uri, s.local_name, d.created_at, d.updated_a
        (s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint)) AS fits,
        CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN d.inner_xml ELSE '' END
 FROM sized s
-JOIN dav_dead_properties d
-  ON d.resource_path = s.resource_path AND d.namespace_uri = s.namespace_uri AND d.local_name = s.local_name
+CROSS JOIN LATERAL (
+	SELECT d.created_at, d.updated_at, d.inner_xml
+	FROM dav_dead_properties d
+	WHERE (d.resource_path, d.namespace_uri, d.local_name) >= (s.resource_path, s.namespace_uri, s.local_name)
+	ORDER BY d.resource_path, d.namespace_uri, d.local_name
+	LIMIT 1
+) d
 WHERE $5::bigint <= 0 OR s.through - s.size <= $5::bigint
 ORDER BY s.ord, s.namespace_uri, s.local_name`
 

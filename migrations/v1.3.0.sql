@@ -124,7 +124,8 @@ CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
 -- The primary key leads with resource_path, so this index served no lookup
 -- the key does not, and PostgreSQL chose it to read a page of a resource's
 -- properties, reading and sorting all of them where the key gives the page in
--- order. The drop locks the table only for as long as it takes to remove it.
+-- order. The drop locks the table against reads and writes until this file's
+-- transaction commits.
 DROP INDEX IF EXISTS idx_dav_dead_properties_resource;
 
 -- Widen the recurrence bounds of every object whose master does not recur
