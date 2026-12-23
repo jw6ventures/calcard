@@ -96,9 +96,10 @@ func TestPostgres_RepeatedACLEntriesAreStoredOnce(t *testing.T) {
 }
 
 // An element whose namespace prefix is not declared makes the body malformed
-// (Namespaces in XML §5). It is refused and the stored ACL stays; it is not
-// skipped as an extension, which would replace the ACL with an empty one. An
-// element of a declared foreign namespace is still ignored.
+// (Namespaces in XML §5), as does declaring a prefix empty. It is refused and
+// the stored ACL stays; it is not skipped as an extension, which would replace
+// the ACL with an empty one. An element of a declared foreign namespace, or of
+// none, is still ignored.
 func TestPostgres_ACLWithAnUndeclaredPrefixChangesNothing(t *testing.T) {
 	f := newIdentityFixture(t)
 	f.setACL(f.calendarPath+"/", identityACE(f.shareeHref, true, "read"), identityACE(f.strangerHref, false, "write"))
@@ -106,6 +107,9 @@ func TestPostgres_ACLWithAnUndeclaredPrefixChangesNothing(t *testing.T) {
 
 	principal := `<D:principal><D:href>` + f.shareeHref + `</D:href></D:principal>`
 	kept := `<D:ace>` + principal + `<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>`
+	unbound := func(ace string) string {
+		return strings.Replace(strings.ReplaceAll(ace, "d:", "D:"), "<D:ace>", `<D:ace xmlns:D="">`, 1)
+	}
 	for _, tc := range []struct{ name, body string }{
 		{"grant ACE", `<D:acl xmlns:D="DAV:">` + strings.ReplaceAll(identityACE(f.shareeHref, true, "read"), "d:", "x:") + `</D:acl>`},
 		{"deny ACE", `<D:acl xmlns:D="DAV:">` + strings.ReplaceAll(identityACE(f.shareeHref, false, "read"), "d:", "x:") + `</D:acl>`},
@@ -116,6 +120,12 @@ func TestPostgres_ACLWithAnUndeclaredPrefixChangesNothing(t *testing.T) {
 		{"spelled as another prefix's namespace", `<D:acl xmlns:D="DAV:" xmlns:y="x"><x:ace/></D:acl>`},
 		{"attribute", `<D:acl xmlns:D="DAV:" x:hint="1">` + kept + `</D:acl>`},
 		{"two colons", `<D:acl xmlns:D="DAV:"><D:x:ace/></D:acl>`},
+		// A prefix cannot be unbound: the declaration itself is malformed.
+		{"grant ACE unbinding its prefix", `<D:acl xmlns:D="DAV:">` + unbound(identityACE(f.shareeHref, true, "read")) + `</D:acl>`},
+		{"deny ACE unbinding its prefix", `<D:acl xmlns:D="DAV:">` + unbound(identityACE(f.strangerHref, false, "write")) + `</D:acl>`},
+		{"unbinding ACE beside a valid one", `<D:acl xmlns:D="DAV:">` + kept + unbound(identityACE(f.strangerHref, false, "write")) + `</D:acl>`},
+		{"unbinding deny in a valid ACE", `<D:acl xmlns:D="DAV:"><D:ace>` + principal + `<D:grant><D:privilege><D:read/></D:privilege></D:grant><D:deny xmlns:D=""/></D:ace></D:acl>`},
+		{"unbinding a prefix nothing uses", `<D:acl xmlns:D="DAV:">` + kept + `<y:hint xmlns:y="urn:y" xmlns:x=""/></D:acl>`},
 	} {
 		if rr := f.do(f.owner, "ACL", f.calendarPath+"/", tc.body); rr.Code != http.StatusBadRequest {
 			t.Errorf("%s: ACL = %d, want 400: %s", tc.name, rr.Code, rr.Body.String())
@@ -124,8 +134,18 @@ func TestPostgres_ACLWithAnUndeclaredPrefixChangesNothing(t *testing.T) {
 			t.Fatalf("%s: stored ACL = %v, want %v", tc.name, after, before)
 		}
 	}
-	if rr := f.do(f.owner, "ACL", f.calendarPath+"/", `<D:acl xmlns:D="DAV:" xmlns:x="urn:x" x:hint="1"><x:hint/>`+kept+`</D:acl>`); rr.Code != http.StatusOK {
-		t.Errorf("ACL with a declared extension = %d, want 200: %s", rr.Code, rr.Body.String())
+	for _, tc := range []struct{ name, body string }{
+		{"declared extension", `<D:acl xmlns:D="DAV:" xmlns:x="urn:x" x:hint="1"><x:hint/>` + kept + `</D:acl>`},
+		{"prefix bound to another namespace below", `<D:acl xmlns:D="DAV:"><D:hint xmlns:D="urn:x"/>` + kept + `</D:acl>`},
+		{"default namespace reset below", `<D:acl xmlns:D="DAV:" xmlns="urn:x"><hint><hint xmlns=""/></hint>` + kept + `</D:acl>`},
+	} {
+		f.setACL(f.calendarPath+"/", identityACE(f.strangerHref, false, "write"))
+		if rr := f.do(f.owner, "ACL", f.calendarPath+"/", tc.body); rr.Code != http.StatusOK {
+			t.Errorf("%s: ACL = %d, want 200: %s", tc.name, rr.Code, rr.Body.String())
+		}
+		if after, _ := f.state(f.calendarPath); !slices.Equal(after, []string{f.shareeHref + " true read"}) {
+			t.Errorf("%s: stored ACL = %v, want the valid ACE alone", tc.name, after)
+		}
 	}
 }
 
