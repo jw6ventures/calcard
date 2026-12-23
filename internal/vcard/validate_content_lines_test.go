@@ -109,3 +109,23 @@ func TestValidateSubmittedDescribesTheRefusedLine(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateReplacementAcceptsOnlyTheStoredNonContentLines(t *testing.T) {
+	stored := cardWithLines("3.0", "UID:u", "FN:x", "X-a/b:joe", "line two")
+	if err := ValidateReplacement(cardWithLines("3.0", "UID:u", "FN:y", "line two", "X-a/b:joe "), stored, true); err != nil {
+		t.Errorf("ValidateReplacement() refused the stored card's own lines: %v", err)
+	}
+	for name, lines := range map[string][]string{
+		"changed value": {"UID:u", "FN:x", "X-a/b:ann"},
+		"changed case":  {"UID:u", "FN:x", "X-A/b:joe"},
+		"repeated line": {"UID:u", "FN:x", "X-a/b:joe", "X-a/b:joe"},
+	} {
+		err := ValidateReplacement(cardWithLines("3.0", lines...), stored, true)
+		if !errors.Is(err, ErrNonContentLine) || !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: ValidateReplacement() error = %v, want ErrNonContentLine", name, err)
+		}
+	}
+	if err := ValidateReplacement(cardWithLines("3.0", "UID:u", "X-a/b:joe"), stored, true); !errors.Is(err, ErrMissingFN) {
+		t.Errorf("ValidateReplacement() without FN = %v, want ErrMissingFN", err)
+	}
+}

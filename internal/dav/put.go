@@ -530,9 +530,7 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 		storedAsSent:  stored == submitted,
 	}
 
-	if err := vcard.ValidateSubmitted(req.bodyText, true); err != nil {
-		h.logger().Warn("Put", "refused contact %q in address book %d: %v", resourceName, addressBookID, err)
-		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
+	if !h.requireValidCard(w, r, user, req, existingByName) {
 		return
 	}
 	if !cardMatchesDeclaredVersion(contentType, req.bodyText) {
@@ -552,6 +550,42 @@ func (h *DavServer) putContact(w http.ResponseWriter, r *http.Request, user *sto
 		return
 	}
 	h.putContactWithRetry(w, r, user, req, aclGuard, existingByName, held, maxResourceStateRetries)
+}
+
+// requireValidCard reports whether req's card may be stored in place of
+// existing, or as a new contact when existing is nil, answering the request
+// itself when it may not.
+func (h *DavServer) requireValidCard(w http.ResponseWriter, r *http.Request, user *store.User, req contactPutRequest, existing *store.Contact) bool {
+	invalid := vcard.ValidateSubmitted(req.bodyText, true)
+	if existing != nil && errors.Is(invalid, vcard.ErrNonContentLine) {
+		stored, err := h.readableStoredCard(r.Context(), user, req)
+		if err != nil {
+			writeServerFailure(w, err, "failed to load contact")
+			return false
+		}
+		invalid = vcard.ValidateReplacement(req.bodyText, stored, true)
+	}
+	if invalid != nil {
+		h.logger().Warn("Put", "refused contact %q in address book %d: %v", req.resourceName, req.addressBookID, invalid)
+		writeCardDAVPrecondition(w, http.StatusBadRequest, conditionValidAddressData)
+		return false
+	}
+	return true
+}
+
+// readableStoredCard is the card stored at req's target, or "" when there is
+// none or user may not read it: accepting a line because the stored card holds
+// it would tell a principal that may only write what the card contains.
+func (h *DavServer) readableStoredCard(ctx context.Context, user *store.User, req contactPutRequest) (string, error) {
+	readable, err := h.canReadObjectAt(ctx, user, req.cleanPath)
+	if err != nil || !readable {
+		return "", err
+	}
+	contact, err := h.store.Contacts.GetByResourceName(ctx, req.addressBookID, req.resourceName)
+	if err != nil || contact == nil {
+		return "", err
+	}
+	return contact.RawVCard, nil
 }
 
 // authorizeContactObjectTarget decides whether user may write the contact at
@@ -748,6 +782,10 @@ func (h *DavServer) retryContactPut(w http.ResponseWriter, r *http.Request, user
 	}
 	held, ok := h.requireWritePreconditions(w, r, contactValidators(current))
 	if !ok {
+		return
+	}
+	// The lines the card was accepted for may have left the stored card.
+	if !h.requireValidCard(w, r, user, req, current) {
 		return
 	}
 	h.putContactWithRetry(w, r, user, req, currentACL, current, held, retries-1)
