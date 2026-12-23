@@ -335,8 +335,8 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 		segmentNames: func(ctx context.Context, segment string) (bool, error) {
 			return h.addressBookSegmentNames(ctx, user, segment, book.ID)
 		},
-		memberName: func(ctx context.Context, memberSegment string) (string, error) {
-			return h.resolveMemberName(ctx, davPathAddressBook, book.ID, memberSegment)
+		memberNames: func(ctx context.Context, memberSegments []string) (map[string]string, error) {
+			return h.resolveMemberNames(ctx, davPathAddressBook, book.ID, memberSegments)
 		},
 		inScope: func(name string) bool { return multigetHrefInScope(targetResourceName, name) },
 		kind:    h.addressBookMemberKind(user, book),
