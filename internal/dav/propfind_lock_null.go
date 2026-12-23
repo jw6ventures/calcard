@@ -77,11 +77,19 @@ func (h *DavServer) lockNullResourceResponse(ctx context.Context, user *store.Us
 	return nil, nil
 }
 
+// appendLockNullMembers appends to responses the lock-null resources below
+// cleanPath that depth reaches. Locks are stored at canonical paths, so they
+// are looked up below the collection cleanPath resolves to, and named below
+// cleanPath as the request spelled it, like the collection's other members.
 func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User, cleanPath, depth string, responses []response) ([]response, error) {
 	if !depthIncludesChildren(depth) || h.store == nil || h.store.Locks == nil || user == nil {
 		return responses, nil
 	}
-	parentPath := cleanDAVPath(cleanPath)
+	requestPath := cleanDAVPath(cleanPath)
+	parentPath, err := h.canonicalDAVPath(ctx, user, requestPath)
+	if err != nil {
+		return nil, err
+	}
 	locks, err := h.store.Locks.ListByResourcePrefix(ctx, strings.TrimSuffix(parentPath, "/")+"/")
 	if err != nil {
 		return nil, err
@@ -104,7 +112,8 @@ func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User,
 		} else if !strings.HasPrefix(candidatePath, strings.TrimSuffix(parentPath, "/")+"/") {
 			continue
 		}
-		if _, ok := seen[candidatePath]; ok {
+		memberPath := path.Join(requestPath, strings.TrimPrefix(candidatePath, parentPath))
+		if _, ok := seen[memberPath]; ok {
 			continue
 		}
 		exists, err := h.lockTargetExists(ctx, user, publicPath)
@@ -122,9 +131,9 @@ func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User,
 			continue
 		}
 		responses = h.appendMultistatusResponses(responses, []response{
-			resourceResponse(escapeDAVPath(publicPath), statusOKProp(path.Base(publicPath), resourceType{})),
+			resourceResponse(escapeDAVPath(memberPath), statusOKProp(path.Base(publicPath), resourceType{})),
 		})
-		seen[candidatePath] = struct{}{}
+		seen[memberPath] = struct{}{}
 	}
 	return responses, nil
 }

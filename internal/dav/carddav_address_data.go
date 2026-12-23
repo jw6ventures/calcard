@@ -122,9 +122,6 @@ func (h *DavServer) buildAddressObjectReportResponse(ctx context.Context, href s
 		}
 		rawData = filterVCardData(data, addressDataReq)
 	}
-	propertyStatus := etagProp(contact.ETag, rawData, false)
-	if req != nil && req.SupportedReportSet != nil {
-		propertyStatus.Prop.SupportedReportSet = addressbookSupportedReports()
-	}
+	propertyStatus := etagProp(contact.ETag, rawData, contact.LastModified, false)
 	return resourceResponse(href, propertyStatus), nil
 }

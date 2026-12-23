@@ -90,10 +90,13 @@ type expandPropertyBudget struct {
 }
 
 // expandReferenceKey names one expansion of a referenced resource: its
-// resolved path, the nested selection it is reported with -- identified by
-// where the request body holds it -- and the depth left below it.
+// resolved path, with the member segment where it names a member, since a %2F
+// there decodes to the path of another URI; the nested selection it is
+// reported with, identified by where the request body holds it; and the depth
+// left below it.
 type expandReferenceKey struct {
 	path   string
+	member string
 	nested *expandPropertyElement
 	count  int
 	depth  int
@@ -320,7 +323,7 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 		request.Prop = &propfindPropQuery{}
 	}
 	if depth > 0 {
-		referenceBase := davHrefReferenceBase(targetPath)
+		referenceBase := davHrefReferenceBase(ctx, targetPath)
 		request.expand = func(spec *propfindPropertySpec, hrefs []string) ([]response, bool, error) {
 			nested, ok := nestedExpandProperties(properties, spec.qname())
 			if !ok {
@@ -374,7 +377,9 @@ func (h *DavServer) expandPropertyResponses(ctx context.Context, r *http.Request
 
 // expandReferencedResources reads the resources one property's hrefs name.
 // Unreadable references become 404 responses so every href is replaced without
-// revealing whether the resource is absent or merely inaccessible.
+// revealing whether the resource is absent or merely inaccessible. So does an
+// href whose collection name two collections share: it names no one resource,
+// which fails that href and not the report.
 //
 // Each referenced resource is read and built once per selection however many
 // hrefs name it, and every response substituted for an href is reserved and
@@ -387,7 +392,7 @@ func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Reque
 			return nil, errMultistatusTooLarge
 		}
 		notFound := []response{{Href: strings.TrimSpace(href), Status: httpStatusNotFound}}
-		resolved, ok := h.resolveDAVHrefReference(href, sourcePath, r)
+		target, ok := h.referencedTarget(href, sourcePath, r)
 		if !ok {
 			if err := budget.keep(notFound, budget.mark()); err != nil {
 				return nil, err
@@ -395,7 +400,7 @@ func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Reque
 			expanded = append(expanded, notFound...)
 			continue
 		}
-		referenced, err := h.expandReference(ctx, r, user, cleanDAVPath(resolved.Path), nested, depth, budget)
+		referenced, err := h.expandReference(ctx, r, user, target, nested, depth, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -410,14 +415,30 @@ func (h *DavServer) expandReferencedResources(ctx context.Context, r *http.Reque
 	return expanded, nil
 }
 
-// expandReference is the expansion of the resource at path under nested: read
-// and built the first time the report reaches it, its responses reserved and
-// charged as they are built, and taken from that build every later time --
+// referencedTarget parses the resource href names as the dispatcher parses a
+// Request-URI, so an expansion reaches exactly what a GET of the href would:
+// a member segment keeps the slash it writes %2F, and a URI the dispatcher
+// serves nothing at (unservableTargetStatus) names nothing.
+func (h *DavServer) referencedTarget(href, sourcePath string, r *http.Request) (davTarget, bool) {
+	resolved, ok := h.resolveDAVHrefReference(href, sourcePath, r)
+	if !ok {
+		return davTarget{}, false
+	}
+	probe := &http.Request{Method: http.MethodGet, URL: resolved}
+	if unservableTargetStatus(probe) != 0 {
+		return davTarget{}, false
+	}
+	return parseRequestDAVTarget(probe), true
+}
+
+// expandReference is the expansion of the resource target names under nested:
+// read and built the first time the report reaches it, its responses reserved
+// and charged as they are built, and taken from that build every later time --
 // reserved again for every response it holds, nested ones included, and
 // charged again for what it encodes to, since each reuse is in the answer
 // again.
-func (h *DavServer) expandReference(ctx context.Context, r *http.Request, user *store.User, path string, nested []expandPropertyElement, depth int, budget *expandPropertyBudget) (expandedReference, error) {
-	key := expandReferenceKey{path: path, count: len(nested), depth: depth}
+func (h *DavServer) expandReference(ctx context.Context, r *http.Request, user *store.User, target davTarget, nested []expandPropertyElement, depth int, budget *expandPropertyBudget) (expandedReference, error) {
+	key := expandReferenceKey{path: target.CleanPath, member: target.MemberSegment, count: len(nested), depth: depth}
 	if len(nested) > 0 {
 		key.nested = &nested[0]
 	}
@@ -431,10 +452,10 @@ func (h *DavServer) expandReference(ctx context.Context, r *http.Request, user *
 		return cached, budget.chargeResponses(cached.responses, 0)
 	}
 	reservedBefore := budget.remaining
-	referenced, err := h.expandPropertyResponses(ctx, r, user, path, "0", nested, depth, budget)
+	referenced, err := h.expandPropertyResponses(withDAVTarget(ctx, target), r, user, target.CleanPath, "0", nested, depth, budget)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errForbidden) ||
-			isPrivilegeNotGranted(err) || errors.Is(err, http.ErrNotSupported) {
+			isPrivilegeNotGranted(err) || errors.Is(err, http.ErrNotSupported) || isAmbiguousCollection(err) {
 			budget.referenced[key] = expandedReference{notFound: true}
 			return expandedReference{notFound: true}, nil
 		}
@@ -451,20 +472,21 @@ func (h *DavServer) expandXMLPropertyValue(ctx context.Context, r *http.Request,
 		return expandedXMLPropertyValue{}, false, err
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(encoded))
-	var root xml.StartElement
 	for {
 		token, err := decoder.Token()
 		if err != nil {
 			return expandedXMLPropertyValue{}, false, err
 		}
-		if start, ok := token.(xml.StartElement); ok {
-			root = start
+		if _, ok := token.(xml.StartElement); ok {
 			break
 		}
 	}
 
 	var value expandedXMLPropertyValue
 	expanded := false
+	// A value may hold elements of the property's own name, so the property
+	// ends at the end tag met with no element of its value still open.
+	open := 0
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -491,11 +513,13 @@ func (h *DavServer) expandXMLPropertyValue(ctx context.Context, r *http.Request,
 				expanded = true
 				continue
 			}
+			open++
 			value.items = append(value.items, expandedXMLPropertyItem{token: cleanExpandedXMLToken(token)})
 		case xml.EndElement:
-			if token.Name == root.Name {
+			if open == 0 {
 				return value, expanded, nil
 			}
+			open--
 			value.items = append(value.items, expandedXMLPropertyItem{token: xml.CopyToken(token)})
 		default:
 			// The property's text is answered as it is kept, so it is charged

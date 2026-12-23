@@ -173,7 +173,7 @@ func (b *propfindBuild) calendarMemberResponses(ctx context.Context, cleanPath, 
 		if event == nil {
 			return append(res, response{Href: resourceHref, Status: httpStatusNotFound}), nil
 		}
-		return append(res, resourceResponse(resourceHref, etagProp(event.ETag, event.RawICAL, true))), nil
+		return append(res, resourceResponse(resourceHref, etagProp(event.ETag, event.RawICAL, event.LastModified, true))), nil
 	}
 	readable, err := h.canReadCalendarCollection(ctx, user, cal)
 	if err != nil {
@@ -359,7 +359,7 @@ func projectedCalendarMembers(baseHref string, projection calendarDataProjection
 			if errors.Is(err, errMultistatusTooLarge) {
 				return nil, err
 			}
-			responses = append(responses, calendarDataResponse(calendarObjectHref(baseHref, eventResourceName(event)), event.ETag, data, err == nil))
+			responses = append(responses, calendarDataResponse(calendarObjectHref(baseHref, eventResourceName(event)), event, data, err == nil))
 			projected += len(data)
 		}
 		return responses, nil

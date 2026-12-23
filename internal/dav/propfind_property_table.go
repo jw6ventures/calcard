@@ -36,9 +36,12 @@ type propfindPropertySpec struct {
 	// ok lists the kinds that define the property; every other kind answers
 	// 404 per RFC 4918 §9.1.
 	ok propfindResourceKind
-	// present, when set, gates ok kinds: a requested property that is absent
-	// from the source moves to the 404 propstat. Presence is an explicit
-	// property of the source, independent of the property's value.
+	// present gates ok kinds: a requested property that is absent from the
+	// source moves to the 404 propstat. Presence is an explicit property of the
+	// source, independent of the property's value. It is nil only where
+	// copyValue always sets a value (DAV:resourcetype) or no kind defines the
+	// property; any other row without it would answer an absent property in no
+	// propstat at all.
 	present func(src *prop) bool
 	// alwaysDefined marks a property the server computes for every kind in ok,
 	// so a propname response lists its name even though propname skips the
@@ -62,6 +65,19 @@ type propfindPropertySpec struct {
 	// a request can suppress and propname never lists.
 	dataSelector bool
 	copyValue    func(dst, src *prop, q *propfindPropQuery)
+}
+
+// standing is the status the property is answered with for a resource of kind
+// built as src: 200 where it is defined and present, 403 where the principal
+// may not read it, and otherwise 404.
+func (s *propfindPropertySpec) standing(src *prop, kind propfindResourceKind, suppressData bool) string {
+	switch {
+	case s.forbidden != nil && s.forbidden(src):
+		return httpStatusForbidden
+	case suppressData && s.dataSelector, s.ok&kind == 0, s.present != nil && !s.present(src):
+		return httpStatusNotFound
+	}
+	return httpStatusOK
 }
 
 func davName(local string) xml.Name { return xml.Name{Local: local} }
@@ -125,13 +141,22 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("d:getetag"),
 		requested: func(q *propfindPropQuery) bool { return q.GetETag != nil },
 		ok:        kindObjects,
+		present:   func(src *prop) bool { return src.GetETag != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.GetETag = src.GetETag },
 	},
 	{
 		emptyName: davName("d:getcontenttype"),
 		requested: func(q *propfindPropQuery) bool { return q.GetContentType != nil },
 		ok:        kindObjects,
+		present:   func(src *prop) bool { return src.GetContentType != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.GetContentType = src.GetContentType },
+	},
+	{
+		emptyName: davName("d:getlastmodified"),
+		requested: func(q *propfindPropQuery) bool { return q.GetLastModified != nil },
+		ok:        kindObjects,
+		present:   func(src *prop) bool { return src.GetLastModified != "" },
+		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.GetLastModified = src.GetLastModified },
 	},
 	{
 		// A lock-null member (appendLockNullMembers) has a name and a lock
@@ -194,12 +219,14 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("card:supported-address-data"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedAddressData != nil },
 		ok:        kindAddressBookCollection,
+		present:   func(src *prop) bool { return src.SupportedAddressData != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SupportedAddressData = src.SupportedAddressData },
 	},
 	{
 		emptyName: davName("card:max-resource-size"),
 		requested: func(q *propfindPropQuery) bool { return q.AddressBookMaxResourceSize != nil },
 		ok:        kindAddressBookCollection,
+		present:   func(src *prop) bool { return src.AddressBookMaxResourceSize != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) {
 			dst.AddressBookMaxResourceSize = src.AddressBookMaxResourceSize
 		},
@@ -208,6 +235,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("card:supported-collation-set"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedCollationSet != nil },
 		ok:        kindAddressBookCollection,
+		present:   func(src *prop) bool { return src.SupportedCollationSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SupportedCollationSet = src.SupportedCollationSet },
 	},
 	{
@@ -219,6 +247,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("cal:supported-collation-set"),
 		requested: func(q *propfindPropQuery) bool { return q.CalDAVSupportedCollationSet != nil },
 		ok:        kindCalendarCollection | kindCalendarObject,
+		present:   func(src *prop) bool { return src.CalDAVSupportedCollationSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) {
 			dst.CalDAVSupportedCollationSet = src.CalDAVSupportedCollationSet
 		},
@@ -227,12 +256,14 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("d:sync-token"),
 		requested: func(q *propfindPropQuery) bool { return q.SyncToken != nil },
 		ok:        kindCalendarCollection | kindAddressBookCollection,
+		present:   func(src *prop) bool { return src.SyncToken != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SyncToken = src.SyncToken },
 	},
 	{
 		emptyName: davName("cs:getctag"),
 		requested: func(q *propfindPropQuery) bool { return q.CTag != nil },
 		ok:        kindCalendarCollection | kindAddressBookCollection,
+		present:   func(src *prop) bool { return src.CTag != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.CTag = src.CTag },
 	},
 	{
@@ -240,6 +271,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:     func(src *prop) []string { return singleHref(src.CurrentUserPrincipal) },
 		requested: func(q *propfindPropQuery) bool { return q.CurrentUserPrincipal != nil },
 		ok:        kindCollections,
+		present:   func(src *prop) bool { return src.CurrentUserPrincipal != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.CurrentUserPrincipal = src.CurrentUserPrincipal },
 	},
 	{
@@ -247,6 +279,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:     func(src *prop) []string { return singleHref(src.CurrentUserPrincipalURL) },
 		requested: func(q *propfindPropQuery) bool { return q.CurrentUserPrincipalURL != nil },
 		ok:        kindCollections,
+		present:   func(src *prop) bool { return src.CurrentUserPrincipalURL != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) {
 			dst.CurrentUserPrincipalURL = src.CurrentUserPrincipalURL
 		},
@@ -256,6 +289,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:     func(src *prop) []string { return singleHref(src.PrincipalURL) },
 		requested: func(q *propfindPropQuery) bool { return q.PrincipalURL != nil },
 		ok:        kindPrincipal,
+		present:   func(src *prop) bool { return src.PrincipalURL != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.PrincipalURL = src.PrincipalURL },
 	},
 	{
@@ -263,6 +297,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:         func(src *prop) []string { return listHrefs(src.AlternateURISet) },
 		requested:     func(q *propfindPropQuery) bool { return q.AlternateURISet != nil },
 		ok:            kindPrincipal,
+		present:       func(src *prop) bool { return src.AlternateURISet != nil },
 		alwaysDefined: true,
 		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.AlternateURISet = src.AlternateURISet },
 	},
@@ -271,6 +306,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:         func(src *prop) []string { return listHrefs(src.GroupMembership) },
 		requested:     func(q *propfindPropQuery) bool { return q.GroupMembership != nil },
 		ok:            kindPrincipal,
+		present:       func(src *prop) bool { return src.GroupMembership != nil },
 		alwaysDefined: true,
 		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.GroupMembership = src.GroupMembership },
 	},
@@ -279,6 +315,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:     func(src *prop) []string { return listHrefs(src.CalendarHomeSet) },
 		requested: func(q *propfindPropQuery) bool { return q.CalendarHomeSet != nil },
 		ok:        kindPrincipal,
+		present:   func(src *prop) bool { return src.CalendarHomeSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarHomeSet = src.CalendarHomeSet },
 	},
 	{
@@ -286,6 +323,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:     func(src *prop) []string { return listHrefs(src.AddressbookHomeSet) },
 		requested: func(q *propfindPropQuery) bool { return q.AddressbookHomeSet != nil },
 		ok:        kindPrincipal | kindAddressBookCollection,
+		present:   func(src *prop) bool { return src.AddressbookHomeSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.AddressbookHomeSet = src.AddressbookHomeSet },
 	},
 	{
@@ -297,12 +335,14 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("d:supported-report-set"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedReportSet != nil },
 		ok:        kindAll,
+		present:   func(src *prop) bool { return src.SupportedReportSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SupportedReportSet = src.SupportedReportSet },
 	},
 	{
 		emptyName: davName("cal:supported-calendar-component-set"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedCalendarComponentSet != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.SupportedCalendarComponentSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) {
 			dst.SupportedCalendarComponentSet = src.SupportedCalendarComponentSet
 		},
@@ -311,30 +351,35 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("cal:max-resource-size"),
 		requested: func(q *propfindPropQuery) bool { return q.MaxResourceSize != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.MaxResourceSize != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.MaxResourceSize = src.MaxResourceSize },
 	},
 	{
 		emptyName: davName("cal:min-date-time"),
 		requested: func(q *propfindPropQuery) bool { return q.MinDateTime != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.MinDateTime != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.MinDateTime = src.MinDateTime },
 	},
 	{
 		emptyName: davName("cal:max-date-time"),
 		requested: func(q *propfindPropQuery) bool { return q.MaxDateTime != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.MaxDateTime != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.MaxDateTime = src.MaxDateTime },
 	},
 	{
 		emptyName: davName("cal:max-instances"),
 		requested: func(q *propfindPropQuery) bool { return q.MaxInstances != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.MaxInstances != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.MaxInstances = src.MaxInstances },
 	},
 	{
 		emptyName: davName("cal:max-attendees-per-instance"),
 		requested: func(q *propfindPropQuery) bool { return q.MaxAttendeesPerInstance != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.MaxAttendeesPerInstance != "" },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) {
 			dst.MaxAttendeesPerInstance = src.MaxAttendeesPerInstance
 		},
@@ -343,18 +388,21 @@ var propfindPropertyTable = []propfindPropertySpec{
 		emptyName: davName("cal:schedule-calendar-transp"),
 		requested: func(q *propfindPropQuery) bool { return q.ScheduleCalendarTransp != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.ScheduleCalendarTransp != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.ScheduleCalendarTransp = src.ScheduleCalendarTransp },
 	},
 	{
 		emptyName: davName("cal:supported-calendar-data"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedCalendarData != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.SupportedCalendarData != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SupportedCalendarData = src.SupportedCalendarData },
 	},
 	{
 		emptyName: davName("cs:read-only"),
 		requested: func(q *propfindPropQuery) bool { return q.CalendarServerReadOnly != nil },
 		ok:        kindCalendarCollection,
+		present:   func(src *prop) bool { return src.CalendarServerReadOnly != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarServerReadOnly = src.CalendarServerReadOnly },
 	},
 	{
@@ -382,51 +430,61 @@ var propfindPropertyTable = []propfindPropertySpec{
 		},
 	},
 	{
-		emptyName:   davName("d:lockdiscovery"),
-		requested:   func(q *propfindPropQuery) bool { return q.LockDiscovery != nil },
-		ok:          kindAll,
-		expandValue: func(src *prop) any { return src.LockDiscovery },
-		copyValue:   func(dst, src *prop, _ *propfindPropQuery) { dst.LockDiscovery = src.LockDiscovery },
+		emptyName:     davName("d:lockdiscovery"),
+		requested:     func(q *propfindPropQuery) bool { return q.LockDiscovery != nil },
+		ok:            kindAll,
+		alwaysDefined: true,
+		present:       func(src *prop) bool { return src.LockDiscovery != nil },
+		expandValue:   func(src *prop) any { return src.LockDiscovery },
+		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.LockDiscovery = src.LockDiscovery },
 	},
 	{
 		emptyName: davName("d:supportedlock"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedLock != nil },
 		ok:        kindAll,
+		present:   func(src *prop) bool { return src.SupportedLock != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SupportedLock = src.SupportedLock },
 	},
 	{
-		emptyName: davName("d:owner"),
-		hrefs:     func(src *prop) []string { return singleHref(src.Owner) },
-		requested: func(q *propfindPropQuery) bool { return q.Owner != nil },
-		ok:        kindAll,
-		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.Owner = src.Owner },
+		emptyName:     davName("d:owner"),
+		hrefs:         func(src *prop) []string { return singleHref(src.Owner) },
+		requested:     func(q *propfindPropQuery) bool { return q.Owner != nil },
+		ok:            kindAll,
+		alwaysDefined: true,
+		present:       func(src *prop) bool { return src.Owner != nil },
+		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.Owner = src.Owner },
 	},
 	{
 		emptyName:     davName("d:group"),
 		hrefs:         func(src *prop) []string { return singleHref(src.Group) },
 		requested:     func(q *propfindPropQuery) bool { return q.Group != nil },
 		ok:            kindAll,
+		present:       func(src *prop) bool { return src.Group != nil },
 		alwaysDefined: true,
 		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.Group = src.Group },
 	},
 	{
-		emptyName:   davName("d:acl"),
-		requested:   func(q *propfindPropQuery) bool { return q.ACLProp != nil },
-		ok:          kindAll,
-		forbidden:   func(src *prop) bool { return src.aclForbidden },
-		expandValue: func(src *prop) any { return src.ACL },
-		copyValue:   func(dst, src *prop, _ *propfindPropQuery) { dst.ACL = src.ACL },
+		emptyName:     davName("d:acl"),
+		requested:     func(q *propfindPropQuery) bool { return q.ACLProp != nil },
+		ok:            kindAll,
+		alwaysDefined: true,
+		present:       func(src *prop) bool { return src.ACL != nil },
+		forbidden:     func(src *prop) bool { return src.aclForbidden },
+		expandValue:   func(src *prop) any { return src.ACL },
+		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.ACL = src.ACL },
 	},
 	{
 		emptyName: davName("d:supported-privilege-set"),
 		requested: func(q *propfindPropQuery) bool { return q.SupportedPrivilegeSet != nil },
 		ok:        kindAll,
+		present:   func(src *prop) bool { return src.SupportedPrivilegeSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.SupportedPrivilegeSet = src.SupportedPrivilegeSet },
 	},
 	{
 		emptyName:     davName("d:acl-restrictions"),
 		requested:     func(q *propfindPropQuery) bool { return q.ACLRestrictions != nil },
 		ok:            kindAll,
+		present:       func(src *prop) bool { return src.ACLRestrictions != nil },
 		alwaysDefined: true,
 		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.ACLRestrictions = src.ACLRestrictions },
 	},
@@ -435,6 +493,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:         func(src *prop) []string { return listHrefs(src.InheritedACLSet) },
 		requested:     func(q *propfindPropQuery) bool { return q.InheritedACLSet != nil },
 		ok:            kindAll,
+		present:       func(src *prop) bool { return src.InheritedACLSet != nil },
 		alwaysDefined: true,
 		copyValue:     func(dst, src *prop, _ *propfindPropQuery) { dst.InheritedACLSet = src.InheritedACLSet },
 	},
@@ -443,6 +502,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		hrefs:     func(src *prop) []string { return listHrefs(src.PrincipalCollectionSet) },
 		requested: func(q *propfindPropQuery) bool { return q.PrincipalCollectionSet != nil },
 		ok:        kindAll,
+		present:   func(src *prop) bool { return src.PrincipalCollectionSet != nil },
 		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.PrincipalCollectionSet = src.PrincipalCollectionSet },
 	},
 }

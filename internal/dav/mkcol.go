@@ -62,11 +62,11 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	displayName, description, ok := h.readMkcolRequest(w, r)
+	properties, ok := h.readMkcolRequest(w, r)
 	if !ok {
 		return
 	}
-	h.createAddressBook(w, r, user, cleanPath, store.AddressBook{UserID: user.ID, Name: name, DisplayName: displayName, Description: description}, attempt, maxResourceStateRetries)
+	h.createAddressBook(w, r, user, cleanPath, store.AddressBook{UserID: user.ID, Name: name, DisplayName: properties.displayName, Description: properties.description}, attempt, maxResourceStateRetries)
 }
 
 // collectionCreation is what a MKCOL or MKCALENDAR reads before it creates
@@ -88,14 +88,14 @@ func (h *DavServer) authorizeMkcol(w http.ResponseWriter, r *http.Request, user 
 		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, addressBookPrefix, "bind"))
 		return collectionCreation{}, false
 	}
-	return h.authorizeCollectionCreation(w, r, user, cleanPath, func(w http.ResponseWriter) { h.writeMkcolTargetMapped(w, cleanPath) })
+	return h.authorizeCollectionCreation(w, r, user, cleanPath, func(w http.ResponseWriter) { h.writeMkcolTargetMapped(w, r, cleanPath) })
 }
 
 // writeMkcolTargetMapped answers a MKCOL whose Request-URI, cleanPath,
 // already names an address book: RFC 4918 §9.3.1 makes that 405, which RFC
 // 9110 §15.5.6 has carry the Allow header OPTIONS answers there.
-func (h *DavServer) writeMkcolTargetMapped(w http.ResponseWriter, cleanPath string) {
-	w.Header().Set("Allow", strings.Join(h.mappedAddressBookAllowedMethods(cleanPath), ", "))
+func (h *DavServer) writeMkcolTargetMapped(w http.ResponseWriter, r *http.Request, cleanPath string) {
+	w.Header().Set("Allow", strings.Join(h.mappedAddressBookAllowedMethods(r.Context(), cleanPath), ", "))
 	http.Error(w, "address book already exists", http.StatusMethodNotAllowed)
 }
 
@@ -151,99 +151,6 @@ func isDotSegment(name string) bool {
 	return name == "." || name == ".."
 }
 
-// readMkcolRequest reads the optional MKCOL body (RFC 5689 / RFC 6352 §5.2)
-// and returns the display name and the description it sets. The book is
-// created at the Request-URI whatever its display name (RFC 4918 §9.3): the
-// name it answers at is the segment, and the display name is stored apart.
-// A display name that is empty or white space names nothing a client could
-// show, as a PROPPATCH of one is refused, so the request is refused as RFC
-// 5689 §3 refuses a property it cannot set, and nothing is created.
-func (h *DavServer) readMkcolRequest(w http.ResponseWriter, r *http.Request) (*string, *string, bool) {
-	if r.Body == nil || r.Body == http.NoBody {
-		return nil, nil, true
-	}
-	body, err := readDAVBody(w, r, maxDAVBodyBytes)
-	if err != nil {
-		writeBodyReadError(w, err)
-		return nil, nil, false
-	}
-	if len(body) == 0 {
-		return nil, nil, true
-	}
-	var mkReq mkcolRequest
-	if err := safeUnmarshalXML(body, &mkReq); err != nil {
-		http.Error(w, "invalid MKCOL body", http.StatusBadRequest)
-		return nil, nil, false
-	}
-	if mkReq.Set == nil {
-		return nil, nil, true
-	}
-	displayName := mkReq.Set.Prop.DisplayName
-	if displayName != nil && strings.TrimSpace(*displayName) == "" {
-		h.writeMkcolDisplayNameRefused(w, body)
-		return nil, nil, false
-	}
-	return displayName, mkReq.Set.Prop.AddressBookDesc, true
-}
-
-// mkcolPropertyNames are the names of the properties an extended MKCOL body
-// sets, in document order.
-type mkcolPropertyNames struct {
-	Sets []struct {
-		Props []struct {
-			Properties []struct{ XMLName xml.Name } `xml:",any"`
-		} `xml:"DAV: prop"`
-	} `xml:"DAV: set"`
-}
-
-// mkcolResponse is the DAV:mkcol-response body (RFC 5689 §5.2) of an
-// extended MKCOL refused for a property it sets.
-type mkcolResponse struct {
-	XMLName   xml.Name   `xml:"d:mkcol-response"`
-	XmlnsD    string     `xml:"xmlns:d,attr"`
-	XmlnsCal  string     `xml:"xmlns:cal,attr"`
-	XmlnsCard string     `xml:"xmlns:card,attr"`
-	XmlnsCS   string     `xml:"xmlns:cs,attr"`
-	XmlnsICAL string     `xml:"xmlns:ical,attr"`
-	Propstat  []propstat `xml:"d:propstat"`
-}
-
-// writeMkcolDisplayNameRefused refuses the extended MKCOL body for its
-// DAV:displayname: RFC 5689 §3 answers 403 with a DAV:mkcol-response giving
-// the display name 403 and every other property it sets 424. Each property
-// element carries its own namespace declaration, so the answer can encode to
-// far more than the body submitted; it is held to the multistatus byte
-// ceiling, answered 507 past it as writeBoundedMultiStatus does, before any
-// status is committed.
-func (h *DavServer) writeMkcolDisplayNameRefused(w http.ResponseWriter, body []byte) {
-	displayName := xml.Name{Space: "DAV:", Local: "displayname"}
-	var request mkcolPropertyNames
-	// The body already decoded as a DAV:mkcol, so this decoding of it does too.
-	_ = safeUnmarshalXML(body, &request)
-	var dependencies []xml.Name
-	for _, set := range request.Sets {
-		for _, prop := range set.Props {
-			for _, property := range prop.Properties {
-				if property.XMLName != displayName {
-					dependencies = append(dependencies, property.XMLName)
-				}
-			}
-		}
-	}
-	payload := mkcolResponse{
-		XmlnsD:    "DAV:",
-		XmlnsCal:  "urn:ietf:params:xml:ns:caldav",
-		XmlnsCard: "urn:ietf:params:xml:ns:carddav",
-		XmlnsCS:   "http://calendarserver.org/ns/",
-		XmlnsICAL: "http://apple.com/ns/ical/",
-		Propstat:  []propstat{{PropNames: []xml.Name{displayName}, Status: "HTTP/1.1 403 Forbidden"}},
-	}
-	if dependencies = uniqueXMLNames(dependencies); len(dependencies) != 0 {
-		payload.Propstat = append(payload.Propstat, propstat{PropNames: dependencies, Status: httpStatusFailedDependency})
-	}
-	h.writeBoundedXML(w, http.StatusForbidden, payload)
-}
-
 // createAddressBook creates book at cleanPath, whose trimmed last segment is
 // its name, rebinding the locks on its pending lock path to it, once the
 // store finds the request's lock preconditions hold and the name still names
@@ -274,7 +181,7 @@ func (h *DavServer) createAddressBook(w http.ResponseWriter, r *http.Request, us
 		http.Error(w, "locks changed while creating; retry the request", http.StatusConflict)
 		return
 	case errors.Is(err, store.ErrRequestURIMapped):
-		h.writeMkcolTargetMapped(w, cleanPath)
+		h.writeMkcolTargetMapped(w, r, cleanPath)
 		return
 	case errors.Is(err, store.ErrConflict):
 		http.Error(w, "address book already exists", http.StatusConflict)

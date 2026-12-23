@@ -67,6 +67,19 @@ func parseRequestDAVTarget(r *http.Request) davTarget {
 	return buildDAVTarget(cleanPath, domain, rest, parts)
 }
 
+// parseHrefDAVTarget is parseRequestDAVTarget for a percent-encoded DAV:href
+// this server wrote.
+func parseHrefDAVTarget(href string) davTarget {
+	if !strings.Contains(href, "%") {
+		return parseDAVTarget(href)
+	}
+	parsed, err := url.Parse(href)
+	if err != nil {
+		return parseDAVTarget(normalizeDAVHref(href))
+	}
+	return parseRequestDAVTarget(&http.Request{URL: parsed})
+}
+
 // splitDAVDomain finds the collection home a clean path lies in and returns
 // the rest of the path below it.
 func splitDAVDomain(cleanPath string) (davPathDomain, string, bool) {
@@ -167,8 +180,24 @@ func addressableMemberName(name string) bool {
 	return true
 }
 
+type davTargetContextKey struct{}
+
+// withDAVTarget has parsedDAVTarget answer target for its path under the
+// returned context, ahead of the Request-URI's own target: the way a report
+// builds a resource an href names, whose escaped segments the decoded path
+// has lost.
+func withDAVTarget(ctx context.Context, target davTarget) context.Context {
+	return context.WithValue(ctx, davTargetContextKey{}, target)
+}
+
+// parsedDAVTarget is the target parsed from the percent-encoded URI that
+// rawPath decodes, where the context holds one for it, and otherwise the
+// target parsed from rawPath itself.
 func parsedDAVTarget(ctx context.Context, rawPath string) davTarget {
 	cleanPath := cleanDAVPath(rawPath)
+	if target, ok := ctx.Value(davTargetContextKey{}).(davTarget); ok && target.CleanPath == cleanPath {
+		return target
+	}
 	if state := davRequestStateFromContext(ctx); state != nil {
 		if target, ok := state.primaryDAVTarget(cleanPath); ok {
 			return target

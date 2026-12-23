@@ -3,6 +3,7 @@ package dav
 import (
 	"encoding/xml"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,5 +144,68 @@ func TestPrincipalSearchPropertySetListsTheSearchableProperties(t *testing.T) {
 
 	for _, target := range []string{"/dav/calendars/", "/dav/calendars/5/", "/dav/principals/1/"} {
 		assertErrorConditions(t, serveDirectAs(principalSearchServer(), user, "REPORT", target, "", body), http.StatusForbidden, davQN("supported-report"))
+	}
+}
+
+// RFC 3253 §3.1.5: DAV:supported-report-set lists the reports a resource
+// supports, so the principal collection and a principal serve each report they
+// list and refuse each they do not.
+func TestPrincipalsServeTheReportsTheyList(t *testing.T) {
+	bodies := map[string]string{
+		"acl-principal-prop-set":        `<D:acl-principal-prop-set xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:acl-principal-prop-set>`,
+		"expand-property":               `<D:expand-property xmlns:D="DAV:"><D:property name="displayname"/></D:expand-property>`,
+		"principal-match":               `<D:principal-match xmlns:D="DAV:"><D:self/></D:principal-match>`,
+		"principal-property-search":     principalSearchBody("", propertySearch("o", "<D:displayname/>")),
+		"principal-search-property-set": `<D:principal-search-property-set xmlns:D="DAV:"/>`,
+		"sync-collection":               `<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>`,
+	}
+	user := &store.User{ID: 1, FullName: "Owner"}
+	for _, target := range []string{"/dav/principals/", "/dav/principals/1/", "/dav/principals/3/"} {
+		propfind := serveDirectAs(principalSearchServer(), user, "PROPFIND", target, "0", propfindSelectorBody("<D:supported-report-set/>"))
+		listed := decodeMultistatus(t, propfind).responseForHref(t, target).supportedReports(t)
+		if !slices.Contains(listed, davQN("expand-property")) {
+			t.Errorf("%s does not list DAV:expand-property", target)
+		}
+		for _, name := range listed {
+			if _, known := bodies[name.Local]; !known {
+				t.Errorf("%s lists %s, which this test does not send", target, qnString(name))
+			}
+		}
+		for report, body := range bodies {
+			rr := serveDirectAs(principalSearchServer(), user, "REPORT", target, "0", body)
+			// A report refused for want of a privilege is supported all the same.
+			served := rr.Code == http.StatusOK || rr.Code == http.StatusMultiStatus || strings.Contains(rr.Body.String(), "need-privileges")
+			if served != slices.Contains(listed, davQN(report)) {
+				t.Errorf("%s of %s = %d, listed: %t: %s", report, target, rr.Code, !served, rr.Body.String())
+			}
+		}
+	}
+}
+
+// A principal a search lists is one the requester may read, so PROPFIND of
+// its href answers it, still naming the requester as the current user (RFC
+// 5397 §3); one the search withholds is answered as absent.
+func TestSearchedPrincipalHrefsAreReadable(t *testing.T) {
+	user := &store.User{ID: 1, FullName: "Owner"}
+	h := principalSearchServer()
+	search := serveDirectAs(h, user, "REPORT", "/dav/principals/", "", principalSearchBody(` test="anyof"`, propertySearch("ali", "<D:displayname/>"), propertySearch("o", "<D:displayname/>")))
+	hrefs := decodeMultistatus(t, search).hrefs()
+	if want := []string{"/dav/principals/1/", "/dav/principals/3/"}; !slices.Equal(hrefs, want) {
+		t.Fatalf("search lists %v, want %v", hrefs, want)
+	}
+	for _, href := range hrefs {
+		rr := serveDirectAs(h, user, "PROPFIND", href, "0", propfindSelectorBody("<D:displayname/><D:principal-URL/><D:current-user-principal/>"))
+		if rr.Code != http.StatusMultiStatus {
+			t.Fatalf("PROPFIND %s = %d, want 207: %s", href, rr.Code, rr.Body.String())
+		}
+		resp := decodeMultistatus(t, rr).responseForHref(t, href)
+		resp.assertPropstatNames(t, http.StatusOK, davQN("displayname"), davQN("principal-URL"), davQN("current-user-principal"))
+		resp.assertPropHrefs(t, davQN("principal-URL"), href)
+		resp.assertPropHrefs(t, davQN("current-user-principal"), "/dav/principals/1/")
+	}
+	for _, hidden := range []string{"/dav/principals/2/", "/dav/principals/99/", "/dav/principals/03/"} {
+		if rr := serveDirectAs(h, user, "PROPFIND", hidden, "0", propfindSelectorBody("<D:displayname/>")); rr.Code != http.StatusNotFound {
+			t.Errorf("PROPFIND %s = %d, want 404: %s", hidden, rr.Code, rr.Body.String())
+		}
 	}
 }

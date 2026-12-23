@@ -292,7 +292,7 @@ func TestPrincipalResponseDisplayNameNonEmpty(t *testing.T) {
 	if got := principalDisplayName(user); strings.TrimSpace(got) == "" {
 		t.Fatalf("expected non-empty principal display name, got %q", got)
 	}
-	resp := principalResponse("/dav/principals/7/", user)
+	resp := principalResponse("/dav/principals/7/", user, user)
 	dn := resp.Propstat[0].Prop.DisplayName
 	if dn == nil || strings.TrimSpace(*dn) == "" {
 		t.Fatalf("expected principal response to carry a non-empty displayname, got %#v", dn)

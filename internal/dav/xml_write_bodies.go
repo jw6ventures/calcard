@@ -126,6 +126,9 @@ func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inherited
 	fragment := newXMLFragmentWriter(enc, "", inScopeNamespaces(start, inheritedNS), true)
 	var text strings.Builder
 	property := proppatchProperty{Name: start.Name, Lang: inScopeLang(start, inheritedLang)}
+	// A value may hold elements of the property's own name, so the property
+	// ends at the end tag met with no element of its value still open.
+	open := 0
 	for {
 		token, err := dec.Token()
 		if err != nil {
@@ -134,11 +137,12 @@ func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inherited
 		switch token := token.(type) {
 		case xml.StartElement:
 			property.HasElement = true
+			open++
 			if err := fragment.writeToken(token); err != nil {
 				return property, err
 			}
 		case xml.EndElement:
-			if token.Name == start.Name {
+			if open == 0 {
 				if err := enc.Flush(); err != nil {
 					return property, err
 				}
@@ -146,6 +150,7 @@ func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inherited
 				property.Text = strings.TrimSpace(text.String())
 				return property, nil
 			}
+			open--
 			if err := fragment.writeToken(token); err != nil {
 				return property, err
 			}
@@ -160,17 +165,6 @@ func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inherited
 			}
 		}
 	}
-}
-
-// mkcolRequest is the extended MKCOL body (RFC 5689). MKCALENDAR has its own
-// stricter grammar; see mkcalendarRequest.
-type mkcolRequest struct {
-	XMLName xml.Name
-	Set     *mkcolSet `xml:"DAV: set"`
-}
-
-type mkcolSet struct {
-	Prop proppatchProp `xml:"DAV: prop"`
 }
 
 // mkcalendarRequest is the CALDAV:mkcalendar request body (RFC 4791 §9.2). The
@@ -237,17 +231,4 @@ type mkcalendarResponse struct {
 	XmlnsCS   string     `xml:"xmlns:cs,attr"`
 	XmlnsICAL string     `xml:"xmlns:ical,attr"`
 	Propstat  []propstat `xml:"d:propstat,omitempty"`
-}
-
-type proppatchProp struct {
-	DisplayName                *string                `xml:"DAV: displayname"`
-	ResourceType               *resourceType          `xml:"DAV: resourcetype"`
-	CalendarDescription        *string                `xml:"urn:ietf:params:xml:ns:caldav calendar-description"`
-	CalendarTimezone           *string                `xml:"urn:ietf:params:xml:ns:caldav calendar-timezone"`
-	CalendarColor              *string                `xml:"http://apple.com/ns/ical/ calendar-color"`
-	AddressBookDesc            *string                `xml:"urn:ietf:params:xml:ns:carddav addressbook-description"`
-	SupportedAddressData       *supportedAddressData  `xml:"urn:ietf:params:xml:ns:carddav supported-address-data"`
-	AddressBookMaxResourceSize *string                `xml:"urn:ietf:params:xml:ns:carddav max-resource-size"`
-	SupportedCollationSet      *supportedCollationSet `xml:"urn:ietf:params:xml:ns:carddav supported-collation-set"`
-	CustomXML                  []xml.Name             `xml:",any"`
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/config"
@@ -217,7 +218,7 @@ func TestReportPropertyDecorationDoesNotInvokePropfindDecorator(t *testing.T) {
 			})
 		})},
 	})
-	resp := resourceResponse("/dav/calendars/1/event.ics", etagProp("etag", "", true))
+	resp := resourceResponse("/dav/calendars/1/event.ics", etagProp("etag", "", time.Time{}, true))
 	finisher := s.newReportResponseFinisher(&store.User{ID: 1}, propertySelector{Prop: &reportProp{propertySelection: propertySelection{GetETag: &struct{}{}}}}, false, nil, false)
 
 	if _, err := finisher.finishOne(context.Background(), nil, resp); err != nil {

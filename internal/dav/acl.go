@@ -610,7 +610,7 @@ func (h *DavServer) resolveACLPrincipal(r *http.Request, principal acePrincipal)
 }
 
 func (h *DavServer) resolveACLPrincipalHref(r *http.Request, raw string) (string, *aclFault, error) {
-	u, ok := h.resolveLocalReference(raw, davHrefReferenceBase(r.URL.Path), r)
+	u, ok := h.resolveLocalReference(raw, davHrefReferenceBase(r.Context(), r.URL.Path), r)
 	if !ok || u.RawQuery != "" || u.ForceQuery {
 		return "", errRecognizedPrincipal, nil
 	}

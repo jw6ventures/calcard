@@ -13,12 +13,12 @@ const (
 )
 
 // requestedPropertyCounter counts the distinct property names a request body
-// selects: the children of each DAV:prop (RFC 4918 §14.18) and each
-// DAV:property of DAV:expand-property (RFC 3253 §3.8). Every selected name is
-// answered in every DAV:response, so the count is bounded from the raw body,
-// before a decoder materializes the list. A name repeated within the body
-// counts once, because it is answered once. With the limit turned off it
-// records nothing, since no count can exceed it.
+// selects: the children of each DAV:prop (RFC 4918 §14.18) and DAV:include
+// (§14.8), and each DAV:property of DAV:expand-property (RFC 3253 §3.8).
+// Every selected name is answered in every DAV:response, so the count is
+// bounded from the raw body, before a decoder materializes the list. A name
+// repeated within the body counts once, because it is answered once. With the
+// limit turned off it records nothing, since no count can exceed it.
 type requestedPropertyCounter struct {
 	limit     int
 	propDepth int
@@ -38,7 +38,7 @@ func (c *requestedPropertyCounter) start(element xml.StartElement, depth int) bo
 			return false
 		}
 		name = element.Name
-	case element.Name == davQName("prop"):
+	case element.Name == davQName("prop"), element.Name == davQName("include"):
 		c.propDepth = depth
 		return false
 	case element.Name == davQName("property"):
@@ -61,7 +61,8 @@ func (c *requestedPropertyCounter) start(element xml.StartElement, depth int) bo
 	return len(c.names) > c.limit
 }
 
-// end leaves the DAV:prop scope when the element at its depth closes.
+// end leaves the DAV:prop or DAV:include scope when the element at its depth
+// closes.
 func (c *requestedPropertyCounter) end(depth int) {
 	if depth == c.propDepth {
 		c.propDepth = 0

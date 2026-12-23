@@ -235,7 +235,7 @@ func readSnapshotMethod(method string) bool {
 // the handlers answer 401.
 func (h *DavServer) refuseUnsupportedMethod(w http.ResponseWriter, r *http.Request) bool {
 	cleanPath := path.Clean(r.URL.Path)
-	kind := classifyAllowResource(cleanPath)
+	kind := classifyAllowResource(r.Context(), cleanPath)
 	if kind == allowKindOther {
 		return false
 	}
@@ -245,7 +245,7 @@ func (h *DavServer) refuseUnsupportedMethod(w http.ResponseWriter, r *http.Reque
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (kind == allowKindCalendar || kind == allowKindAddressBook) {
 		return false
 	}
-	for _, method := range h.allowedMethods(cleanPath) {
+	for _, method := range h.allowedMethods(r.Context(), cleanPath) {
 		if method == r.Method {
 			return false
 		}
@@ -315,8 +315,7 @@ func unservableTargetStatus(r *http.Request) int {
 	}
 	switch {
 	case request.Resource && strings.Contains(request.MemberSegment, "/"):
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, methodPropfind, methodReport, http.MethodOptions:
+		if readSnapshotMethod(r.Method) {
 			return 0
 		}
 		return http.StatusForbidden

@@ -251,7 +251,7 @@ func (b *propfindBuild) build(ctx context.Context, reqPath, depth string) ([]res
 		responses, err = b.rootResponses(ctx, cleanPath, depth)
 	case strings.HasPrefix(cleanPath, principalPrefix):
 		b.strip = stripPrincipalAllprop
-		responses, err = h.principalResponses(cleanPath, depth, user)
+		responses, err = h.principalResponses(ctx, cleanPath, depth, user)
 	case strings.HasPrefix(cleanPath, calendarPrefix):
 		b.strip = stripCalendarAllprop
 		responses, err = b.calendarResponses(ctx, cleanPath, depth, nil)
@@ -303,7 +303,7 @@ func (b *propfindBuild) rootResponses(ctx context.Context, cleanPath, depth stri
 		res = h.appendMultistatusResponses(res, []response{
 			collectionResponse(ensureCollectionHref(calendarPrefix), "Calendars"),
 			collectionResponse(ensureCollectionHref(addressBookPrefix), "Address Books"),
-			principalResponse(ensureCollectionHref(principalHref), user),
+			principalResponse(ensureCollectionHref(principalHref), user, user),
 		})
 	case depthInfinity:
 		// Recurse into each home set; their builders emit the collection
@@ -328,7 +328,7 @@ func (b *propfindBuild) rootResponses(ctx context.Context, cleanPath, depth stri
 			}
 		}
 		if !h.multistatusBuildComplete(res) {
-			res = h.appendMultistatusResponses(res, []response{principalResponse(ensureCollectionHref(principalHref), user)})
+			res = h.appendMultistatusResponses(res, []response{principalResponse(ensureCollectionHref(principalHref), user, user)})
 		}
 	}
 	return res, nil
@@ -364,9 +364,7 @@ func (b *propfindBuild) flush(ctx context.Context, responses []response) error {
 	switch {
 	case req == nil:
 	case req.AllProp != nil:
-		if b.strip != nil {
-			b.strip(batch)
-		}
+		b.finishAllprop(batch)
 	case req.PropName != nil:
 		// RFC 4918 §9.1: <propname/> asks for the names of the resource's
 		// properties, not their values.
@@ -389,6 +387,26 @@ func (b *propfindBuild) flush(ctx context.Context, responses []response) error {
 		return b.budget.keep(batch, mark)
 	}
 	return nil
+}
+
+// finishAllprop reduces batch to its DAV:allprop answer, with what the
+// request's DAV:include adds to it.
+func (b *propfindBuild) finishAllprop(batch []response) {
+	var built []prop
+	if b.req.Include != nil {
+		built = make([]prop, len(batch))
+		for i := range batch {
+			if len(batch[i].Propstat) != 0 {
+				built[i] = batch[i].Propstat[0].Prop
+			}
+		}
+	}
+	if b.strip != nil {
+		b.strip(batch)
+	}
+	for i := range built {
+		batch[i] = includePropfindProperties(batch[i], built[i], b.req)
+	}
 }
 
 // visitBatch hands a candidate walk's batch to its visitor, then keeps each

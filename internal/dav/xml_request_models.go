@@ -2,6 +2,8 @@ package dav
 
 import (
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -36,6 +38,7 @@ type propertySelection struct {
 	ResourceType                  *struct{}  `xml:"DAV: resourcetype"`
 	GetETag                       *struct{}  `xml:"DAV: getetag"`
 	GetContentType                *struct{}  `xml:"DAV: getcontenttype"`
+	GetLastModified               *struct{}  `xml:"DAV: getlastmodified"`
 	CalendarDescription           *struct{}  `xml:"urn:ietf:params:xml:ns:caldav calendar-description"`
 	CalendarTimezone              *struct{}  `xml:"urn:ietf:params:xml:ns:caldav calendar-timezone"`
 	CalendarColor                 *struct{}  `xml:"http://apple.com/ns/ical/ calendar-color"`
@@ -133,10 +136,11 @@ type calendarProp struct {
 // also carries the property selection of a DAV:expand-property REPORT, so both
 // run through one property filter.
 type propfindRequest struct {
-	XMLName      xml.Name
-	AllProp      *struct{}          `xml:"DAV: allprop"`
-	PropName     *struct{}          `xml:"DAV: propname"`
-	Prop         *propfindPropQuery `xml:"DAV: prop"`
+	AllProp  *struct{}
+	PropName *struct{}
+	Prop     *propfindPropQuery
+	// Include names the properties to answer beside AllProp's.
+	Include      *propfindPropQuery
 	suppressData bool
 	// expand and expandXML are set only by DAV:expand-property; expandErr carries
 	// the first failure back out, because the filter itself returns no error.
@@ -147,7 +151,77 @@ type propfindRequest struct {
 	selection *propfindSelection
 }
 
-// propfindPropQuery is the DAV:prop element of a PROPFIND body.
+// UnmarshalXML reads the RFC 4918 §14.20 content model of a PROPFIND body,
+// (propname | (allprop, include?) | prop), and fails for a body that is not
+// one: another root element, no selector, or more than one. §17 has the
+// server process the body as if the elements it does not know were not there,
+// so they are skipped and make no selector.
+func (r *propfindRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) error {
+	if start.Name != davQName("propfind") {
+		return fmt.Errorf("unexpected PROPFIND root %q", xmlNameString(start.Name))
+	}
+	*r = propfindRequest{}
+	seen := make(map[xml.Name]bool)
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if seen[token.Name] {
+				return fmt.Errorf("PROPFIND repeats %q", xmlNameString(token.Name))
+			}
+			known, err := r.decodeSelector(dec, token)
+			if err != nil {
+				return err
+			}
+			if known {
+				seen[token.Name] = true
+			}
+		case xml.EndElement:
+			return r.validateSelectors()
+		}
+	}
+}
+
+// decodeSelector reads the child element start of a DAV:propfind to its end
+// and reports whether it is one the content model names.
+func (r *propfindRequest) decodeSelector(dec *xml.Decoder, start xml.StartElement) (known bool, err error) {
+	switch start.Name {
+	case davQName("allprop"):
+		r.AllProp = &struct{}{}
+	case davQName("propname"):
+		r.PropName = &struct{}{}
+	case davQName("prop"):
+		r.Prop = &propfindPropQuery{}
+		return true, dec.DecodeElement(r.Prop, &start)
+	case davQName("include"):
+		r.Include = &propfindPropQuery{}
+		return true, dec.DecodeElement(r.Include, &start)
+	default:
+		return false, dec.Skip()
+	}
+	return true, dec.Skip()
+}
+
+func (r *propfindRequest) validateSelectors() error {
+	selectors := 0
+	for _, present := range []bool{r.AllProp != nil, r.PropName != nil, r.Prop != nil} {
+		if present {
+			selectors++
+		}
+	}
+	if selectors != 1 {
+		return fmt.Errorf("PROPFIND carries %d of DAV:allprop, DAV:propname and DAV:prop, want exactly 1", selectors)
+	}
+	if r.Include != nil && r.AllProp == nil {
+		return errors.New("PROPFIND carries DAV:include without DAV:allprop")
+	}
+	return nil
+}
+
+// propfindPropQuery is the DAV:prop or DAV:include element of a PROPFIND body.
 type propfindPropQuery struct {
 	propertySelection
 	CalendarData *struct{}         `xml:"urn:ietf:params:xml:ns:caldav calendar-data"`

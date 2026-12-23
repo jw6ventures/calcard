@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -202,13 +203,12 @@ func (h *DavServer) resolveLocalReference(rawRef, basePath string, r *http.Reque
 // holding the resource it names. A Request-URI naming an object resource wants
 // that same discard and is left alone. requestPath is decoded; the base is
 // returned percent-encoded, as url.Parse expects it.
-func davHrefReferenceBase(requestPath string) string {
+func davHrefReferenceBase(ctx context.Context, requestPath string) string {
 	cleanPath := cleanDAVPath(requestPath)
-	base := escapeDAVPath(cleanPath)
-	if target := parseDAVTarget(cleanPath); target.Valid && target.Resource {
-		return base
+	if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Resource {
+		return requestObjectHref(ctx, cleanPath)
 	}
-	return ensureCollectionHref(base)
+	return ensureCollectionHref(escapeDAVPath(cleanPath))
 }
 
 // resolvedObjectHref is one DAV:href from a request body resolved against the
@@ -238,7 +238,7 @@ func (h *DavServer) resolveObjectHrefForRequest(rawHref, prefix string, r *http.
 	if r == nil || r.URL == nil {
 		return resolvedObjectHref{}, false
 	}
-	resolved, ok := h.resolveDAVHrefReference(rawHref, davHrefReferenceBase(r.URL.Path), r)
+	resolved, ok := h.resolveDAVHrefReference(rawHref, davHrefReferenceBase(r.Context(), r.URL.Path), r)
 	if !ok {
 		return resolvedObjectHref{}, false
 	}

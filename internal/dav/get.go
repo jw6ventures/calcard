@@ -171,9 +171,19 @@ func convertedVCardETag(data string) string {
 
 func writeRepresentationValidators(w http.ResponseWriter, etag string, lastModified time.Time) {
 	w.Header().Set("ETag", fmt.Sprintf("\"%s\"", etag))
-	if !lastModified.IsZero() {
-		w.Header().Set("Last-Modified", lastModified.UTC().Format(http.TimeFormat))
+	if value := lastModifiedValue(lastModified); value != "" {
+		w.Header().Set("Last-Modified", value)
 	}
+}
+
+// lastModifiedValue is the Last-Modified header a GET of a member last
+// modified at the given time answers and, as RFC 4918 §15.7 has it, the
+// member's DAV:getlastmodified: "" for a time not known, which has neither.
+func lastModifiedValue(lastModified time.Time) string {
+	if lastModified.IsZero() {
+		return ""
+	}
+	return lastModified.UTC().Format(http.TimeFormat)
 }
 
 // refuseCollectionGet answers a GET or HEAD of a calendar or address book

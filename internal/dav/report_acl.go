@@ -296,7 +296,7 @@ func (h *DavServer) aclPrincipalResponse(ctx context.Context, current *store.Use
 	if principal == nil {
 		return response{Href: ensureCollectionHref(href), Status: httpStatusNotFound}, nil
 	}
-	return principalResponse(ensureCollectionHref(href), principal), nil
+	return principalResponse(ensureCollectionHref(href), principal, current), nil
 }
 
 func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, body []byte) {
@@ -645,7 +645,7 @@ func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, requ
 		if request.Prop == nil {
 			responses = append(responses, response{Href: href, Status: httpStatusOK})
 		} else {
-			responses = append(responses, principalResponse(href, principal))
+			responses = append(responses, principalResponse(href, principal, user))
 		}
 	}
 	return responses, nil

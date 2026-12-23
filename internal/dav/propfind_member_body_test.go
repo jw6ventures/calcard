@@ -90,6 +90,8 @@ func newMemberBodyCalendarFixture() (*DavServer, func() int) {
 func newMemberBodyAddressBookFixture() (*DavServer, func() int) {
 	h, _ := newSyncRemovalFixture()
 	contacts := h.store.Contacts.(*fakeContactRepo)
+	// The answers report DAV:getlastmodified, which the golden file holds.
+	contacts.contacts["3:alice"].LastModified = limitsFixtureModified
 	contacts.contacts["3:secret"] = &store.Contact{
 		ID: 2, AddressBookID: 3, UID: "secret", ResourceName: "secret",
 		RawVCard: buildVCard("4.0", "UID:secret", "FN:Secret", "PHOTO:data:image/png;base64,AAAA"), ETag: "secret-etag",

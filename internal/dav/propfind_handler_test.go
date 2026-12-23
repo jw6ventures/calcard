@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"net/http"
@@ -72,7 +73,7 @@ func TestPropfindCalendarsRootListsCollections(t *testing.T) {
 
 func TestPrincipalResponsesRejectsOtherPrincipal(t *testing.T) {
 	h := &DavServer{}
-	_, err := h.principalResponses("/dav/principals/999", "0", &store.User{ID: 1})
+	_, err := h.principalResponses(context.Background(), "/dav/principals/999", "0", &store.User{ID: 1})
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
