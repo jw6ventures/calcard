@@ -43,3 +43,66 @@ func TestLegacyAliasHrefInGetetagMultigetReadsNoBody(t *testing.T) {
 		}
 	}
 }
+
+// One multiget mixing every way an href can name a member resolves each href
+// by itself, though their names are read together: a member stored under the
+// full name wins over the legacy alias its URL also spells, an alias reaches
+// the legacy member however many hrefs share it, and a legacy name with no
+// path of its own answers for nothing. All names cost one read, and the
+// members they resolve to one more.
+func TestMultigetResolvesMixedMemberNamesInOneRead(t *testing.T) {
+	h, user := memberIdentityServer()
+	events := h.store.Events.(*fakeEventRepo)
+	contacts := h.store.Contacts.(*fakeContactRepo)
+	for i, name := range []string{"meeting", "review", "review.txt", "a/."} {
+		id := int64(i + 1)
+		events.events["1:"+name] = &store.Event{ID: id, CalendarID: 1, UID: name, ResourceName: name, RawICAL: buildCalendarObject(buildVEvent(name)), ETag: "etag-" + name}
+		contacts.contacts["5:"+name] = &store.Contact{ID: id, AddressBookID: 5, UID: name, ResourceName: name, RawVCard: buildVCard("3.0", "UID:"+name, "FN:"+name), ETag: "etag-" + name}
+	}
+
+	for _, tc := range []struct {
+		collection, report, depth, extension string
+		metadataReads                        *int
+	}{
+		{"/dav/calendars/1/", "calendar-multiget", "1", ".ics", &events.metadataLookupCount},
+		{"/dav/addressbooks/5/", "addressbook-multiget", "0", ".vcf", &contacts.metadataLookupCount},
+	} {
+		t.Run(tc.report, func(t *testing.T) {
+			members := []struct{ segment, etag string }{
+				{"meeting" + tc.extension, "etag-meeting"},
+				{"meeting", "etag-meeting"},
+				{"meeting.2026", "etag-meeting"},
+				{"meeting.txt", "etag-meeting"},
+				{"meeting.2026", "etag-meeting"},
+				{"review.txt", "etag-review.txt"},
+				{"review.pdf", "etag-review"},
+				{"review.txt.bak", "etag-review.txt"},
+				{"gone.txt", ""},
+				{"a%2F..b", ""},
+			}
+			hrefs := make([]string, len(members))
+			for i, member := range members {
+				hrefs[i] = tc.collection + member.segment
+			}
+
+			rr := serveDirectAs(h, user, "REPORT", tc.collection, tc.depth, singleHrefMultiget(tc.report, strings.Join(hrefs, "</D:href><D:href>")))
+
+			responses := decodeMultistatus(t, rr).Responses
+			if len(responses) != len(members) {
+				t.Fatalf("responses = %d, want %d: %s", len(responses), len(members), rr.Body.String())
+			}
+			for i, member := range members {
+				if member.etag == "" {
+					if !strings.Contains(responses[i].Status, "404") {
+						t.Errorf("%s = %q, want 404", hrefs[i], responses[i].Status)
+					}
+					continue
+				}
+				responses[i].assertPropValue(t, davQN("getetag"), http.StatusOK, `"`+member.etag+`"`)
+			}
+			if *tc.metadataReads != 2 {
+				t.Errorf("metadata reads = %d, want one resolving the names and one of the members", *tc.metadataReads)
+			}
+		})
+	}
+}
