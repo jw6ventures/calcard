@@ -190,7 +190,9 @@ type multigetSpec[T any] struct {
 	// segmentNames reports whether a collection segment names the collection
 	// the report runs against.
 	segmentNames func(ctx context.Context, segment string) (bool, error)
-	memberName   func(ctx context.Context, memberSegment string) (string, error)
+	// memberNames resolves member segments of that collection to the resource
+	// names they reach, keyed by segment.
+	memberNames func(ctx context.Context, memberSegments []string) (map[string]string, error)
 	// inScope reports whether a resolved member name is one the Request-URI
 	// admits (multigetHrefInScope).
 	inScope func(name string) bool
@@ -228,30 +230,9 @@ func answerMultiget[T any](ctx context.Context, h *DavServer, spec multigetSpec[
 	if len(spec.hrefs) > h.multigetHrefLimit() {
 		return nil, errTooManyHrefs
 	}
-	resolved := make([]resolvedObjectHref, len(spec.hrefs))
-	names := make([]string, len(spec.hrefs))
-	for i, href := range spec.hrefs {
-		target, ok := spec.resolveHref(href)
-		resolved[i] = target
-		if !ok {
-			continue
-		}
-		inCollection, err := spec.segmentNames(ctx, target.Segment)
-		if err != nil {
-			return nil, err
-		}
-		if !inCollection {
-			continue
-		}
-		name, err := spec.memberName(ctx, target.MemberSegment)
-		if err != nil {
-			return nil, err
-		}
-		target.ResourceName = name
-		resolved[i] = target
-		if spec.inScope(name) {
-			names[i] = name
-		}
+	resolved, names, err := resolveMultigetHrefs(ctx, spec)
+	if err != nil {
+		return nil, err
 	}
 	members := newMultigetMembers[T](names)
 	if err := readMultigetMembers(ctx, spec.kind, spec.list, spec.nameOf, members); err != nil {
@@ -277,6 +258,43 @@ func answerMultiget[T any](ctx context.Context, h *DavServer, spec multigetSpec[
 		}
 	}
 	return spec.out.responses, nil
+}
+
+// resolveMultigetHrefs resolves each href, and names the resource it reaches
+// or "" for an href out of scope (multigetMembers.names). The hrefs' member
+// names are resolved together, once every collection segment is settled.
+func resolveMultigetHrefs[T any](ctx context.Context, spec multigetSpec[T]) ([]resolvedObjectHref, []string, error) {
+	resolved := make([]resolvedObjectHref, len(spec.hrefs))
+	var inCollection []int
+	var memberSegments []string
+	for i, href := range spec.hrefs {
+		target, ok := spec.resolveHref(href)
+		resolved[i] = target
+		if !ok {
+			continue
+		}
+		matches, err := spec.segmentNames(ctx, target.Segment)
+		if err != nil {
+			return nil, nil, err
+		}
+		if matches {
+			inCollection = append(inCollection, i)
+			memberSegments = append(memberSegments, target.MemberSegment)
+		}
+	}
+	memberNames, err := spec.memberNames(ctx, memberSegments)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := make([]string, len(spec.hrefs))
+	for _, i := range inCollection {
+		name := memberNames[resolved[i].MemberSegment]
+		resolved[i].ResourceName = name
+		if spec.inScope(name) {
+			names[i] = name
+		}
+	}
+	return resolved, names, nil
 }
 
 // readMultigetMembers reads the metadata of every resource a multiget names,

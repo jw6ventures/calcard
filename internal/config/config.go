@@ -350,7 +350,8 @@ func Load() (*Config, error) {
 
 // withDefaultConnectTimeout adds connect_timeout to dsn, in whole seconds
 // rounded up, unless the operator already chose one in the DSN or through
-// PGCONNECT_TIMEOUT.
+// PGCONNECT_TIMEOUT. An empty value in a URL's query chooses nothing, as lib/pq
+// ignores it.
 func withDefaultConnectTimeout(dsn string, timeout time.Duration) string {
 	if dsn == "" || timeout <= 0 || os.Getenv("PGCONNECT_TIMEOUT") != "" {
 		return dsn
@@ -358,18 +359,26 @@ func withDefaultConnectTimeout(dsn string, timeout time.Duration) string {
 	seconds := strconv.FormatInt(int64((timeout+time.Second-1)/time.Second), 10)
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		u, err := url.Parse(dsn)
-		if err != nil || u.Query().Has("connect_timeout") {
+		if err != nil || u.Query().Get("connect_timeout") != "" {
 			return dsn
 		}
-		separator := "&"
+		// Editing the text rather than re-encoding u hands the rest of the
+		// operator's DSN to lib/pq unchanged.
+		beforeFragment, _, _ := strings.Cut(dsn, "#")
+		fragment := dsn[len(beforeFragment):]
+		address, query, _ := strings.Cut(beforeFragment, "?")
+		setting := "connect_timeout=" + seconds
 		switch {
-		case u.RawQuery != "":
-		case u.ForceQuery:
-			separator = ""
+		case query == "":
+			query = setting
+		case u.Query().Has("connect_timeout"):
+			// lib/pq reads only the first value of a repeated key, so the
+			// default goes ahead of the empty one.
+			query = setting + "&" + query
 		default:
-			separator = "?"
+			query += "&" + setting
 		}
-		return dsn + separator + "connect_timeout=" + seconds
+		return address + "?" + query + fragment
 	}
 	// A later keyword overrides an earlier one, so a connect_timeout the
 	// operator wrote into a keyword/value DSN still wins over this default.

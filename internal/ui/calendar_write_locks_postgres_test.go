@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -457,5 +458,34 @@ func TestPostgres_UICalendarShareAfterDeleteLeavesNoACL(t *testing.T) {
 	}
 	if entries, err := f.database.ACLEntries.ListByResource(t.Context(), shareeCalendarPath(calendar.ID)); err != nil || len(entries) != 0 {
 		t.Errorf("%d ACL entries remain for the deleted calendar: %v", len(entries), err)
+	}
+}
+
+// bodyListingRefused fails the reads that list a calendar's events with their
+// bodies.
+type bodyListingRefused struct{ store.EventRepository }
+
+func (bodyListingRefused) ListForCalendar(context.Context, int64) ([]store.Event, error) {
+	return nil, errors.New("calendar listed with its events' bodies")
+}
+
+// Deleting a calendar needs its events' names and entity tags alone.
+func TestPostgres_DeleteCalendarListsItsEventsWithoutBodies(t *testing.T) {
+	f := newUIEventFixture(t)
+	calendar, err := f.database.Calendars.Create(t.Context(), store.Calendar{UserID: f.sharee.ID, Name: "Doomed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.database.Events.Upsert(t.Context(), store.Event{CalendarID: calendar.ID, UID: "e", ResourceName: "e", RawICAL: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", ETag: "e"}); err != nil {
+		t.Fatal(err)
+	}
+	f.database.Events = bodyListingRefused{f.database.Events}
+
+	rr := f.serveCalendar(f.handler.DeleteCalendar, map[string]string{"id": strconv.FormatInt(calendar.ID, 10)}, nil)
+	if got := flashedErrorOf(rr); got != "" {
+		t.Fatalf("the delete was refused: %q", got)
+	}
+	if remains, err := f.database.Calendars.GetByID(t.Context(), calendar.ID); err == nil && remains != nil {
+		t.Fatalf("calendar remains after its delete: %#v", remains)
 	}
 }

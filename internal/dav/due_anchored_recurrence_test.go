@@ -148,9 +148,12 @@ func TestDueAnchoredSeriesThisAndFutureOverrideMovesLaterInstances(t *testing.T)
 		"start and due": {"DTSTART:20260603T180000Z", "DUE:20260603T190000Z"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, body := putDueSeries(t,
+			h, body := putDueSeries(t,
 				buildVTodo("due-series", "DUE:20260601T170000Z", "RRULE:FREQ=DAILY;COUNT=4"),
 				buildVTodo("due-series", append([]string{"RECURRENCE-ID;RANGE=THISANDFUTURE:20260603T170000Z"}, dates...)...))
+			// The last instance is matched where the override moves it alone.
+			assertDueSeriesMatches(t, h, todoTimeRangeFilter("20260604T163000Z", "20260604T173000Z"), false)
+			assertDueSeriesMatches(t, h, todoTimeRangeFilter("20260604T183000Z", "20260604T193000Z"), true)
 			want := []string{
 				"RECURRENCE-ID:20260602T170000Z DUE:20260602T170000Z",
 				"RECURRENCE-ID:20260603T170000Z DUE:20260603T190000Z",

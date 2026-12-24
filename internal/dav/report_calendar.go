@@ -413,8 +413,8 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 		segmentNames: func(ctx context.Context, segment string) (bool, error) {
 			return h.calendarSegmentNames(ctx, req.user, segment, req.cal.ID)
 		},
-		memberName: func(ctx context.Context, memberSegment string) (string, error) {
-			return h.resolveMemberName(ctx, davPathCalendar, req.cal.ID, memberSegment)
+		memberNames: func(ctx context.Context, memberSegments []string) (map[string]string, error) {
+			return h.resolveMemberNames(ctx, davPathCalendar, req.cal.ID, memberSegments)
 		},
 		inScope: func(name string) bool { return multigetHrefInScope(req.targetResource, name) },
 		kind:    h.calendarMemberKind(req.user, req.cal, "read"),
