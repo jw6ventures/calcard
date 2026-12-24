@@ -119,13 +119,8 @@ func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (s
 		return raw, nil
 	}
 
-	var convert func(vcardLine) vcardLine
-	switch {
-	case source == vcard.Version30 && target == vcard.Version40:
-		convert = upgradeVCardLine
-	case source == vcard.Version40 && target == vcard.Version30:
-		convert = newVCardDowngrader()
-	default:
+	convert := vcardLineConversion(source, target)
+	if convert == nil {
 		return "", errVCardConversionRefused
 	}
 
@@ -144,6 +139,40 @@ func convertVCardVersionFrom(ctx context.Context, raw, source, target string) (s
 		return "", errVCardConversionRefused
 	}
 	return converted, nil
+}
+
+// vcardLineConversion is the conversion of one card's lines, in order, from
+// source to target, or nil when there is none.
+func vcardLineConversion(source, target string) func(vcardLine) vcardLine {
+	switch {
+	case source == vcard.Version30 && target == vcard.Version40:
+		return upgradeVCardLine
+	case source == vcard.Version40 && target == vcard.Version30:
+		return newVCardDowngrader()
+	default:
+		return nil
+	}
+}
+
+// storedLinesServedAs pairs each line of raw, a stored card, with the form a
+// client reading the card as version is served it in.
+func storedLinesServedAs(ctx context.Context, raw, version string) ([]vcard.StoredLine, error) {
+	texts := vcard.ContentLines(raw)
+	served := texts
+	source, err := storedVCardVersion(raw)
+	if convert := vcardLineConversion(source, version); err == nil && convert != nil {
+		card, err := convertContentLines(ctx, raw, convert)
+		if err != nil {
+			return nil, err
+		}
+		// One line per non-blank line of raw, in the same order.
+		served = card.lines
+	}
+	lines := make([]vcard.StoredLine, len(texts))
+	for i := range texts {
+		lines[i] = vcard.StoredLine{Text: texts[i], Served: served[i]}
+	}
+	return lines, nil
 }
 
 // fillRequiredName derives the name property target requires and card lacks.

@@ -372,6 +372,10 @@ func (r *aclReadMutation) ListByResources(ctx context.Context, resourcePaths []s
 	return entries, err
 }
 
+func (r *aclReadMutation) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, r.ListByResources, paths, maxEntries)
+}
+
 // A PROPPATCH on a collection is authorized against the collection's ACL like a
 // write to a member. A downgrade landing after the privilege check has to stop
 // the write, and the retry answers from the new ACL.
@@ -531,8 +535,8 @@ type calendarListMutation struct {
 	done       bool
 }
 
-func (r *calendarListMutation) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
-	events, err := r.EventRepository.ListForCalendar(ctx, calendarID)
+func (r *calendarListMutation) ListMetadataForCalendarPageAfter(ctx context.Context, calendarID, afterID int64, limit int, filter store.EventFilter) ([]store.Event, error) {
+	events, err := r.EventRepository.ListMetadataForCalendarPageAfter(ctx, calendarID, afterID, limit, filter)
 	if err == nil && calendarID == r.calendarID && !r.done {
 		r.done = true
 		if err := r.mutate(); err != nil {

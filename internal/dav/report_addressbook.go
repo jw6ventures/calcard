@@ -335,8 +335,8 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 		segmentNames: func(ctx context.Context, segment string) (bool, error) {
 			return h.addressBookSegmentNames(ctx, user, segment, book.ID)
 		},
-		memberName: func(ctx context.Context, memberSegment string) (string, error) {
-			return h.resolveMemberName(ctx, davPathAddressBook, book.ID, memberSegment)
+		memberNames: func(ctx context.Context, memberSegments []string) (map[string]string, error) {
+			return h.resolveMemberNames(ctx, davPathAddressBook, book.ID, memberSegments)
 		},
 		inScope: func(name string) bool { return multigetHrefInScope(targetResourceName, name) },
 		kind:    h.addressBookMemberKind(user, book),
@@ -446,27 +446,15 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 // addressBookSyncRemovals reports the contacts tombstones name as removed, on
 // the terms addressBookSyncPage gives for those the requester was denied.
 func (h *DavServer) addressBookSyncRemovals(ctx context.Context, user *store.User, book *store.AddressBook, collectionHref string, tombstones []store.DeletedResource, position syncPosition) ([]response, error) {
-	var names []string
-	for _, tombstone := range tombstones {
-		if name := deletedResourceName(tombstone); addressableMemberName(name) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return nil, nil
-	}
-	decider, err := h.memberACLDecider(ctx, user, book.UserID, addressBookCollectionResourcePath(book.ID), names)
+	tombstones = addressableMembers(tombstones, deletedResourceName)
+	access, err := authorizeDeletedMembers(ctx, h, user, book.UserID, addressBookCollectionResourcePath(book.ID), tombstones, addressBookMemberPolicy, "read")
 	if err != nil {
 		return nil, err
 	}
 	var responses []response
-	removed := make(map[string]struct{}, len(names))
-	for _, tombstone := range tombstones {
-		switch decider.deletedMember(addressBookMemberPolicy, tombstone, "read") {
-		case memberAccessGranted:
-		case memberAccessUnaddressable:
-			continue
-		default:
+	removed := make(map[string]struct{}, len(tombstones))
+	for i, tombstone := range tombstones {
+		if access[i] != memberAccessGranted {
 			if position.hidesHeldChange(tombstone.DeletedAt) {
 				return nil, errInvalidSyncToken
 			}

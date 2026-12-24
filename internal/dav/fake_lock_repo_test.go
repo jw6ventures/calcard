@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,6 +64,7 @@ func (f *fakeLockRepo) GetByToken(ctx context.Context, token string) (*store.Loc
 	}
 	if lock, ok := f.locks[token]; ok && lockActive(lock, f.now()) {
 		copy := *lock
+		copy.OwnerInfo = ""
 		return &copy, nil
 	}
 	return nil, nil
@@ -70,10 +72,23 @@ func (f *fakeLockRepo) GetByToken(ctx context.Context, token string) (*store.Loc
 
 func (f *fakeLockRepo) ListByResource(ctx context.Context, resourcePath string) ([]store.Lock, error) {
 	f.calls++
-	return f.activeLocks(func(lock *store.Lock) bool { return lock.ResourcePath == resourcePath }), nil
+	return withoutOwners(f.activeLocks(func(lock *store.Lock) bool { return lock.ResourcePath == resourcePath })), nil
+}
+
+// withoutOwners drops what the store's enforcement lookups do not read.
+func withoutOwners(locks []store.Lock) []store.Lock {
+	for i := range locks {
+		locks[i].OwnerInfo = ""
+	}
+	return locks
 }
 
 func (f *fakeLockRepo) ListByResources(ctx context.Context, paths []string) ([]store.Lock, error) {
+	locks, err := f.ListByResourcesWithOwners(ctx, paths)
+	return withoutOwners(locks), err
+}
+
+func (f *fakeLockRepo) ListByResourcesWithOwners(ctx context.Context, paths []string) ([]store.Lock, error) {
 	f.calls++
 	f.listByResourcesCalls++
 	if f.listByResourcesErr != nil {
@@ -112,7 +127,14 @@ func containsPath(path, parent string) bool {
 
 func (f *fakeLockRepo) ListByResourcePrefix(ctx context.Context, prefix string) ([]store.Lock, error) {
 	f.calls++
-	return f.activeLocks(func(lock *store.Lock) bool { return strings.HasPrefix(lock.ResourcePath, prefix) }), nil
+	return withoutOwners(f.activeLocks(func(lock *store.Lock) bool { return strings.HasPrefix(lock.ResourcePath, prefix) })), nil
+}
+
+func (f *fakeLockRepo) ListByResourcePrefixes(ctx context.Context, prefixes []string) ([]store.Lock, error) {
+	f.calls++
+	return withoutOwners(f.activeLocks(func(lock *store.Lock) bool {
+		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(lock.ResourcePath, prefix) })
+	})), nil
 }
 
 // activeLocks copies the unexpired locks match selects. Like the store's

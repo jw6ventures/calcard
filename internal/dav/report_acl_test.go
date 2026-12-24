@@ -18,7 +18,9 @@ import (
 // principal-search-property-set.
 
 type aclReportUserRepo struct {
-	users map[int64]store.User
+	users          map[int64]store.User
+	getByIDCalls   int
+	listByIDsCalls int
 }
 
 func (r *aclReportUserRepo) UpsertOAuthUser(context.Context, string, string, string, string) (*store.User, error) {
@@ -26,11 +28,23 @@ func (r *aclReportUserRepo) UpsertOAuthUser(context.Context, string, string, str
 }
 
 func (r *aclReportUserRepo) GetByID(_ context.Context, id int64) (*store.User, error) {
+	r.getByIDCalls++
 	user, ok := r.users[id]
 	if !ok {
 		return nil, nil
 	}
 	return &user, nil
+}
+
+func (r *aclReportUserRepo) ListByIDs(_ context.Context, ids []int64) ([]store.User, error) {
+	r.listByIDsCalls++
+	var result []store.User
+	for _, id := range ids {
+		if user, ok := r.users[id]; ok {
+			result = append(result, user)
+		}
+	}
+	return result, nil
 }
 
 func (r *aclReportUserRepo) GetByEmail(_ context.Context, email string) (*store.User, error) {

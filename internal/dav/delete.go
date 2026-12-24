@@ -356,7 +356,15 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	source := &store.CalendarAccess{Calendar: *sourceCalendar}
-	events, err := h.store.Events.ListForCalendar(r.Context(), source.ID)
+	lockPaths := []string{cleanPath, path.Dir(cleanPath)}
+	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
+		return
+	}
+	held, ok := h.requireWritePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt)))
+	if !ok {
+		return
+	}
+	events, err := h.store.ListCalendarMemberMetadata(r.Context(), source.ID)
 	if err != nil {
 		writeServerFailure(w, err, "failed to load calendar members")
 		return
@@ -365,10 +373,9 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	for i := range events {
 		event := &events[i]
 		members = append(members, store.CalendarCollectionMember{
-			ID: event.ID, UID: event.UID, ResourceName: eventResourceName(*event), RawICAL: event.RawICAL, ETag: event.ETag,
+			ID: event.ID, UID: event.UID, ResourceName: eventResourceName(*event), ETag: event.ETag,
 		})
 	}
-	lockPaths := []string{cleanPath, path.Dir(cleanPath)}
 	for i := range members {
 		lockPaths = append(lockPaths, calendarMemberLockPath(cleanPath, members[i].ResourceName))
 	}
@@ -379,10 +386,6 @@ func (h *DavServer) deleteCalendarCollection(w http.ResponseWriter, r *http.Requ
 	}
 	lockPaths = append(lockPaths, lockedBelow...)
 	if !h.requireLocks(w, r, resourceLockedMessage, lockPaths...) {
-		return
-	}
-	held, ok := h.requireWritePreconditions(w, r, collectionValidators(buildSyncToken(syncKindCalendar, source.ID, source.UpdatedAt)))
-	if !ok {
 		return
 	}
 	lockPreconditions, ok := h.requireLockPreconditions(w, r, held, lockPaths...)

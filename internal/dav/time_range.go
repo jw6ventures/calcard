@@ -57,6 +57,9 @@ type matcherIndexes struct {
 	// series holds each recurrence set expanded over a range, with what the
 	// expansion found of its RANGE=THISANDFUTURE overrides.
 	series map[seriesRangeKey]*seriesExpansion
+	// timings holds the timingComponent of each component describing the
+	// instances of a recurrence set.
+	timings map[*icalNode]*icalNode
 	// observances is the definition the resource ships for each TZID asked
 	// about, nil for one it ships none of. A matcher serves one request on
 	// one goroutine, so it needs none of the locking the parsed tree's own
@@ -149,6 +152,21 @@ func (m calendarTimeRangeMatcher) dateValue(node *icalNode, name string, shift i
 		}
 	}
 	return resolved, true
+}
+
+// seriesStartName names the property that places node and that its recurrence
+// set is generated from: DTSTART, or DUE for a VTODO carrying only that, as
+// ical's recurrence expansion reads one.
+func seriesStartName(node *icalNode) string {
+	if node.name == "VTODO" && node.count("DTSTART") == 0 && node.count("DUE") > 0 {
+		return "DUE"
+	}
+	return "DTSTART"
+}
+
+// seriesStart is the date value of the property seriesStartName names.
+func (m calendarTimeRangeMatcher) seriesStart(node *icalNode, shift instantShift) (icalTimeValue, bool) {
+	return m.dateValue(node, seriesStartName(node), shift)
 }
 
 // dateMidnight is the instant date begins where value, a DATE, is read: the
@@ -306,12 +324,11 @@ func (m calendarTimeRangeMatcher) componentSetInTimeRange(node, parent *icalNode
 		return m.alarmInTimeRange(node, parent, start, end, noShift)
 	}
 	master := m.recurrenceMaster(node, parent)
-	matched := false
-	expandable, settled := m.visitRecurrenceInstances(node, master, start, end, func(instance recurrenceInstance) bool {
+	return m.anyInstanceMatches(node, master, start, end, func(instance recurrenceInstance) bool {
 		content, enclosing := node, parent
 		shift := instance.shift
 		if master != nil {
-			occurrence := expandedInstance(m, m.root, master, instance)
+			occurrence := instanceTiming(m, m.root, master, instance)
 			if node == master {
 				content = occurrence
 			} else {
@@ -319,19 +336,8 @@ func (m calendarTimeRangeMatcher) componentSetInTimeRange(node, parent *icalNode
 			}
 			shift = noShift
 		}
-		matched = m.componentInTimeRange(content, enclosing, start, end, shift)
-		return matched
+		return m.componentInTimeRange(content, enclosing, start, end, shift)
 	})
-	if !expandable {
-		// A frequency this server cannot expand is kept rather than filtered
-		// out: reporting nothing would hide a resource that does occur in the
-		// range.
-		return true
-	}
-	// No instance visited matched, which settles the question only when they
-	// were the whole set. Otherwise the resource is kept on the same ground
-	// an inexpressible frequency is.
-	return matched || !settled
 }
 
 // recurrenceMaster is the component whose recurrence set governs node: node

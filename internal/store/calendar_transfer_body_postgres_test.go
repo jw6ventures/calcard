@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -206,11 +207,17 @@ func (f collectionTransferFixture) members(operation CalendarCollectionTransferO
 		return ""
 	}
 	return []CalendarCollectionMember{
-		{ID: f.bomID, UID: "bom", ResourceName: "bom", RawICAL: f.bomRaw, ETag: "bom-etag",
+		{ID: f.bomID, UID: "bom", ResourceName: "bom", BodyHash: HashCalendarBody(f.bomRaw), ETag: "bom-etag",
 			NewETag: newETag("bom"), Metadata: transferMetadata("Validated BOM")},
-		{ID: f.plainID, UID: "plain", ResourceName: "plain", RawICAL: f.plainRaw, ETag: "plain-etag",
+		{ID: f.plainID, UID: "plain", ResourceName: "plain", BodyHash: HashCalendarBody(f.plainRaw), ETag: "plain-etag",
 			NewETag: newETag("plain"), Metadata: transferMetadata("Validated plain")},
 	}
+}
+
+// bodyMetadata is the columns raw reads as.
+func bodyMetadata(raw string) *EventWriteMetadata {
+	metadata := calendarObjectMetadata(CalendarObjectWrite{RawICAL: raw})
+	return &metadata
 }
 
 func (f collectionTransferFixture) transfer(t *testing.T, s *Store, operation CalendarCollectionTransferOperation, members []CalendarCollectionMember) CalendarCollectionTransfer {
@@ -305,12 +312,24 @@ func TestPostgres_CalendarCollectionTransferRevalidatesMembersChangedAfterPrefli
 
 				var given []string
 				errRefused := errors.New("refused")
-				transfer.RevalidateMembers = func(_ context.Context, changed []Event, _ []ACLEntry) ([]CalendarCollectionMember, error) {
+				transfer.RevalidateMembers = func(ctx context.Context, changed []Event, _ []ACLEntry, readBodies CalendarBodyReader) ([]CalendarCollectionMember, error) {
+					ids := make([]int64, len(changed))
+					for i, event := range changed {
+						if event.RawICAL != "" {
+							t.Errorf("RevalidateMembers given the body of %q", event.ResourceName)
+						}
+						ids[i] = event.ID
+					}
+					bodies, err := readBodies(ctx, ids, 1<<20)
+					if err != nil || len(bodies.Members) != len(changed) {
+						return nil, fmt.Errorf("read %d of %d changed bodies: %w", len(bodies.Members), len(changed), err)
+					}
 					members := make([]CalendarCollectionMember, 0, len(changed))
-					for _, event := range changed {
+					for _, body := range bodies.Members {
+						event := body.Row
 						given = append(given, event.ResourceName+"@"+event.ETag)
 						member := CalendarCollectionMember{ID: event.ID, UID: event.UID, ResourceName: event.ResourceName,
-							RawICAL: event.RawICAL, ETag: event.ETag, Metadata: transferMetadata("Revalidated " + event.UID)}
+							BodyHash: HashCalendarBody(event.RawICAL), ETag: event.ETag, Metadata: transferMetadata("Revalidated " + event.UID)}
 						if operation == CalendarCollectionCopy {
 							member.NewETag = event.UID + "-copy-etag"
 						}
@@ -353,6 +372,59 @@ func TestPostgres_CalendarCollectionTransferRevalidatesMembersChangedAfterPrefli
 				}
 			})
 		}
+	}
+}
+
+// A member that omits its text is stored with the text its body carries and the
+// rest of the metadata it was given, beside members that carry theirs, however
+// many batches the omitted bodies take to read.
+func TestPostgres_CalendarCollectionTransferReadsOmittedTextFromTheBodies(t *testing.T) {
+	const omitted = 5
+	for _, operation := range []CalendarCollectionTransferOperation{CalendarCollectionCopy, CalendarCollectionMove} {
+		t.Run(string(operation), func(t *testing.T) {
+			s := newPostgresStore(t)
+			ctx := context.Background()
+			fixture := newCollectionTransferFixture(t, s, "collection-omitted-"+string(operation))
+			members := fixture.members(operation)
+			bodies := map[string]string{}
+			etags := map[string]string{}
+			for i := range omitted {
+				uid := fmt.Sprintf("omitted-%d", i)
+				raw := postgresCalendarObject(uid, "Read back "+uid)
+				raw = strings.Replace(raw, "END:VEVENT", "X-PAD:"+strings.Repeat("x", transferBodyBatchBytes/2)+"\r\nEND:VEVENT", 1)
+				put, err := s.PutCalendarObject(ctx, CalendarObjectWrite{CalendarID: fixture.sourceID, UID: uid, ResourceName: uid, RawICAL: raw, ETag: uid + "-etag"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The stored summary is stale, so only the body can supply it.
+				if _, err := s.Calendars.(*calendarRepo).pool.ExecContext(ctx, `UPDATE events SET summary='stale' WHERE id=$1`, put.Event.ID); err != nil {
+					t.Fatal(err)
+				}
+				metadata := transferMetadata("")
+				metadata.Summary, metadata.Description, metadata.Location = nil, nil, nil
+				member := CalendarCollectionMember{ID: put.Event.ID, UID: uid, ResourceName: uid, BodyHash: HashCalendarBody(raw),
+					ETag: uid + "-etag", Metadata: metadata, TextOmitted: true}
+				bodies[uid], etags[uid] = raw, member.ETag
+				if operation == CalendarCollectionCopy {
+					member.NewETag = uid + "-copy-etag"
+					etags[uid] = member.NewETag
+				}
+				members = append(members, member)
+			}
+
+			result, err := s.TransferCalendarCollection(ctx, fixture.transfer(t, s, operation, members))
+			if err != nil || result == nil || result.Calendar == nil {
+				t.Fatalf("TransferCalendarCollection() = %#v, %v", result, err)
+			}
+			for uid, raw := range bodies {
+				assertTransferredRow(t, loadStoredEventRow(t, s, result.Calendar.ID, uid), raw, etags[uid], "Read back "+uid)
+			}
+			for uid, summary := range map[string]string{"bom": "Validated BOM", "plain": "Validated plain"} {
+				if row := loadStoredEventRow(t, s, result.Calendar.ID, uid); row == nil || row.Summary.String != summary {
+					t.Errorf("%s = %#v, want the summary its metadata carries", uid, row)
+				}
+			}
+		})
 	}
 }
 
@@ -571,7 +643,7 @@ func TestPostgres_CalendarCollectionTransferWritesTheResultingCollectionOnce(t *
 			}
 			members := make([]CalendarCollectionMember, 0, len(events))
 			for _, event := range events {
-				member := CalendarCollectionMember{ID: event.ID, UID: event.UID, ResourceName: event.ResourceName, RawICAL: event.RawICAL, ETag: event.ETag,
+				member := CalendarCollectionMember{ID: event.ID, UID: event.UID, ResourceName: event.ResourceName, BodyHash: HashCalendarBody(event.RawICAL), ETag: event.ETag,
 					Metadata: transferMetadata("Transferred " + event.UID)}
 				if operation == CalendarCollectionCopy {
 					member.NewETag = event.ETag + "-copy"

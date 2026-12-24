@@ -144,11 +144,11 @@ func hostTimezoneSpans(root *icalNode, countedEnd time.Time) map[string]*wallClo
 				if property.name != "RRULE" {
 					continue
 				}
-				dtstart, ok := node.first("DTSTART")
+				start, ok := node.first(seriesStartName(node))
 				if !ok {
 					continue
 				}
-				if span := spanOf(dtstart.parameters["TZID"]); span != nil {
+				if span := spanOf(start.parameters["TZID"]); span != nil {
 					span.include(recurrenceSetEnd(property.value, countedEnd, maxDate))
 				}
 			}

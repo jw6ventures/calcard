@@ -1662,15 +1662,15 @@ WHERE table_schema = current_schema() AND table_name = 'deleted_resources' AND c
 	}
 }
 
-// v130IndexDefinitions reads the definitions of the indexes v1.3.0.sql builds,
-// keyed by name, with the schema qualifier removed.
+// v130IndexDefinitions reads the definitions of the indexes v1.3.0.sql builds
+// or drops, keyed by name, with the schema qualifier removed.
 func v130IndexDefinitions(t *testing.T, pool *sql.DB) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(`
 SELECT indexname, replace(indexdef, schemaname || '.', '')
 FROM pg_indexes
 WHERE schemaname = current_schema()
-  AND indexname IN ('idx_calendars_user_id', 'idx_contacts_list_order', 'idx_dav_dead_properties_resource_path_pattern')`)
+  AND indexname IN ('idx_calendars_user_id', 'idx_contacts_list_order', 'idx_dav_dead_properties_resource', 'idx_dav_dead_properties_resource_path_pattern')`)
 	if err != nil {
 		t.Fatalf("read index definitions: %v", err)
 	}
@@ -1690,8 +1690,8 @@ WHERE schemaname = current_schema()
 }
 
 // A v1.2.0 database, a v1.1.9 one that took v1.2.0.sql, gains through
-// v1.3.0.sql exactly the indexes a fresh install creates, and applying the
-// file again changes none of them.
+// v1.3.0.sql exactly the indexes a fresh install creates, loses the one it
+// does not, and applying the file again changes none of them.
 func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 	want := v130IndexDefinitions(t, newPostgresPool(t))
 	if len(want) != 3 {
@@ -1700,8 +1700,9 @@ func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 
 	pool := newV119ReleasePool(t)
 	applyV120Migration(t, pool)
-	if before := v130IndexDefinitions(t, pool); len(before) != 0 {
-		t.Fatalf("a v1.2.0 database already has %v", before)
+	const dropped = "idx_dav_dead_properties_resource"
+	if before := v130IndexDefinitions(t, pool); len(before) != 1 || before[dropped] == "" {
+		t.Fatalf("a v1.2.0 database has %v, want %s alone", before, dropped)
 	}
 	for run := 1; run <= 2; run++ {
 		applyV130Migration(t, pool)
@@ -1710,6 +1711,9 @@ func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 			if got[name] != definition {
 				t.Errorf("after run %d, %s = %q, want %q", run, name, got[name], definition)
 			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("after run %d the database has %v, want only %v", run, got, want)
 		}
 	}
 }

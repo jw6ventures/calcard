@@ -153,6 +153,13 @@ CREATE INDEX IF NOT EXISTS idx_contacts_list_order
 CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
     ON dav_dead_properties (resource_path text_pattern_ops);
 
+-- The primary key leads with resource_path, so this index served no lookup
+-- the key does not, and PostgreSQL chose it to read a page of a resource's
+-- properties, reading and sorting all of them where the key gives the page in
+-- order. The drop locks the table against reads and writes until this file's
+-- transaction commits.
+DROP INDEX IF EXISTS idx_dav_dead_properties_resource;
+
 -- Widen the recurrence bounds of every object whose master does not recur
 -- but carries an override, so they cover the master.
 --
@@ -212,6 +219,14 @@ CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
 -- expression. The columns are tested before the body is unfolded, so only the
 -- rows they admit are read, and the cheap RECURRENCE-ID test before the
 -- components are split.
+--
+-- A recurring object holding a VTODO placed by its DUE alone is opened to both
+-- sentinels, as a write now stores it. Earlier writes took its start from its
+-- RDATEs or RECURRENCE-IDs, which can follow the DUE, and the time-range
+-- narrowing then dropped it from the range holding the DUE. Such a VTODO is
+-- one whose own properties name a DUE and no DTSTART; its row has no dtstart,
+-- and only one whose bounds are not the sentinels already is read. A row both
+-- repairs reach is opened to the same sentinels by either.
 --
 -- Only the bounds change: the object, its ETag and its last_modified stay as
 -- they are, so trg_events_touch_last_modified is off while the rows are
@@ -301,15 +316,77 @@ WITH widened AS (
           AND (events.recurrence_start, events.recurrence_until)
               IS DISTINCT FROM (repair.recurrence_start, repair.recurrence_until)
         RETURNING events.calendar_id
+),
+opened AS (
+    UPDATE events
+        SET recurrence_start = '1900-01-01T00:00:00Z',
+            recurrence_until = '9999-12-31T23:59:59Z'
+        FROM (
+            SELECT candidate.id
+            FROM events AS candidate
+            CROSS JOIN LATERAL (
+                SELECT regexp_replace(candidate.raw_ical COLLATE "C", E'(?:\\r\\n?|\\n)[ \\t]', '', 'g') AS body
+                OFFSET 0
+            ) AS unfolded
+            WHERE candidate.dtstart IS NULL
+              AND candidate.recurrence_start IS NOT NULL
+              AND (candidate.recurrence_start <> '1900-01-01T00:00:00Z'
+                   OR candidate.recurrence_until <> '9999-12-31T23:59:59Z')
+              AND EXISTS (
+                  SELECT 1
+                  FROM regexp_matches(unfolded.body,
+                      $re$(?<![^\r\n])BEGIN:(?=[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*VTODO[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:\r|\n|$))(.*?)(?:(?<![^\r\n])END:(?=[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*VTODO[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*(?:\r|\n|$))|$)$re$, 'gi') AS component(match)
+                  CROSS JOIN LATERAL (
+                      SELECT bool_or(line.text ~* $re$^[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*DUE(?:;|[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*:)$re$) AS due,
+                             bool_or(line.text ~* $re$^[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*DTSTART(?:;|[\t\v\f \x85\xa0\x1680\x2000-\x200a\x2028\x2029\x202f\x205f\x3000]*:)$re$) AS dtstart
+                      FROM (
+                          SELECT line.text,
+                                 sum(CASE WHEN line.text ~* '^BEGIN:' THEN 1 WHEN line.text ~* '^END:' THEN -1 ELSE 0 END)
+                                     OVER (ORDER BY line.n) AS depth
+                          FROM regexp_split_to_table(component.match[1], E'\\r\\n?|\\n') WITH ORDINALITY AS line(text, n)
+                      ) AS line
+                      WHERE line.depth <= 0
+                  ) AS own
+                  WHERE own.due AND NOT own.dtstart
+              )
+        ) AS repair
+        WHERE events.id = repair.id
+        RETURNING events.calendar_id
 )
 UPDATE calendars
     SET ctag = ctag + 1,
         updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
-    WHERE id IN (SELECT calendar_id FROM widened);
+    WHERE id IN (SELECT calendar_id FROM widened UNION ALL SELECT calendar_id FROM opened);
 
 ALTER TABLE events ENABLE TRIGGER trg_events_increment_ctag;
 ALTER TABLE events ENABLE TRIGGER trg_events_touch_last_modified;
 END
 $single_instance_bounds$;
+
+-- Bound the DAV state earlier releases stored without a limit.
+--
+-- A LOCK stored a DAV:owner of any length, which every resource the lock
+-- covers reports. A write now refuses one longer than 2 KiB; a stored one is
+-- blanked, and the lock itself stays, as does its token.
+UPDATE locks SET owner_info = '' WHERE octet_length(owner_info) > 2048;
+
+-- Serves the count of one user's active locks each LOCK takes.
+CREATE INDEX IF NOT EXISTS idx_locks_user ON locks(user_id, expires_at);
+
+-- An ACL request stored one row per privilege it named, repeats included. The
+-- first entry that matches decides, so an entry repeating an earlier one of
+-- its resource decides nothing, and no access changes with its removal.
+DELETE FROM acl_entries
+    WHERE id IN (
+        SELECT id
+        FROM (
+            SELECT id, row_number() OVER (
+                PARTITION BY resource_path, principal_href, is_grant, privilege
+                ORDER BY ace_order, id
+            ) AS occurrence
+            FROM acl_entries
+        ) AS ranked
+        WHERE occurrence > 1
+    );
 
 UPDATE application SET value = 'v1.3.0' WHERE key = 'version';

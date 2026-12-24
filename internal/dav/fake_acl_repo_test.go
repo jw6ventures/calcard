@@ -162,6 +162,10 @@ func (f *fakeACLRepo) ListByResources(_ context.Context, paths []string) ([]stor
 	return davTestBatchEntries(f.entries, paths, nil), nil
 }
 
+func (f *fakeACLRepo) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, f.ListByResources, paths, maxEntries)
+}
+
 func (f *fakeACLRepo) ListByResourcesAndPrincipals(_ context.Context, paths, principals []string) ([]store.ACLEntry, error) {
 	f.listScopedACLCalls++
 	if f.listByPrincipalErr != nil {
@@ -187,4 +191,23 @@ func davTestBatchEntries(entries []store.ACLEntry, paths, principals []string) [
 		result = append(result, entry)
 	}
 	return result
+}
+
+// leadingACLEntries answers ListByLeadingResources from list, the
+// ListByResources of the fake or wrapper it is a method of.
+func leadingACLEntries(ctx context.Context, list func(context.Context, []string) ([]store.ACLEntry, error), paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	entries, err := list(ctx, paths)
+	if err != nil {
+		return store.LeadingACLEntries{}, err
+	}
+	byPath := groupACLEntriesByPath(entries, len(paths))
+	var leading store.LeadingACLEntries
+	for i, resourcePath := range paths {
+		if i > 0 && len(leading.Entries)+len(byPath[resourcePath]) > maxEntries {
+			break
+		}
+		leading.Entries = append(leading.Entries, byPath[resourcePath]...)
+		leading.Read++
+	}
+	return leading, nil
 }

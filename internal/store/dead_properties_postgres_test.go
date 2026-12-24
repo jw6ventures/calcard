@@ -2,9 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lib/pq"
 )
 
 // deadPropertySummary spells properties as "<path digit><local>=<value>"
@@ -159,4 +164,180 @@ func TestPostgres_ListNamesByResourcesReadsNoValues(t *testing.T) {
 	if got := deadPropertySummary(t, ns, page.Properties); got != "1a= 1b=" || !page.Truncated || page.NextSize != nameSize {
 		t.Fatalf("names under a two-name cap = %q truncated=%v next=%d, want \"1a= 1b=\" truncated at %d", got, page.Truncated, page.NextSize, nameSize)
 	}
+}
+
+// A resource written before the per-resource quotas may store far more
+// properties than they allow, and is read a page at a time. A page late in
+// such a resource starts at its cursor in the primary key rather than reading
+// again every property the pages before it returned, whether PostgreSQL plans
+// the read for its arguments or generically.
+func TestPostgres_LateDeadPropertyPageSkipsEarlierProperties(t *testing.T) {
+	pool := newPostgresPool(t)
+	ctx := context.Background()
+	const (
+		ns        = "urn:example:"
+		cursor    = "049000"
+		wantFirst = 49001
+	)
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	paths := []string{collection + "1", collection + "2", collection + "3"}
+	legacy := paths[1]
+	if _, err := pool.ExecContext(ctx, `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)
+SELECT p.path, $2, lpad(n::text, 6, '0'), 'v'
+FROM unnest($1::text[]) AS p(path), generate_series(1, 50000) n
+WHERE p.path = $3 OR n <= 1000`, pq.Array(paths), ns, legacy); err != nil {
+		t.Fatalf("seed properties: %v", err)
+	}
+	if _, err := pool.ExecContext(ctx, `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+
+	after := &DeadProperty{ResourcePath: legacy, NamespaceURI: ns, LocalName: cursor}
+	page, err := New(pool).DeadProperties.ListByResourcesSelected(ctx, paths, nil, after, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Properties) != DeadPropertyPageRows || !page.Truncated {
+		t.Fatalf("late page = %d properties truncated=%v, want %d truncated", len(page.Properties), page.Truncated, DeadPropertyPageRows)
+	}
+	for i, property := range page.Properties {
+		if want := fmt.Sprintf("%06d", wantFirst+i); property.ResourcePath != legacy || property.LocalName != want {
+			t.Fatalf("late page property %d = %s %s, want %s %s", i, property.ResourcePath, property.LocalName, legacy, want)
+		}
+	}
+
+	// The cursor's path and the later one each offer a page and its lookahead
+	// row, and the rows chosen from those are joined back to the table.
+	const maxRowsRead = 3 * (DeadPropertyPageRows + 1)
+	assertDeadPropertyPageReads(t, pool, paths, after, maxRowsRead)
+}
+
+// A page within a large resource starts at its cursor however the rest of the
+// table is laid out: PostgreSQL's estimate of a path's rows, and so its plan,
+// turns on how many other resources there are and how much each stores.
+func TestPostgres_DeadPropertyPageStartsAtItsCursorAmongSmallResources(t *testing.T) {
+	const ns = "urn:example:"
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	paths := []string{collection + "1", collection + "2"}
+	large := paths[1]
+	for _, layout := range []struct{ resources, propertiesEach int }{
+		{2000, 3}, {5000, 3}, {20000, 1}, {20000, 3},
+	} {
+		t.Run(fmt.Sprintf("%d of %d", layout.resources, layout.propertiesEach), func(t *testing.T) {
+			pool := newPostgresPool(t)
+			seedDeadProperties(t, pool, collection+"/small-", layout.resources, layout.propertiesEach)
+			seedDeadProperties(t, pool, collection, 1, 1)
+			if _, err := pool.ExecContext(context.Background(), `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)
+SELECT $1, $2, lpad(n::text, 6, '0'), 'v' FROM generate_series(1, 50000) n`, large, ns); err != nil {
+				t.Fatalf("seed properties: %v", err)
+			}
+			if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+				t.Fatal(err)
+			}
+			// The page and its lookahead row, joined back to the table.
+			const maxRowsRead = 2 * (DeadPropertyPageRows + 1)
+			assertDeadPropertyPageReads(t, pool, paths, &DeadProperty{ResourcePath: large, NamespaceURI: ns, LocalName: "049000"}, maxRowsRead)
+		})
+	}
+}
+
+// A page over every member of a collection reads each member's properties, not
+// the whole table for each member. PostgreSQL takes the latter to be cheap
+// where the collection is all the table stores and the primary key is still
+// the size it was before properties were deleted.
+func TestPostgres_DeadPropertyPageOverASmallTableReadsItAFewTimes(t *testing.T) {
+	const resources, propertiesEach = 500, 2
+	pool := newPostgresPool(t)
+	prefix := uniqueDAVCollectionPath("/dav/calendars") + "/member-"
+	seedDeadProperties(t, pool, prefix+"deleted-", 20000, 1)
+	for _, statement := range []string{`DELETE FROM dav_dead_properties`, `VACUUM dav_dead_properties`} {
+		if _, err := pool.ExecContext(context.Background(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedDeadProperties(t, pool, prefix, resources, propertiesEach)
+	if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+	paths := make([]string, resources)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("%s%d", prefix, i+1)
+	}
+	assertDeadPropertyPageReads(t, pool, paths, nil, 3*resources*propertiesEach)
+}
+
+// The statements that look a path up by itself find it in an index.
+func TestPostgres_DeadPropertiesOfAPathAreReadFromAnIndex(t *testing.T) {
+	pool := newPostgresPool(t)
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	seedDeadProperties(t, pool, collection+"/small-", 20000, 3)
+	if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+	small := collection + "/small-1"
+	for name, statement := range map[string]struct {
+		query string
+		args  []any
+	}{
+		"usage":           {`SELECT COUNT(*) FROM dav_dead_properties WHERE resource_path = $1`, []any{small}},
+		"delete":          {`DELETE FROM dav_dead_properties WHERE resource_path=$1`, []any{small}},
+		"delete of a set": {`DELETE FROM dav_dead_properties WHERE resource_path = ANY($1::text[])`, []any{"{" + small + "}"}},
+		"move":            {`UPDATE dav_dead_properties SET resource_path=$1, updated_at=NOW() WHERE resource_path=$2`, []any{small + "-moved", small}},
+	} {
+		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
+			plan, raw := explainPlan(t, pool, planCacheMode, statement.query, statement.args...)
+			if _, seqScanned := planReads(plan, ""); len(seqScanned) != 0 {
+				t.Errorf("%s (%s) scans %v: %s", name, planCacheMode, seqScanned, raw)
+			}
+		}
+	}
+}
+
+// seedDeadProperties stores propertiesEach properties on each of resources
+// paths, prefix followed by a number from 1.
+func seedDeadProperties(t *testing.T, pool *sql.DB, prefix string, resources, propertiesEach int) {
+	t.Helper()
+	if _, err := pool.ExecContext(context.Background(), `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)
+SELECT $1 || r, 'urn:example:', 'p' || n, 'v' FROM generate_series(1, $2::int) r, generate_series(1, $3::int) n`, prefix, resources, propertiesEach); err != nil {
+		t.Fatalf("seed properties: %v", err)
+	}
+}
+
+// assertDeadPropertyPageReads checks that a page of every property of paths
+// after the given one reads at most maxRowsRead stored rows, whether
+// PostgreSQL plans it for its arguments or generically.
+func assertDeadPropertyPageReads(t *testing.T, pool *sql.DB, paths []string, after *DeadProperty, maxRowsRead int) {
+	t.Helper()
+	afterOrd, cursor := 0, DeadProperty{}
+	if after != nil {
+		afterOrd, cursor = slices.Index(paths, after.ResourcePath)+1, *after
+	}
+	for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
+		plan, raw := explainPlan(t, pool, planCacheMode, deadPropertyPageQuery,
+			"{"+strings.Join(paths, ",")+"}", "{}", "{}", true, 0, afterOrd, cursor.NamespaceURI, cursor.LocalName,
+			DeadPropertyPageRows, false, DeadPropertyRowOverhead)
+		if read := deadPropertyRowsRead(plan); read == 0 || read > float64(maxRowsRead) {
+			t.Errorf("%s: a page after position %d %q read %v stored rows, want at most %d: %s", planCacheMode, afterOrd, cursor.LocalName, read, maxRowsRead, raw)
+		}
+	}
+}
+
+// deadPropertyRowsRead sums the rows plan's scans of dav_dead_properties read,
+// those they returned and those they read only to discard.
+func deadPropertyRowsRead(plan map[string]any) float64 {
+	var read float64
+	walkPlan(plan, func(node map[string]any) {
+		if node["Relation Name"] != "dav_dead_properties" {
+			return
+		}
+		loops, _ := node["Actual Loops"].(float64)
+		for _, count := range []string{"Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck"} {
+			rows, _ := node[count].(float64)
+			read += rows * loops
+		}
+	})
+	return read
 }

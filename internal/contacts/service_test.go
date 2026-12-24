@@ -373,8 +373,9 @@ func (f *fakeUsers) GetByID(_ context.Context, id int64) (*store.User, error) {
 	}
 	return nil, nil
 }
-func (f *fakeUsers) GetByEmail(context.Context, string) (*store.User, error) { return nil, nil }
-func (f *fakeUsers) ListActive(context.Context) ([]store.User, error)        { return nil, nil }
+func (f *fakeUsers) GetByEmail(context.Context, string) (*store.User, error)  { return nil, nil }
+func (f *fakeUsers) ListActive(context.Context) ([]store.User, error)         { return nil, nil }
+func (f *fakeUsers) ListByIDs(context.Context, []int64) ([]store.User, error) { return nil, nil }
 func (f *fakeUsers) ListActiveContaining(context.Context, store.ActiveUserSearch) ([]store.User, error) {
 	return nil, nil
 }

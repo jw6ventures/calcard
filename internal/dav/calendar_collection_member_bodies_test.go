@@ -10,8 +10,8 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-// A collection COPY or MOVE hands the store each member's octets as they are
-// stored, a leading byte order mark included, which it guards on and stores,
+// A collection COPY or MOVE hands the store the hash of each member's octets as
+// they are stored, a leading byte order mark included, which it guards on,
 // with the metadata the validator reads. A COPY gives each copy a fresh ETag;
 // a MOVE keeps every member's.
 func TestCalendarCollectionTransferStoresValidatedMemberBodies(t *testing.T) {
@@ -57,8 +57,8 @@ func TestCalendarCollectionTransferStoresValidatedMemberBodies(t *testing.T) {
 			if !ok {
 				t.Fatal("BOM member missing from the transfer")
 			}
-			if bom.RawICAL != bomRaw {
-				t.Errorf("BOM member body = %q, want it as stored %q", bom.RawICAL, bomRaw)
+			if bom.BodyHash != store.HashCalendarBody(bomRaw) {
+				t.Error("BOM member's body hash is not that of its stored octets")
 			}
 			if bom.ETag != "bom-etag" {
 				t.Errorf("BOM member guard ETag = %q, want the member's", bom.ETag)
@@ -74,8 +74,8 @@ func TestCalendarCollectionTransferStoresValidatedMemberBodies(t *testing.T) {
 			if !ok {
 				t.Fatal("plain member missing from the transfer")
 			}
-			if plain.RawICAL != plainRaw {
-				t.Errorf("plain member body = %q, want %q", plain.RawICAL, plainRaw)
+			if plain.BodyHash != store.HashCalendarBody(plainRaw) {
+				t.Error("plain member's body hash is not that of its stored octets")
 			}
 			if copied := method == "COPY"; (plain.NewETag != "") != copied || plain.NewETag == "plain-etag" {
 				t.Errorf("%s plain member's copy ETag = %q, want a fresh one only for a COPY", method, plain.NewETag)
@@ -111,7 +111,7 @@ func TestCalendarCollectionDeleteGuardsMembersAsRead(t *testing.T) {
 	if len(backend.transfers) != 1 || len(backend.transfers[0].Members) != 1 {
 		t.Fatalf("delete transfers = %#v, want one transfer with one member", backend.transfers)
 	}
-	if member := backend.transfers[0].Members[0]; member.RawICAL != raw || member.ETag != "etag-first" {
-		t.Fatalf("delete member guard = %q/%q, want the member as read", member.RawICAL, member.ETag)
+	if member := backend.transfers[0].Members[0]; member.ID != 11 || member.ResourceName != "first" || member.ETag != "etag-first" {
+		t.Fatalf("delete member guard = %+v, want the member as read", member)
 	}
 }

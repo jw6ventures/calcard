@@ -123,7 +123,11 @@ func readMemberBodies[T any](ctx context.Context, q querier, query string, colle
 // one.
 func (r *eventRepo) ReadBodies(ctx context.Context, calendarID int64, ids []int64, maxBytes int) (MemberBodies[Event], error) {
 	defer observeDB(ctx, "events.read_bodies")()
-	return readMemberBodies(ctx, r.pool, eventBodiesQuery, calendarID, ids, maxBytes, func(rows *sql.Rows, ord *int, body *sql.NullString) (Event, error) {
+	return readEventBodies(ctx, r.pool, calendarID, ids, maxBytes)
+}
+
+func readEventBodies(ctx context.Context, q querier, calendarID int64, ids []int64, maxBytes int) (MemberBodies[Event], error) {
+	return readMemberBodies(ctx, q, eventBodiesQuery, calendarID, ids, maxBytes, func(rows *sql.Rows, ord *int, body *sql.NullString) (Event, error) {
 		var ev Event
 		var dtstart, dtend sql.NullTime
 		if err := rows.Scan(ord, body, &ev.ID, &ev.CalendarID, &ev.UID, &ev.ResourceName, &ev.BodySize, &ev.ETag, &ev.LastModified, &dtstart, &dtend, &ev.AllDay); err != nil {

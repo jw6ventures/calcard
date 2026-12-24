@@ -30,6 +30,10 @@ func (r *aclPathReadMutation) ListByResources(ctx context.Context, paths []strin
 	return entries, err
 }
 
+func (r *aclPathReadMutation) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, r.ListByResources, paths, maxEntries)
+}
+
 // What an If header list tagged with another principal's resource matches
 // depends on whether the requester may read it: its entity tag or sync token
 // where they may, and no state where they may not (RFC 3744 §3.1). A write

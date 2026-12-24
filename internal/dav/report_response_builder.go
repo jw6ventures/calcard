@@ -214,7 +214,7 @@ type reportResponseBuilder struct {
 // left, so a batch of large stored values is refused before it is read whole.
 func (h *DavServer) newReportResponseBuilder(finisher *reportResponseFinisher) *reportResponseBuilder {
 	b := &reportResponseBuilder{finisher: finisher, budget: h.newMultistatusByteBudget()}
-	finisher.mask.deadBudget = b.budget
+	finisher.mask.budget = b.budget
 	return b
 }
 

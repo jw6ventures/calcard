@@ -219,5 +219,5 @@ func singleCollectionSegment(cleanPath, prefix string) string {
 	if trimmed == "" || strings.Contains(trimmed, "/") {
 		return ""
 	}
-	return strings.TrimSpace(trimmed)
+	return trimmed
 }
