@@ -219,31 +219,42 @@ func TestPostgres_AddressBookListingReportsReadableChangesBetweenPages(t *testin
 	}
 }
 
+// contactsPastOneACLRead is how many contacts, each with an ACL of
+// maxACLEntries, take a page past what one read of ACL entries settles.
+const contactsPastOneACLRead = maxACLEntriesPerRead/maxACLEntries + 2
+
+// fillACL stores an ACL of maxACLEntries at the contact's path that grants
+// other principals read and leaves guest to the book's ACL.
+func (f *sharedBookSyncFixture) fillACL(name string) {
+	f.t.Helper()
+	grants := make([]store.ACLEntry, maxACLEntries)
+	for i := range grants {
+		grants[i] = store.ACLEntry{PrincipalHref: acl.PrincipalHref(int64(1_000_000 + i)), IsGrant: true, Privilege: "read", Position: i}
+	}
+	if err := f.db.ACLEntries.SetACL(f.t.Context(), f.root+"/"+name, grants); err != nil {
+		f.t.Fatalf("set ACL of %s: %v", name, err)
+	}
+}
+
 // The removals of one page can carry more stored ACL entries than one read
-// takes (maxACLEntriesPerRead). Each is still decided by its own tombstone,
-// whichever read settles it.
+// takes (maxACLEntriesPerRead), and none is decided before its own are read.
+// The ACLs are stored after the deletions, so no tombstone records the denial
+// and only the read that reaches the last contact can find it.
 func TestPostgres_AddressBookSyncDecidesRemovalsAcrossACLReads(t *testing.T) {
-	const contacts = maxACLEntriesPerRead/maxACLEntries + 2
+	const contacts = contactsPastOneACLRead
 	for _, denyLast := range []bool{false, true} {
 		t.Run(fmt.Sprintf("denyLast=%t", denyLast), func(t *testing.T) {
 			f := newSharedBookSyncFixture(t, contacts)
-			grants := make([]store.ACLEntry, maxACLEntries)
-			for i := range grants {
-				grants[i] = store.ACLEntry{PrincipalHref: acl.PrincipalHref(int64(1_000_000 + i)), IsGrant: true, Privilege: "read", Position: i}
-			}
 			token := f.walk("", contacts+1).token
 			last := fmt.Sprintf("contact-%d", contacts)
 			for i := 1; i <= contacts; i++ {
 				name := fmt.Sprintf("contact-%d", i)
+				f.remove(name)
 				if denyLast && name == last {
 					f.deny(name)
+					continue
 				}
-				f.remove(name)
-				// A deletion clears the contact's ACL; entries stored at its
-				// path since then are read all the same.
-				if err := f.db.ACLEntries.SetACL(t.Context(), f.root+"/"+name, grants); err != nil {
-					t.Fatalf("set ACL of %s: %v", name, err)
-				}
+				f.fillACL(name)
 			}
 
 			if denyLast {
@@ -255,5 +266,26 @@ func TestPostgres_AddressBookSyncDecidesRemovalsAcrossACLReads(t *testing.T) {
 				t.Fatalf("sync = %v, want the removal of all %d contacts", walk.state, contacts)
 			}
 		})
+	}
+}
+
+// A denied contact past the first ACL read of a listing's page stays out of
+// it, and those before it are listed.
+func TestPostgres_AddressBookListingDecidesContactsAcrossACLReads(t *testing.T) {
+	const contacts = contactsPastOneACLRead
+	f := newSharedBookSyncFixture(t, contacts)
+	last := fmt.Sprintf("contact-%d", contacts)
+	for i := 1; i < contacts; i++ {
+		f.fillACL(fmt.Sprintf("contact-%d", i))
+	}
+	// Denied last, so the change stream lists it after the others.
+	f.deny(last)
+
+	walk := f.walk("", contacts+1)
+	if _, named := walk.state[f.href(last)]; named {
+		t.Errorf("the listing names %s, which guest was denied", last)
+	}
+	if walk.pages != 1 || walk.present() != contacts-1 {
+		t.Errorf("listing = %d contacts over %d pages, want %d on one", walk.present(), walk.pages, contacts-1)
 	}
 }
