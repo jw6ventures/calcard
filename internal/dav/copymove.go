@@ -102,7 +102,7 @@ func (h *DavServer) prefetchCopyMoveLocks(r *http.Request, srcPath, destPath str
 	if err != nil {
 		return r
 	}
-	return r.WithContext(withLockBatchIndex(r.Context(), newLockBatchIndex(union, locks)))
+	return r.WithContext(withLockBatchIndex(r.Context(), newLockBatchIndex(union, locks, false)))
 }
 
 // copyMoveRequest is what a COPY or MOVE names before its source is touched.

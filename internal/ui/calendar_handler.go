@@ -249,7 +249,7 @@ func (h *Handler) deleteCalendarOnce(w http.ResponseWriter, r *http.Request, id 
 		h.redirect(w, r, "/calendars", map[string]string{"error": "delete failed"})
 		return false
 	}
-	events, err := h.store.Events.ListForCalendar(r.Context(), id)
+	events, err := h.store.ListCalendarMemberMetadata(r.Context(), id)
 	if err != nil {
 		if writeStoreUnavailable(w, err) {
 			return false
@@ -261,7 +261,7 @@ func (h *Handler) deleteCalendarOnce(w http.ResponseWriter, r *http.Request, id 
 	members := make([]store.CalendarCollectionMember, 0, len(events))
 	for _, event := range events {
 		members = append(members, store.CalendarCollectionMember{
-			ID: event.ID, UID: event.UID, ResourceName: calendarEventResourceName(event.UID, &event), RawICAL: event.RawICAL, ETag: event.ETag,
+			ID: event.ID, UID: event.UID, ResourceName: calendarEventResourceName(event.UID, &event), ETag: event.ETag,
 		})
 	}
 	statePath := calendarACLResourcePath(id)

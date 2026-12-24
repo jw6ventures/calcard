@@ -234,7 +234,11 @@ func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact
 		if q.filterReadsBody {
 			matched := cards[:0]
 			for _, card := range cards {
-				if contactMatchesCardFilter(card, q.filter) {
+				matches, err := contactMatchesCardFilter(ctx, card, q.filter)
+				if err != nil {
+					return err
+				}
+				if matches {
 					matched = append(matched, card)
 				}
 			}
@@ -335,8 +339,8 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 		segmentNames: func(ctx context.Context, segment string) (bool, error) {
 			return h.addressBookSegmentNames(ctx, user, segment, book.ID)
 		},
-		memberName: func(ctx context.Context, memberSegment string) (string, error) {
-			return h.resolveMemberName(ctx, davPathAddressBook, book.ID, memberSegment)
+		memberNames: func(ctx context.Context, memberSegments []string) (map[string]string, error) {
+			return h.resolveMemberNames(ctx, davPathAddressBook, book.ID, memberSegments)
 		},
 		inScope: func(name string) bool { return multigetHrefInScope(targetResourceName, name) },
 		kind:    h.addressBookMemberKind(user, book),
@@ -436,13 +440,13 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 		}
 	}
 	if len(names) > 0 {
-		decider, err := h.memberACLDecider(ctx, user, book.UserID, addressBookCollectionResourcePath(book.ID), names)
+		access, err := authorizeMembers(ctx, h, user, book.UserID, addressBookCollectionResourcePath(book.ID), names, func(name string) string { return name }, addressBookMemberPolicy, "read")
 		if err != nil {
 			return nil, "", err
 		}
 		removed := make(map[string]struct{}, len(names))
-		for _, name := range names {
-			if decider.member(addressBookMemberPolicy, name, "read") != memberAccessGranted {
+		for i, name := range names {
+			if access[i] != memberAccessGranted {
 				if position.listing {
 					continue
 				}

@@ -67,13 +67,28 @@ func (m calendarTimeRangeMatcher) alarmInTimeRange(node, parent *icalNode, start
 	if !ok {
 		return false
 	}
-	for i := 0; i <= repeat; i++ {
-		fires := trigger.Add(time.Duration(i) * repeatEvery)
-		if !start.After(fires) && end.After(fires) {
-			return true
-		}
+	fires, ok := firstFiringFrom(trigger, repeat, repeatEvery, start)
+	return ok && end.After(fires)
+}
+
+// firstFiringFrom is the first instant at or after from that an alarm fires
+// at, of its initial trigger and the repeat further times it fires, each every
+// after the one before. ok is false when all of them come before from. It
+// counts in whole seconds, the finest iCalendar writes: from can lie further
+// from trigger than a time.Duration measures.
+func firstFiringFrom(trigger time.Time, repeat int, every time.Duration, from time.Time) (time.Time, bool) {
+	if !trigger.Before(from) {
+		return trigger, true
 	}
-	return false
+	if repeat == 0 {
+		return time.Time{}, false
+	}
+	gap, interval := from.Unix()-trigger.Unix(), int64(every/time.Second)
+	index := (gap-1)/interval + 1
+	if index > int64(repeat) {
+		return time.Time{}, false
+	}
+	return time.Unix(trigger.Unix()+index*interval, 0), true
 }
 
 // alarmRepeats is how many further times an alarm fires after its initial
@@ -90,11 +105,10 @@ func alarmRepeats(node *icalNode) (int, time.Duration, bool) {
 		repeat = parsed
 	}
 	every, hasEvery := componentDuration(node, "DURATION")
-	if repeat > 0 && (!hasEvery || every <= 0) {
+	// Whole seconds are the finest a DURATION writes, so a shorter interval is
+	// one ical.ParseDuration overflowed on, and says no more than none does.
+	if repeat > 0 && (!hasEvery || every < time.Second) {
 		repeat = 0
-	}
-	if repeat > ical.MaxRecurrenceInstances {
-		repeat = ical.MaxRecurrenceInstances
 	}
 	return repeat, every, true
 }
@@ -168,7 +182,7 @@ func (m calendarTimeRangeMatcher) alarmAnchor(parent *icalNode, trigger icalProp
 		return time.Time{}, false
 	}
 	if duration, ok := componentDuration(parent, "DURATION"); ok {
-		return dtstart.instant.Add(duration), true
+		return m.startPlusDuration(dtstart, duration), true
 	}
 	return dtstart.instant, true
 }

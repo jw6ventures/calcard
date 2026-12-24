@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 
 	aclutil "github.com/jw6ventures/calcard/internal/acl"
@@ -37,19 +38,20 @@ type propDecorationMask struct {
 	deadSelected bool
 	// deadNamesOnly reads the stored properties' names alone: DAV:propname
 	// (RFC 4918 §9.1) sends no value, so none is read. The names are sent,
-	// so deadBudget caps the read as it caps sent values.
+	// so budget caps the read as it caps sent values.
 	deadNamesOnly bool
 	// deadValuesSent says the dead property values read are sent in the
 	// answer as they are rendered: DAV:allprop and DAV:prop. Only then does
-	// deadBudget cap the read of them.
+	// budget cap the read of them.
 	deadValuesSent bool
-	// deadBudget, when set, is the multistatus byte budget the answer is
-	// built under. The dead properties read for a run of responses are read
-	// a page at a time, rendered as the answer carries them and charged at
-	// what the budget has left before the next page is read: properties past
-	// it cannot fit the answer, so the read stops there and the decoration
-	// refuses with errMultistatusTooLarge instead of holding them.
-	deadBudget *multistatusByteBudget
+	// budget, when set, is the multistatus byte budget the answer is built
+	// under. The dead properties read for a run of responses are read a page
+	// at a time, rendered as the answer carries them and charged at what the
+	// budget has left before the next page is read: properties past it cannot
+	// fit the answer, so the read stops there and the decoration refuses with
+	// errMultistatusTooLarge instead of holding them. The ACLs the responses
+	// store stop at it the same way (applyDecoration).
+	budget *multistatusByteBudget
 	// deadSources, when set, bounds the stored octets of the dead property
 	// values read that the answer does not carry as stored: every one read
 	// when deadValuesSent is unset -- principal-match (RFC 3744 §9.3) only
@@ -60,7 +62,7 @@ type propDecorationMask struct {
 	deadSources *multistatusByteBudget
 	// deadSourceNames are the selected names whose values deadSources
 	// bounds when deadValuesSent is set; the rest are sent as stored and
-	// charged as deadBudget charges them.
+	// charged as budget charges them.
 	deadSourceNames []store.QName
 }
 
@@ -186,9 +188,11 @@ func (h *DavServer) prepareDecoration(ctx context.Context, user *store.User, res
 }
 
 // applyDecoration decorates responses from what prepareDecoration read for a
-// run of responses holding them.
+// run of responses holding them. It refuses with errMultistatusTooLarge once
+// the ACLs they store pass what mask.budget has left.
 func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, user *store.User, responses []response, mask propDecorationMask) error {
 	ctx, deadByPath := decoration.ctx, decoration.dead
+	storedACEs := 0
 	for i := range responses {
 		if len(responses[i].Propstat) == 0 {
 			continue
@@ -206,6 +210,14 @@ func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, 
 			}
 			if err := h.decorateDAVProp(ctx, user, resourcePath, requestPath, &responses[i].Propstat[j].Prop, mask); err != nil {
 				return err
+			}
+			// The responses are charged to the budget only once all are
+			// decorated: ACLs that alone pass what it has left cannot fit the
+			// answer, so no more of them are built.
+			if acl := responses[i].Propstat[j].Prop.ACL; mask.budget != nil && acl != nil {
+				if storedACEs += len(acl.StoredACEs); storedACEs > max(mask.budget.remaining, 0) {
+					return errMultistatusTooLarge
+				}
 			}
 			for _, property := range deadByPath[resourcePath] {
 				responses[i].Propstat[j].Prop.setCustomXMLProperty(XMLProperty{
@@ -231,53 +243,53 @@ func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, 
 	return nil
 }
 
-// prefetchPropfindACLEntries reads, in one query, the ACL of each response's
-// resource and, for a member, of its collection, into the request's ACL cache
-// under the key aclEntriesForResource looks it up by. A path the cache already
-// holds is not read again: the cache holds what ListByResources answered for
-// it earlier in the request, and every write that changes an ACL drops the
-// cache (invalidateDAVRequestState), so the path is then read again.
+// prefetchPropfindACLEntries plans the reads of the ACL of each response's
+// resource and, for a member, of its collection, that the request's ACL cache
+// does not hold, and makes the first: the only one unless the ACLs hold more
+// than maxACLEntriesPerRead entries, in which case aclEntriesForResource makes
+// each next one as the decoration reaches a resource past the last. A path the
+// cache already holds is not read again: the cache holds what the store
+// answered for it earlier in the request, and every write that changes an ACL
+// drops the cache (invalidateDAVRequestState), so the path is then read again.
 func (h *DavServer) prefetchPropfindACLEntries(ctx context.Context, user *store.User, responses []response) error {
 	cache := aclEntryCacheFromContext(ctx)
 	if !h.hasACLStore() || cache == nil {
 		return nil
 	}
-	seen := make(map[string]struct{})
-	var queryPaths []string
-	add := func(resourcePath string) {
-		resourcePath = cleanDAVPath(resourcePath)
-		if resourcePath == "" || isProtectedVirtualDAVRoot(resourcePath) {
-			return
-		}
-		if _, ok := seen[resourcePath]; ok {
-			return
-		}
-		seen[resourcePath] = struct{}{}
-		if _, cached := cache.get(resourcePath); !cached {
-			queryPaths = append(queryPaths, resourcePath)
-		}
-	}
+	var collections, resources orderedSet
 	for _, response := range responses {
 		resourcePath, err := h.canonicalDAVHref(ctx, user, response.Href)
 		if err != nil {
 			return err
 		}
-		add(resourcePath)
-		if target := parseDAVTarget(resourcePath); target.Valid && target.Resource {
-			add(path.Dir(resourcePath))
+		if resourcePath = cleanDAVPath(resourcePath); !aclCacheKey(resourcePath) {
+			continue
 		}
+		if target := parseDAVTarget(resourcePath); target.Valid && target.Resource {
+			collections.add(path.Dir(resourcePath))
+		}
+		resources.add(resourcePath)
 	}
-	if len(queryPaths) == 0 {
+	// Every member is decorated from its collection's ACL as well, so that is
+	// kept for the request rather than with the run it is read in.
+	inherited := slices.Clone(collections.items)
+	cache.keepPlanned(inherited)
+	paths := collections
+	for _, resourcePath := range resources.items {
+		paths.add(resourcePath)
+	}
+	planned := slices.DeleteFunc(paths.items, func(resourcePath string) bool {
+		_, cached := cache.get(resourcePath)
+		return cached
+	})
+	if len(planned) == 0 {
 		return nil
 	}
-	entries, err := h.store.ACLEntries.ListByResources(ctx, queryPaths)
-	if err != nil {
+	cache.plan(planned)
+	if err := h.readPlannedACLEntries(ctx, cache, planned); err != nil {
 		return err
 	}
-	byPath := groupACLEntriesByPath(entries, len(queryPaths))
-	for _, resourcePath := range queryPaths {
-		cache.put(resourcePath, byPath[resourcePath])
-	}
+	cache.keepPlanned(inherited)
 	return nil
 }
 
@@ -350,16 +362,15 @@ func (h *DavServer) decorateDAVProp(ctx context.Context, user *store.User, resou
 					return err
 				}
 			}
-			p.ACL = buildACLPropFromEntries(entries)
-			if len(inheritedEntries) != 0 {
-				inherited := buildACLPropFromEntries(inheritedEntries)
-				for i := range inherited.ACE {
-					inherited.ACE[i].Inherited = &aceInheritedResp{Href: ensureCollectionHref(inheritedACLPath)}
-				}
-				p.ACL.ACE = append(p.ACL.ACE, inherited.ACE...)
-			}
+			p.ACL = &aclProp{}
 			if ownerHref != "" {
-				p.ACL.ACE = append([]aceResp{protectedOwnerACEForPath(ctx, resourcePath, ownerHref)}, p.ACL.ACE...)
+				p.ACL.ACE = []aceResp{protectedOwnerACEForPath(ctx, resourcePath, ownerHref)}
+			}
+			if p.ACL.StoredACEs, err = encodeACEs(entries, nil); err != nil {
+				return err
+			}
+			if p.ACL.InheritedACEs, err = inheritedACEs(ctx, inheritedACLPath, inheritedEntries); err != nil {
+				return err
 			}
 		}
 	}

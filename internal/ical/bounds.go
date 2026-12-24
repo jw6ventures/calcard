@@ -324,6 +324,12 @@ func readRecurringComponent(times *ObjectTimes, parsed Component) recurringCompo
 			}
 		}
 	}
+	if _, anchored := seriesStartProperty(&parsed); anchored && !current.dtstartSeen {
+		// A task placed by its DUE alone starts there, which the starts read
+		// above do not hold and an RDATE or RECURRENCE-ID may follow.
+		current.unsafeStart = true
+		current.unsafeUntil = true
+	}
 	return current
 }
 

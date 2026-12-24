@@ -65,7 +65,7 @@ func TestPostgres_MemberACLCacheMatchesSingleReads(t *testing.T) {
 
 	h := NewDavServer(Options{Store: db})
 	requestCtx := withDAVRequestState(ctx)
-	if _, err := h.memberACLDecider(requestCtx, &store.User{ID: sharee.ID}, owner.ID, collectionPath, names); err != nil {
+	if _, _, err := h.memberACLDecider(requestCtx, &store.User{ID: sharee.ID}, owner.ID, collectionPath, names); err != nil {
 		t.Fatal(err)
 	}
 	cache := aclEntryCacheFromContext(requestCtx)

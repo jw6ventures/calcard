@@ -46,7 +46,8 @@ func boundsObject(uid string, components ...[]string) string {
 
 // singleInstanceBoundsCases are events whose master does not recur but carries
 // an override, stored with the bounds of the override alone, each of which the
-// upgrade widens; and events it leaves as they are, some carrying an override:
+// upgrade widens, and tasks placed by a DUE alone, which it opens; and events
+// it leaves as they are, some carrying an override:
 // series and a one-off stored as a write stores them, series whose master's
 // DURATION leaves dtend empty and whose overrides fall inside their finite
 // bounds, an override already spanning its master, and a detached-only object
@@ -136,8 +137,30 @@ func singleInstanceBoundsCases() (widened, untouched []boundsCase) {
 			"BEGIN:X-CALCARD-NOTE", "RRULE:FREQ=DAILY", "RDATE:20260312T100000Z", "RECURRENCE-ID:20260310T100000Z", "END:X-CALCARD-NOTE"),
 			override("20260315T100000Z", "20260320T100000Z", "20260320T110000Z")),
 			storedStart: "2026-03-20T10:00:00Z", storedEnd: "2026-03-20T11:00:00Z", wantStart: "2026-03-10T10:00:00Z", wantEnd: "2026-03-20T11:00:00Z"},
+		// A task placed by its DUE alone was bounded from the RDATE or
+		// RECURRENCE-ID after it, and is opened as a write now opens it.
+		{uid: "due-rdate", body: boundsObject("due-rdate", []string{"VTODO", "DUE:20260310T100000Z", "RDATE:20260320T100000Z"}),
+			storedStart: "2026-03-20T10:00:00Z", storedEnd: sentinelUntil, wantStart: sentinelStart, wantEnd: sentinelUntil},
+		{uid: "due-parameter-rdate", body: boundsObject("due-parameter-rdate", []string{"VTODO", "RDATE;VALUE=DATE:20260320", "DUE;VALUE=DATE:20260310"}),
+			storedStart: "2026-03-20T00:00:00Z", storedEnd: sentinelUntil, wantStart: sentinelStart, wantEnd: sentinelUntil},
+		{uid: "due-folded-lowercase", body: boundsObject("due-folded-lowercase", []string{"vtodo", "d\r\n ue:20260310T100000Z", "rdate:20260320T100000Z"}),
+			storedStart: "2026-03-20T10:00:00Z", storedEnd: sentinelUntil, wantStart: sentinelStart, wantEnd: sentinelUntil},
+		{uid: "due-nested-dtstart", body: boundsObject("due-nested-dtstart", []string{"VTODO",
+			"BEGIN:X-CALCARD-NOTE", "DTSTART:20260301T100000Z", "END:X-CALCARD-NOTE", "DUE:20260310T100000Z", "RDATE:20260320T100000Z"}),
+			storedStart: "2026-03-20T10:00:00Z", storedEnd: sentinelUntil, wantStart: sentinelStart, wantEnd: sentinelUntil},
+		{uid: "due-detached", body: boundsObject("due-detached", []string{"VTODO", "RECURRENCE-ID:20260317T100000Z", "DUE:20260310T100000Z"}),
+			storedStart: "2026-03-17T10:00:00Z", storedEnd: sentinelUntil, wantStart: sentinelStart, wantEnd: sentinelUntil},
+		{uid: "due-override", body: boundsObject("due-override", []string{"VTODO", "DTSTART:20260316T100000Z", "RRULE:FREQ=DAILY;COUNT=3"},
+			[]string{"VTODO", "RECURRENCE-ID:20260317T100000Z", "DUE:20260310T100000Z"}),
+			storedStart: "2026-03-16T10:00:00Z", storedEnd: sentinelUntil, wantStart: sentinelStart, wantEnd: sentinelUntil},
 	}
 	untouched = []boundsCase{
+		// Only a VTODO's own DUE, beside no DTSTART of its own, places it.
+		{uid: "todo-start-due-rdate", body: boundsObject("todo-start-due-rdate", []string{"VTODO", "DTSTART:20260310T100000Z", "DUE:20260310T110000Z", "RDATE:20260320T100000Z"})},
+		{uid: "todo-nested-due", body: boundsObject("todo-nested-due", []string{"VTODO", "RDATE:20260320T100000Z", "DESCRIPTION:DUE:20260310T100000Z",
+			"BEGIN:X-CALCARD-NOTE", "DUE:20260310T100000Z", "END:X-CALCARD-NOTE"})},
+		{uid: "journal-rdate", body: boundsObject("journal-rdate", []string{"VJOURNAL", "RDATE:20260320T100000Z"})},
+		{uid: "due-one-off", body: boundsObject("due-one-off", []string{"VTODO", "DUE:20260310T100000Z"})},
 		{uid: "series", body: boundsObject("series", append(append([]string{}, master...), "RRULE:FREQ=DAILY;COUNT=3"),
 			override("20260311T100000Z", "20260401T100000Z", "20260401T110000Z"))},
 		{uid: "duration-series", body: boundsObject("duration-series", []string{"VEVENT", "DTSTART:20260310T100000Z", "DURATION:PT3H", "RRULE:FREQ=DAILY;COUNT=3"})},
@@ -230,7 +253,8 @@ func storedBounds(t *testing.T, pool *sql.DB) map[string][3]string {
 }
 
 // The upgrade widens the bounds of exactly the events whose master does not
-// recur but carries an override and whose stored bounds miss that master, to
+// recur but carries an override and whose stored bounds miss that master, and
+// of the recurring objects holding a task placed by its DUE alone, to
 // bounds holding every bound a write of the same body now stores, so a range
 // on the master's date finds each of them. Every other event keeps its bounds,
 // so a completed series stays out of a range long after it, and no event's
@@ -405,7 +429,8 @@ WHERE NOT t.tgisinternal
 	}
 	ended := map[string]bool{}
 	for _, c := range untouched {
-		ended[c.uid] = c.wantEnd != sentinelUntil
+		// A one-off task has no stored end, so no range leaves it out.
+		ended[c.uid] = c.wantEnd != sentinelUntil && c.uid != "due-one-off"
 	}
 	for _, event := range candidates {
 		if ended[event.UID] {

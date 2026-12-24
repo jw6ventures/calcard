@@ -155,9 +155,10 @@ func validateRecurrenceSet(scheduled []*icalNode) *calendarObjectFault {
 }
 
 // recurrenceIdentitySignature is what RFC 5545 §3.8.4.4 holds a RECURRENCE-ID
-// to share with its series' DTSTART: the value type, and whether it is a date
-// with local time. The zone a fixed time is written in is not part of it, so
-// an override may name its instance in UTC or in another zone.
+// to share with its series' start (seriesStartName): the value type, and
+// whether it is a date with local time. The zone a fixed time is written in is
+// not part of it, so an override may name its instance in UTC or in another
+// zone.
 type recurrenceIdentitySignature struct {
 	dateOnly bool
 	floating bool
@@ -165,7 +166,7 @@ type recurrenceIdentitySignature struct {
 
 // validateRecurrenceIdentities applies the RECURRENCE-ID constraints that need
 // parsed DATE values and submitted VTIMEZONE definitions. An override must
-// have the signature of the recurrence set's DTSTART, and two different
+// have the signature of the recurrence set's start, and two different
 // spellings must not resolve to the same original recurrence instance.
 func validateRecurrenceIdentities(root *icalNode, scheduled []*icalNode) *calendarObjectFault {
 	if len(scheduled) != 0 && nonStandardICalendarName(scheduled[0].name) {
@@ -187,11 +188,11 @@ func validateRecurrenceIdentities(root *icalNode, scheduled []*icalNode) *calend
 
 	reference := overrides[0]
 	if master != nil {
-		dtstart, ok := master.first("DTSTART")
+		start, ok := master.first(seriesStartName(master))
 		if !ok {
 			return invalidCalendarData()
 		}
-		reference = dtstart
+		reference = start
 	}
 	expected, valid := recurrenceSignature(reference)
 	if !valid {

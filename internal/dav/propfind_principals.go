@@ -14,7 +14,7 @@ import (
 // The collection lists the requester alone, so that a shared server does not
 // enumerate its users; another principal is answered at its own path to a
 // requester who may read it, by the decision the principal reports list it by
-// (aclPrincipalResponse), and otherwise as one that does not exist.
+// (aclPrincipalResponses), and otherwise as one that does not exist.
 func (h *DavServer) principalResponses(ctx context.Context, cleanPath, depth string, user *store.User) ([]response, error) {
 	relPath := strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix), "/")
 	principalHref := ensureCollectionHref(aclutil.PrincipalHref(user.ID))
@@ -36,14 +36,14 @@ func (h *DavServer) principalResponses(ctx context.Context, cleanPath, depth str
 	if id == user.ID {
 		return []response{principalResponse(principalHref, user, user)}, nil
 	}
-	principal, err := h.aclPrincipalResponse(ctx, user, aclutil.PrincipalHref(id))
+	principals, err := h.aclPrincipalResponses(ctx, user, []string{aclutil.PrincipalHref(id)})
 	if err != nil {
 		return nil, err
 	}
-	if len(principal.Propstat) == 0 {
+	if len(principals) != 1 || len(principals[0].Propstat) == 0 {
 		return nil, store.ErrNotFound
 	}
-	return []response{principal}, nil
+	return principals, nil
 }
 
 // principalDisplayName returns a guaranteed non-empty display name for a

@@ -653,8 +653,8 @@ func TestTransfersStoreAnIncompleteObjectAsItIs(t *testing.T) {
 			t.Fatalf("transferred %#v", backend.transfers)
 		}
 		for _, member := range backend.transfers[0].Members {
-			if member.RawICAL != legacy[member.UID] || member.ETag != member.UID+"-etag" || member.NewETag != "" {
-				t.Errorf("member %s moved as\n%s\nwith ETag %q/%q; want it as stored, with its ETag", member.UID, member.RawICAL, member.ETag, member.NewETag)
+			if member.BodyHash != store.HashCalendarBody(legacy[member.UID]) || member.ETag != member.UID+"-etag" || member.NewETag != "" {
+				t.Errorf("member %s moved with body hash %x and ETag %q/%q; want its stored body and ETag", member.UID, member.BodyHash, member.ETag, member.NewETag)
 			}
 		}
 	})

@@ -31,6 +31,31 @@ func expectDAVPathLocks(mock sqlmock.Sqlmock, want map[string]bool) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
+// expectLockCountBelowUserLimit asserts the count of userID's active locks a
+// lock creation makes, answered that the user holds none.
+func expectLockCountBelowUserLimit(mock sqlmock.Sqlmock, userID int64) {
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM locks WHERE user_id = $1 AND expires_at > clock_timestamp()`)).
+		WithArgs(userID).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+}
+
+// expectACLInsert asserts the one statement that stores an ACL of entries all
+// of ACE order 0, given by their columns.
+func expectACLInsert(mock sqlmock.Sqlmock, resourcePath string, principals []string, grants []bool, privileges []string, createdAt any) {
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at)`)).
+		WithArgs(resourcePath, pq.Array(principals), pq.Array(grants), pq.Array(privileges), pq.Array(make([]int64, len(principals))), createdAt).
+		WillReturnResult(sqlmock.NewResult(0, int64(len(principals))))
+}
+
+// firstCreatedAt matches the created_at array of an ACL insert whose first
+// entry was created at the given time.
+type firstCreatedAt time.Time
+
+func (want firstCreatedAt) Match(value driver.Value) bool {
+	array, ok := value.(string)
+	return ok && strings.HasPrefix(array, `{"`+time.Time(want).Format(time.RFC3339Nano)+`"`)
+}
+
 // expectCalendarRenameLocks asserts the start of the transaction a write
 // giving the calendar at collectionPath, which carries no name yet, the name
 // name runs in: its names read, its path and the new name's naming lock taken
@@ -1841,14 +1866,15 @@ func TestLockRepoCreateSerializesAncestorAndDescendantPaths(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(lockDescendantScopeQuery)).
 		WithArgs(`/dav/addressbooks/5/`, `/dav/addressbooks/50`).
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
+	expectLockCountBelowUserLimit(mock, 1)
 	mock.ExpectQuery(regexp.QuoteMeta(`
 INSERT INTO locks (token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp() + $8::integer * interval '1 second'))
-RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at
+RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, timeout_seconds, created_at, expires_at, owner_info
 `)).
 		WithArgs("opaquelocktoken:test", "/dav/addressbooks/5", int64(1), "exclusive", "write", "infinity", "", 3600, expiresAt).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "owner_info", "timeout_seconds", "created_at", "expires_at"}).
-			AddRow(int64(1), "opaquelocktoken:test", "/dav/addressbooks/5", int64(1), "exclusive", "write", "infinity", "", 3600, time.Now(), expiresAt))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "timeout_seconds", "created_at", "expires_at", "owner_info"}).
+			AddRow(int64(1), "opaquelocktoken:test", "/dav/addressbooks/5", int64(1), "exclusive", "write", "infinity", 3600, time.Now(), expiresAt, ""))
 	mock.ExpectCommit()
 
 	_, err = repo.Create(context.Background(), Lock{
@@ -1899,14 +1925,15 @@ func TestLockRepoCreateCanonicalizesPendingCalendarAfterSerialization(t *testing
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT lock_scope FROM locks WHERE resource_path = ANY($1) AND depth = 'infinity' AND expires_at > clock_timestamp()`)).
 		WithArgs(pq.Array([]string{"/dav/calendars", "/dav"})).
 		WillReturnRows(sqlmock.NewRows([]string{"lock_scope"}))
+	expectLockCountBelowUserLimit(mock, 4)
 	mock.ExpectQuery(regexp.QuoteMeta(`
 INSERT INTO locks (token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp() + $8::integer * interval '1 second'))
-RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, owner_info, timeout_seconds, created_at, expires_at
+RETURNING id, token, resource_path, user_id, lock_scope, lock_type, depth, timeout_seconds, created_at, expires_at, owner_info
 `)).
 		WithArgs("opaquelocktoken:late", canonicalPath, int64(4), "exclusive", "write", "0", "", 3600, expiresAt).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "owner_info", "timeout_seconds", "created_at", "expires_at"}).
-			AddRow(int64(9), "opaquelocktoken:late", canonicalPath, int64(4), "exclusive", "write", "0", "", 3600, time.Now(), expiresAt))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "timeout_seconds", "created_at", "expires_at", "owner_info"}).
+			AddRow(int64(9), "opaquelocktoken:late", canonicalPath, int64(4), "exclusive", "write", "0", 3600, time.Now(), expiresAt, ""))
 	mock.ExpectCommit()
 
 	created, err := repo.Create(context.Background(), Lock{
@@ -2092,15 +2119,15 @@ func TestLockRefreshTakesThePathLocksAndRequiresTheLockTokensItsIfHeaderHeldThro
 	requirement := NewLockTokenRequirement("/dav/addressbooks/6/card", []string{held})
 	expiry := time.Now().Add(2 * time.Hour)
 	selectPath := regexp.QuoteMeta(`SELECT resource_path FROM locks WHERE token=$1 AND expires_at > clock_timestamp()`)
-	update := regexp.QuoteMeta(`UPDATE locks SET timeout_seconds=$1, expires_at=COALESCE($2::timestamptz, clock_timestamp() + $1::integer * interval '1 second') WHERE token=$3 AND resource_path=$4 AND expires_at > clock_timestamp() RETURNING ` + lockColumns)
+	update := regexp.QuoteMeta(`UPDATE locks SET timeout_seconds=$1, expires_at=COALESCE($2::timestamptz, clock_timestamp() + $1::integer * interval '1 second') WHERE token=$3 AND resource_path=$4 AND expires_at > clock_timestamp() RETURNING ` + lockColumnsWithOwner)
 	lockRead := regexp.QuoteMeta(`SELECT token, resource_path, user_id, depth, expires_at FROM locks WHERE resource_path = ANY($1) AND expires_at > clock_timestamp() ORDER BY created_at`)
 	lockColumnsRead := []string{"token", "resource_path", "user_id", "depth", "expires_at"}
 	expectLockAt := func(mock sqlmock.Sqlmock, resourcePath string) {
 		mock.ExpectQuery(selectPath).WithArgs(token).WillReturnRows(sqlmock.NewRows([]string{"resource_path"}).AddRow(resourcePath))
 	}
 	refreshedRow := func(resourcePath string) *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "owner_info", "timeout_seconds", "created_at", "expires_at"}).
-			AddRow(int64(1), token, resourcePath, int64(1), "shared", "write", "0", "", 7200, time.Now(), expiry)
+		return sqlmock.NewRows([]string{"id", "token", "resource_path", "user_id", "lock_scope", "lock_type", "depth", "timeout_seconds", "created_at", "expires_at", "owner_info"}).
+			AddRow(int64(1), token, resourcePath, int64(1), "shared", "write", "0", 7200, time.Now(), expiry, "")
 	}
 	withRequirement := map[string]bool{
 		"/dav": false, "/dav/calendars": false, "/dav/calendars/5": true, "/dav/calendars/5/event": true,
@@ -2440,12 +2467,8 @@ func TestACLRepoSetACLPreservesCreatedAtForUnchangedEntries(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM acl_entries WHERE resource_path = $1`)).
 		WithArgs(resourcePath).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at) VALUES ($1, $2, $3, $4, $5, $6)`)).
-		WithArgs(resourcePath, "/dav/principals/2/", true, "read", 0, createdAt).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at) VALUES ($1, $2, $3, $4, $5, $6)`)).
-		WithArgs(resourcePath, "/dav/principals/2/", true, "write", 0, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectACLInsert(mock, resourcePath, []string{"/dav/principals/2/", "/dav/principals/2/"}, []bool{true, true}, []string{"read", "write"},
+		firstCreatedAt(createdAt))
 	expectCollectionRowLock(mock, "calendars", 1)
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('calcard.defer_calendar_ctag', $1::bigint::text, true)`)).
 		WithArgs(int64(1)).
@@ -2498,9 +2521,7 @@ func TestACLRepoSetACLTouchesOnlyAffectedCalendarObjectSyncState(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM acl_entries WHERE resource_path = $1`)).
 		WithArgs(resourcePath).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO acl_entries (resource_path, principal_href, is_grant, privilege, ace_order, created_at) VALUES ($1, $2, $3, $4, $5, $6)`)).
-		WithArgs(resourcePath, "/dav/principals/2/", false, "read", 0, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(1, 1))
+	expectACLInsert(mock, resourcePath, []string{"/dav/principals/2/"}, []bool{false}, []string{"read"}, sqlmock.AnyArg())
 	expectCollectionRowLock(mock, "calendars", 1)
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('calcard.defer_calendar_ctag', $1::bigint::text, true)`)).
 		WithArgs(int64(1)).

@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -24,65 +25,99 @@ type memberNameCacheKey struct {
 // name is a URL's legacyMemberName answers at that URL while no member has the
 // URL's own name: meeting answers at meeting.2026.
 func (h *DavServer) resolveMemberName(ctx context.Context, domain davPathDomain, collectionID int64, segment string) (string, error) {
-	name := memberNameFromSegment(segment, domain)
-	legacy := legacyMemberName(segment)
-	if legacy == name || legacy == "" || collectionID == birthdayCalendarID || h.store == nil {
-		return name, nil
-	}
-	key := memberNameCacheKey{domain: domain, collectionID: collectionID, segment: segment}
-	state := davRequestStateFromContext(ctx)
-	if cached, ok := state.memberName(key); ok {
-		return cached, nil
-	}
-	resolved, err := h.chooseMemberName(ctx, domain, collectionID, name, legacy)
+	names, err := h.resolveMemberNames(ctx, domain, collectionID, []string{segment})
 	if err != nil {
 		return "", err
 	}
-	state.putMemberName(key, resolved)
-	return resolved, nil
+	return names[segment], nil
 }
 
-// chooseMemberName is the first of name and legacy that a member of
-// collectionID is stored under, or name when neither is. Only whether each
-// exists is read, in one metadata read without the members' bodies: a URL
-// resolved for a getetag-only REPORT must not cost a body read.
-func (h *DavServer) chooseMemberName(ctx context.Context, domain davPathDomain, collectionID int64, name, legacy string) (string, error) {
-	// A legacy reading of the segment that has no path of its own is no
-	// member the URL can name: a/..b never answers for the member a/.
-	candidates := make([]string, 0, 2)
-	for _, candidate := range []string{name, legacy} {
-		if addressableMemberName(candidate) {
-			candidates = append(candidates, candidate)
+// resolveMemberNames is resolveMemberName for each of segments, keyed by
+// segment. Every name the segments leave in question is looked up in one read,
+// so a multiget of thousands of hrefs costs one round trip here, not one each.
+func (h *DavServer) resolveMemberNames(ctx context.Context, domain davPathDomain, collectionID int64, segments []string) (map[string]string, error) {
+	names := make(map[string]string, len(segments))
+	state := davRequestStateFromContext(ctx)
+	var undecided, candidates []string
+	for _, segment := range segments {
+		if _, seen := names[segment]; seen {
+			continue
 		}
+		name := memberNameFromSegment(segment, domain)
+		names[segment] = name
+		legacy := legacyMemberName(segment)
+		if legacy == name || legacy == "" || collectionID == birthdayCalendarID || h.store == nil {
+			continue
+		}
+		if cached, ok := state.memberName(memberNameCacheKey{domain: domain, collectionID: collectionID, segment: segment}); ok {
+			names[segment] = cached
+			continue
+		}
+		undecided = append(undecided, segment)
+		candidates = append(candidates, name, legacy)
 	}
-	if len(candidates) == 0 {
-		return name, nil
+	stored, err := h.storedMemberNames(ctx, domain, collectionID, candidates)
+	if err != nil {
+		return nil, err
 	}
-	stored := make(map[string]struct{}, len(candidates))
+	for _, segment := range undecided {
+		if _, ok := stored[names[segment]]; !ok {
+			legacy := legacyMemberName(segment)
+			if _, ok := stored[legacy]; ok {
+				names[segment] = legacy
+			}
+		}
+		state.putMemberName(memberNameCacheKey{domain: domain, collectionID: collectionID, segment: segment}, names[segment])
+	}
+	return names, nil
+}
+
+// addressableMemberNames are those of names a member can answer at. A legacy
+// reading of a segment that has no path of its own is no member the URL can
+// name: a/..b never answers for the member a/.
+func addressableMemberNames(names ...string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return !addressableMemberName(name) })
+}
+
+// memberNameCandidates are the stored names a member answering at segment can
+// have, as resolveMemberName tries them.
+func memberNameCandidates(segment string, domain davPathDomain) []string {
+	name, legacy := memberNameFromSegment(segment, domain), legacyMemberName(segment)
+	if legacy == name || legacy == "" {
+		return addressableMemberNames(name)
+	}
+	return addressableMemberNames(name, legacy)
+}
+
+// storedMemberNames is the subset of candidates that members of collectionID
+// are stored under. Only whether each exists is read, in one metadata read
+// without the members' bodies: a URL resolved for a getetag-only REPORT must
+// not cost a body read.
+func (h *DavServer) storedMemberNames(ctx context.Context, domain davPathDomain, collectionID int64, candidates []string) (map[string]struct{}, error) {
+	addressable := addressableMemberNames(slices.Clone(candidates)...)
+	if len(addressable) == 0 {
+		return nil, nil
+	}
+	stored := make(map[string]struct{}, len(addressable))
 	switch {
 	case domain == davPathCalendar && h.store.Events != nil:
-		events, err := h.store.Events.ListMetadataByResourceNames(ctx, collectionID, candidates)
+		events, err := h.store.Events.ListMetadataByResourceNames(ctx, collectionID, addressable)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for i := range events {
 			stored[eventResourceName(events[i])] = struct{}{}
 		}
 	case domain == davPathAddressBook && h.store.Contacts != nil:
-		contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, collectionID, candidates)
+		contacts, err := h.store.Contacts.ListMetadataByResourceNames(ctx, collectionID, addressable)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for i := range contacts {
 			stored[contactResourceName(contacts[i])] = struct{}{}
 		}
 	}
-	for _, candidate := range candidates {
-		if _, ok := stored[candidate]; ok {
-			return candidate, nil
-		}
-	}
-	return name, nil
+	return stored, nil
 }
 
 // invalidateRequestResolution drops what the request has read and resolved --

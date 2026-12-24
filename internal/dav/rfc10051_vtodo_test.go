@@ -32,7 +32,7 @@ func TestTodoWithOnlyADurationIsStoredVerbatim(t *testing.T) {
 
 // RFC 5545 does not require a VTODO to carry DTSTART, and task applications in
 // the tasks.org and OpenTasks line write recurring tasks anchored on DUE alone,
-// ending by COUNT or by UNTIL. Both are stored as sent.
+// ending by COUNT or by UNTIL. Both are stored as sent, and recur from the DUE.
 func TestRecurringTodoWithoutDTSTARTIsStoredWhateverEndsIt(t *testing.T) {
 	for _, rule := range []string{"RRULE:FREQ=WEEKLY;COUNT=3", "RRULE:FREQ=WEEKLY;UNTIL=20260301T000000Z"} {
 		t.Run(rule, func(t *testing.T) {
@@ -40,6 +40,21 @@ func TestRecurringTodoWithoutDTSTARTIsStoredWhateverEndsIt(t *testing.T) {
 			h, repo := writableCalendarServer()
 			rr := mustPutCalendarObject(t, h, "due-series.ics", body)
 			assertStoredVerbatim(t, rr, repo, "due-series", body)
+
+			// Each occurrence falls due a week after the last, and none
+			// falls due between them or once the rule has ended.
+			for day, want := range map[string]bool{"05": true, "06": false, "12": true, "19": true} {
+				assertDueSeriesMatches(t, h, todoTimeRangeFilter("202601"+day+"T000000Z", "202601"+day+"T235959Z"), want)
+			}
+			assertDueSeriesMatches(t, h, todoTimeRangeFilter("20260302T000000Z", "20260401T000000Z"), false)
+
+			want := []string{
+				"RECURRENCE-ID:20260112T170000Z DUE:20260112T170000Z",
+				"RECURRENCE-ID:20260119T170000Z DUE:20260119T170000Z",
+			}
+			if got := expandedTodoDates(t, body, "20260106T000000Z", "20260120T000000Z"); !slices.Equal(got, want) {
+				t.Errorf("expanded to %v, want %v", got, want)
+			}
 		})
 	}
 }

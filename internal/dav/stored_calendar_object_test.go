@@ -337,7 +337,7 @@ func TestStoredObjectWithAMalformedParameterIsServedAndTransferred(t *testing.T)
 				t.Fatalf("%s = %d, want 201: %s", method, rr.Code, rr.Body.String())
 			}
 			if len(backend.transfers) != 1 || len(backend.transfers[0].Members) != 1 ||
-				backend.transfers[0].Members[0].RawICAL != legacyMalformedParameter {
+				backend.transfers[0].Members[0].BodyHash != store.HashCalendarBody(legacyMalformedParameter) {
 				t.Fatalf("%s transferred %#v, want the member as stored", method, backend.transfers)
 			}
 		})

@@ -94,7 +94,7 @@ type propfindBuild struct {
 func (h *DavServer) newPropfindBuild(r *http.Request, user *store.User, req *propfindRequest, budget propfindBudget) *propfindBuild {
 	b := &propfindBuild{h: h, r: r, user: user, req: req, mask: decorationMaskFor(req), budget: budget}
 	if budget != nil {
-		b.mask.deadBudget = budget.bytes()
+		b.mask.budget = budget.bytes()
 	}
 	return b
 }

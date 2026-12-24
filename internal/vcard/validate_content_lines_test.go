@@ -80,3 +80,68 @@ func TestValidateAcceptsAnEmptyFormattedName(t *testing.T) {
 		t.Fatalf("Validate() without any FN error = %v, want ErrMissingFN", err)
 	}
 }
+
+// The refusal names the line, for whoever has to fix the card, but it is
+// logged, so it quotes only what reads as a property name.
+func TestValidateSubmittedDescribesTheRefusedLine(t *testing.T) {
+	const prefix = "VCARD contains a line that is not a content line: "
+	tests := []struct {
+		name string
+		line string
+		want string
+	}{
+		{name: "slash in a name", line: "X-messaging/aim-All:joe", want: `unfolded line 5, property name "X-messaging/aim-All"`},
+		{name: "parameters left out", line: "X-a/b;TYPE=secret:joe", want: `unfolded line 5, property name "X-a/b"`},
+		{name: "space before the colon", line: "X-LEGACY :joe", want: `unfolded line 5, property name "X-LEGACY "`},
+		{name: "control character", line: "X-a\x1bb:joe", want: "unfolded line 5"},
+		{name: "email address fragment", line: "joe@example.com:x", want: "unfolded line 5"},
+		{name: "phone number fragment", line: "+15551234567:x", want: "unfolded line 5"},
+		{name: "digits fragment", line: "555/1234:x", want: "unfolded line 5"},
+		{name: "list fragment", line: "a,b:x", want: "unfolded line 5"},
+		{name: "no colon", line: "secret", want: "unfolded line 5"},
+		{name: "empty name", line: ":secret", want: "unfolded line 5"},
+		{name: "prose fragment", line: "call the secret number at 5:30", want: "unfolded line 5"},
+		{name: "quoted-printable fragment", line: "=73ecret:x", want: "unfolded line 5"},
+		{name: "overlong name", line: strings.Repeat("s/", 40) + ":x", want: "unfolded line 5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateSubmitted(cardWithLines("3.0", "UID:u", "FN:x", tt.line, "also not a content line"), true)
+			if err == nil || err.Error() != prefix+tt.want {
+				t.Fatalf("ValidateSubmitted() error = %v, want %q", err, prefix+tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateReplacementAcceptsOnlyTheStoredNonContentLines(t *testing.T) {
+	stored := []StoredLine{
+		{Text: "UID:u", Served: "UID:u"},
+		{Text: "X-a/b:joe", Served: "X-a/b:joe"},
+		{Text: "line two", Served: "line two"},
+		{Text: "X-c/d;HOME:joe", Served: "X-c/d;TYPE=HOME:joe"},
+	}
+	for _, form := range []string{"X-c/d;HOME:joe", "X-c/d;TYPE=HOME:joe"} {
+		if err := ValidateReplacement(cardWithLines("4.0", "UID:u", "FN:x", form), stored, true); err != nil {
+			t.Errorf("ValidateReplacement() refused %q: %v", form, err)
+		}
+	}
+	if err := ValidateReplacement(cardWithLines("3.0", "UID:u", "FN:y", "line two", "X-a/b:joe "), stored, true); err != nil {
+		t.Errorf("ValidateReplacement() refused the stored card's own lines: %v", err)
+	}
+	for name, lines := range map[string][]string{
+		"changed value": {"UID:u", "FN:x", "X-a/b:ann"},
+		"changed case":  {"UID:u", "FN:x", "X-A/b:joe"},
+		"repeated line": {"UID:u", "FN:x", "X-a/b:joe", "X-a/b:joe"},
+		"both forms":    {"UID:u", "FN:x", "X-c/d;HOME:joe", "X-c/d;TYPE=HOME:joe"},
+		"both reversed": {"UID:u", "FN:x", "X-c/d;TYPE=HOME:joe", "X-c/d;HOME:joe"},
+	} {
+		err := ValidateReplacement(cardWithLines("3.0", lines...), stored, true)
+		if !errors.Is(err, ErrNonContentLine) || !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: ValidateReplacement() error = %v, want ErrNonContentLine", name, err)
+		}
+	}
+	if err := ValidateReplacement(cardWithLines("3.0", "UID:u", "X-a/b:joe"), stored, true); !errors.Is(err, ErrMissingFN) {
+		t.Errorf("ValidateReplacement() without FN = %v, want ErrMissingFN", err)
+	}
+}

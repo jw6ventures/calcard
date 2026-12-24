@@ -539,7 +539,9 @@ func TestLoadDefaultsConnectTimeoutWithoutOverridingTheOperator(t *testing.T) {
 }
 
 // The default is prepended to a keyword/value DSN on the strength of lib/pq
-// letting a later keyword override an earlier one; this pins that behavior.
+// letting a later keyword override an earlier one, and to a URL query whose own
+// connect_timeout is empty on the strength of lib/pq reading only the first
+// value of a repeated key; this pins both behaviors.
 func TestDefaultConnectTimeoutYieldsToTheOperatorsInLibPQ(t *testing.T) {
 	t.Setenv("PGCONNECT_TIMEOUT", "")
 	os.Unsetenv("PGCONNECT_TIMEOUT")
@@ -552,15 +554,31 @@ func TestDefaultConnectTimeoutYieldsToTheOperatorsInLibPQ(t *testing.T) {
 		{dsn: "host=db connect_timeout='0'", want: 0},
 		{dsn: "postgres://u:p@db/app?sslmode=disable", want: 5 * time.Second},
 		{dsn: "postgres://u:p@db/app?connect_timeout=30", want: 30 * time.Second},
+		{dsn: "postgres://u:p@db/app?connect_timeout=7#fragment", want: 7 * time.Second},
+		{dsn: "postgres://u:p@db/app?connect_timeout=0", want: 0},
+		{dsn: "postgres://u:p@db/app?connect_timeout=0#fragment", want: 0},
+		{dsn: "postgres://u:p@db/app?connect_timeout=", want: 5 * time.Second},
+		{dsn: "postgres://u:p@db/app?connect_timeout", want: 5 * time.Second},
+		{dsn: "postgres://u:p@db/app?connect%5Ftimeout=&sslmode=disable", want: 5 * time.Second},
+		{dsn: "postgres://u:p@db/app#fragment", want: 5 * time.Second},
+		{dsn: "postgres://u:p@db/app?#fragment", want: 5 * time.Second},
+		{dsn: "postgres://u:p@db/app?sslmode=disable#fragment?connect_timeout=30", want: 5 * time.Second},
+		{dsn: "postgresql://u:p@db/app?connect_timeout=#fragment", want: 5 * time.Second},
 	}
 	for _, tt := range tests {
-		pqCfg, err := pq.NewConfig(withDefaultConnectTimeout(tt.dsn, 5*time.Second))
-		if err != nil {
-			t.Fatalf("pq.NewConfig(%q) error = %v", tt.dsn, err)
-		}
-		if pqCfg.ConnectTimeout != tt.want {
-			t.Fatalf("%q: ConnectTimeout = %s, want %s", tt.dsn, pqCfg.ConnectTimeout, tt.want)
-		}
+		t.Run(tt.dsn, func(t *testing.T) {
+			dsn, err := WithDefaultBinaryParameters(withDefaultConnectTimeout(tt.dsn, 5*time.Second))
+			if err != nil {
+				t.Fatalf("WithDefaultBinaryParameters() error = %v", err)
+			}
+			pqCfg, err := pq.NewConfig(dsn)
+			if err != nil {
+				t.Fatalf("pq.NewConfig(%q) error = %v", dsn, err)
+			}
+			if pqCfg.ConnectTimeout != tt.want {
+				t.Fatalf("ConnectTimeout = %s, want %s", pqCfg.ConnectTimeout, tt.want)
+			}
+		})
 	}
 }
 

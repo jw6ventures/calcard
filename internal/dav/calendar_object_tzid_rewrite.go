@@ -33,8 +33,9 @@ var tzidRewrittenProperties = nameSet("DTSTART", "DTEND", "DUE", "RECURRENCE-ID"
 // It is one linear pass over lines, the logical lines logicalLineOffsets
 // already split raw into, reading only the property lines named above and
 // rewriting a whole logical line at once so a fold never has to be
-// re-written in place.
-func tzidRewriteEdits(raw string, lines []string, offsets []int, root *icalNode) (trims, utcRewrites []bodyEdit) {
+// re-written in place. The lines dateEnds, as oneDayDateEnds returns it, holds
+// are left to oneDayDateEndEdits, which drops their TZID too.
+func tzidRewriteEdits(raw string, lines []string, offsets []int, root *icalNode, dateEnds map[int]string) (trims, utcRewrites []bodyEdit) {
 	held := heldUTCTZIDs(root)
 	depth := 0
 	timezoneDepth := 0 // 0 outside every VTIMEZONE, else the depth it was opened at.
@@ -58,6 +59,9 @@ func tzidRewriteEdits(raw string, lines []string, offsets []int, root *icalNode)
 			// definition, and ical4j ignores a TZID there, so nothing is
 			// rewritten.
 		default:
+			if _, isDateEnd := dateEnds[i]; isDateEnd {
+				continue
+			}
 			if edit, isUTCRewrite, ok := tzidRewriteLineEdit(raw, line, offsets[i], offsets[i+1], held); ok {
 				if isUTCRewrite {
 					utcRewrites = append(utcRewrites, edit)

@@ -154,8 +154,9 @@ func (h *DavServer) resourceAllowedMethods(ctx context.Context, cleanPath string
 // an address book user can see. A numeric segment names the book with that
 // ID, which counts only when user may read it, so a book that is someone
 // else's answers as a missing one does. A name names the one of user's books
-// that holds it; "." and "..", which no book may take, name none. Without a
-// user nothing can be resolved.
+// that holds it, or whose name MKCOL would take there (errTrimmedNameTaken);
+// "." and "..", which no book may take, name none. Without a user nothing can
+// be resolved.
 func (h *DavServer) addressBookPathMapped(ctx context.Context, user *store.User, cleanPath string) (bool, error) {
 	segment := strings.TrimSpace(path.Base(cleanPath))
 	if user == nil || isDotSegment(segment) {
@@ -172,6 +173,9 @@ func (h *DavServer) addressBookPathMapped(ctx context.Context, user *store.User,
 		return false, err
 	}
 	canonicalPath, err := h.canonicalDAVPath(ctx, user, cleanPath)
+	if errors.Is(err, errTrimmedNameTaken) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}

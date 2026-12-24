@@ -85,6 +85,15 @@ ORDER BY COALESCE(NULLIF(full_name, ''), primary_email), primary_email`
 	return queryMembers(ctx, r.pool, q, scanUser, args...)
 }
 
+func (r *userRepo) ListByIDs(ctx context.Context, ids []int64) ([]User, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	const q = `SELECT id, oauth_subject, primary_email, full_name, first_name, created_at, last_login_at, onboarding_completed_at, week_start FROM users WHERE id = ANY($1)`
+	defer observeDB(ctx, "users.list_by_ids")()
+	return queryMembers(ctx, r.pool, q, scanUser, pq.Array(ids))
+}
+
 func scanUser(scan rowScanner) (User, error) {
 	var u User
 	err := scan(&u.ID, &u.OAuthSubject, &u.PrimaryEmail, &u.FullName, &u.FirstName, &u.CreatedAt, &u.LastLoginAt, &u.OnboardingCompletedAt, &u.WeekStart)

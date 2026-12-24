@@ -285,6 +285,8 @@ CREATE TABLE IF NOT EXISTS locks (
 );
 CREATE INDEX IF NOT EXISTS idx_locks_resource ON locks(resource_path);
 CREATE INDEX IF NOT EXISTS idx_locks_expires ON locks(expires_at);
+-- Serves the count of one user's active locks each LOCK takes.
+CREATE INDEX IF NOT EXISTS idx_locks_user ON locks(user_id, expires_at);
 -- Serves the scans for every lock beneath a collection, a LIKE on the path
 -- prefix, whatever the database's collation: text_pattern_ops compares
 -- byte-wise, which a prefix LIKE needs and the default btree does not give
@@ -429,9 +431,6 @@ CREATE TABLE IF NOT EXISTS dav_dead_properties (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (resource_path, namespace_uri, local_name)
 );
-
-CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource
-    ON dav_dead_properties (resource_path);
 
 CREATE INDEX IF NOT EXISTS idx_acl_resource_principal
     ON acl_entries (resource_path, principal_href);

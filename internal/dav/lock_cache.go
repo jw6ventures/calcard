@@ -21,25 +21,30 @@ import (
 // store.Locks.ListByResources returns for it. It answers only for the paths it
 // has read; any other path is read from the store.
 type lockBatchIndex struct {
-	mu      sync.Mutex
-	byPath  map[string][]store.Lock
-	fetched map[string]struct{}
+	mu     sync.Mutex
+	byPath map[string][]store.Lock
+	// fetched holds the paths read, true for those read with their locks'
+	// OwnerInfo, which only DAV:lockdiscovery needs.
+	fetched map[string]bool
 	stale   bool
 }
 
-// newLockBatchIndex indexes locks, the result of reading the locks at paths.
-func newLockBatchIndex(paths []string, locks []store.Lock) *lockBatchIndex {
-	idx := &lockBatchIndex{byPath: make(map[string][]store.Lock), fetched: make(map[string]struct{})}
-	idx.add(paths, locks)
+// newLockBatchIndex indexes locks, the result of reading the locks at paths,
+// with their OwnerInfo when withOwners is set.
+func newLockBatchIndex(paths []string, locks []store.Lock, withOwners bool) *lockBatchIndex {
+	idx := &lockBatchIndex{byPath: make(map[string][]store.Lock), fetched: make(map[string]bool)}
+	idx.add(paths, locks, withOwners)
 	return idx
 }
 
-// add records locks as the locks read at paths.
-func (idx *lockBatchIndex) add(paths []string, locks []store.Lock) {
+// add records locks as the locks read at paths, in place of those an earlier
+// read without owners found there.
+func (idx *lockBatchIndex) add(paths []string, locks []store.Lock, withOwners bool) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	for _, p := range paths {
-		idx.fetched[p] = struct{}{}
+		idx.fetched[p] = withOwners
+		delete(idx.byPath, p)
 	}
 	for i := range locks {
 		key := cleanDAVPath(locks[i].ResourcePath)
@@ -47,13 +52,14 @@ func (idx *lockBatchIndex) add(paths []string, locks []store.Lock) {
 	}
 }
 
-// unfetched lists the paths among paths the index has not read.
-func (idx *lockBatchIndex) unfetched(paths []string) []string {
+// unfetched lists the paths among paths the index has not read, or, when
+// withOwners is set, has read without their locks' OwnerInfo.
+func (idx *lockBatchIndex) unfetched(paths []string, withOwners bool) []string {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	var missing []string
 	for _, p := range paths {
-		if _, ok := idx.fetched[p]; !ok {
+		if hasOwners, read := idx.fetched[p]; !read || (withOwners && !hasOwners) {
 			missing = append(missing, p)
 		}
 	}

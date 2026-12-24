@@ -171,7 +171,11 @@ func exactCardMatches(t *testing.T, filterXML string, cards []store.Contact, hre
 	}
 	var hrefs []string
 	for _, card := range cards {
-		if contactMatchesCardFilter(card, filter) {
+		matched, err := contactMatchesCardFilter(t.Context(), card, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if matched {
 			hrefs = append(hrefs, href(card))
 		}
 	}
@@ -254,8 +258,8 @@ func TestPropFilterCombinesEveryTextMatch(t *testing.T) {
 		for _, matches := range []string{tc.first + tc.second, tc.second + tc.first} {
 			filterXML := `<C:filter><C:prop-filter name="FN" test="` + tc.test + `">` + matches + `</C:prop-filter></C:filter>`
 			filter := decodePrefilterFilter(t, filterXML)
-			if got := contactMatchesCardFilter(card, filter); got != tc.matches {
-				t.Errorf("%s matches = %t, want %t", filterXML, got, tc.matches)
+			if got, err := contactMatchesCardFilter(t.Context(), card, filter); err != nil || got != tc.matches {
+				t.Errorf("%s matches = %t, %v, want %t", filterXML, got, err, tc.matches)
 			}
 			if terms, ok := cardFilterBodyTerms(filter); ok != tc.prefilters {
 				t.Errorf("%s pre-filters by %q, %t, want %t", filterXML, terms, ok, tc.prefilters)

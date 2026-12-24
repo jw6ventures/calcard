@@ -15,8 +15,8 @@ import (
 // carry names and continuations the grammar refuses. The structured edit keeps
 // it editable: the server keeps every line the edit does not own, and refusing
 // the card would strand the contact. A card written whole, by the raw-vCard
-// API or an import, is a submission, held to the grammar a CardDAV PUT is: a
-// card the server accepted there could never be PUT back by a client.
+// API or an import, is a submission held to the grammar; only a CardDAV PUT
+// makes an exception, for lines the card it replaces already holds.
 var storedCardsWithOddLines = map[string]string{
 	"underscore x-name":  "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Old\r\nN:Old;;;;\r\nX-CUSTOM_FIELD:kept\r\nEND:VCARD\r\n",
 	"underscore group":   "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Old\r\nN:Old;;;;\r\nitem_1.X-ABLABEL:kept\r\nEND:VCARD\r\n",

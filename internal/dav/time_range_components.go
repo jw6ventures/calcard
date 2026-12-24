@@ -47,6 +47,7 @@ func (m calendarTimeRangeMatcher) eventEnd(node *icalNode, dtstart icalTimeValue
 	extent.Duration, extent.HasDuration = componentDuration(node, "DURATION")
 	if node.name == "VEVENT" && node.count("RECURRENCE-ID") > 0 && node.count("DTEND") == 0 && node.count("DURATION") == 0 {
 		if master := m.seriesMaster(node); master != nil {
+			master = m.timingComponent(master)
 			if start, ok := m.dateValue(master, "DTSTART", noShift); ok {
 				extent.InheritSeriesLength(start.isDate, m.occurrenceWindow(master, start))
 			}
@@ -73,6 +74,17 @@ func (m calendarTimeRangeMatcher) eventOccurrenceEnd(node *icalNode, dtstart ica
 	})
 }
 
+// startPlusDuration is the DTEND or DUE that a component starting at dtstart
+// and writing a DURATION has in effect. RFC 5545 §3.8.2.5 has a DURATION
+// beside a DATE count days, and one counting hours is read as the days it
+// reaches into, as an event's extent and a recurrence set's length are.
+func (m calendarTimeRangeMatcher) startPlusDuration(dtstart icalTimeValue, duration time.Duration) time.Time {
+	if dtstart.isDate {
+		return m.dateMidnight(dtstart, dtstart.date.AddDate(0, 0, ical.DurationDays(duration)))
+	}
+	return dtstart.instant.Add(duration)
+}
+
 // periodInTimeRange reports whether a period intersects [start, end). The
 // DTEND row of the §9.9 VEVENT table (start < DTEND AND end > DTSTART) was
 // written for events that occupy time, and read literally it would place a
@@ -94,13 +106,7 @@ func (m calendarTimeRangeMatcher) todoInTimeRange(node *icalNode, start, end tim
 	due, hasDue := m.dateValue(node, "DUE", shift)
 
 	if hasStart && hasDuration && !hasDue {
-		effectiveDue := dtstart.instant.Add(duration)
-		if dtstart.isDate {
-			// RFC 5545 §3.8.2.5 has a DURATION beside a DATE count days, and
-			// one counting hours is read as the days it reaches into, as an
-			// event's is and the task's recurrence set is.
-			effectiveDue = m.dateMidnight(dtstart, dtstart.date.AddDate(0, 0, ical.DurationDays(duration)))
-		}
+		effectiveDue := m.startPlusDuration(dtstart, duration)
 		return !start.After(effectiveDue) && (end.After(dtstart.instant) || !end.Before(effectiveDue))
 	}
 	if hasStart && !hasDuration && hasDue {

@@ -41,6 +41,14 @@ func TestConservativeRecurrenceBounds(t *testing.T) {
 			wantUntilUnknown: true,
 		},
 		{
+			name:             "todo placed by its due alone starts before its rdate",
+			raw:              "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nDUE:20260601T170000Z\r\nRDATE:20260615T170000Z\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+			wantRecurring:    true,
+			wantStart:        "2026-06-15T17:00:00Z",
+			wantStartUnknown: true,
+			wantUntilUnknown: true,
+		},
+		{
 			name:             "invalid rdate makes both bounds unknown",
 			raw:              "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRDATE:not-a-date\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
 			wantRecurring:    true,

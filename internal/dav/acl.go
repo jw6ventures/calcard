@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -40,7 +41,7 @@ func (h *DavServer) acl(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req aclRequest
-	if err := safeUnmarshalXML(body, &req); err != nil || modelledUnknown(req.Unknown) {
+	if err := safeUnmarshalXML(body, &req); err != nil || modelledUnknown(req.Unknown) || checkXMLPrefixes(body) != nil {
 		http.Error(w, "invalid ACL request", http.StatusBadRequest)
 		return
 	}
@@ -217,21 +218,31 @@ var (
 	errRecognizedPrincipal = aclCondition(conditionRecognizedPrincipal)
 )
 
+// aclEntryIdentity is what an ACL entry decides, its position apart.
+type aclEntryIdentity struct {
+	principalHref string
+	isGrant       bool
+	privilege     string
+}
+
 // aclRequestEntries turns the ACEs of an ACL request on canonicalPath into the
 // entries that replace its ACL, in ACE order, or the fault that refuses the
-// whole request: an ACL either applies entirely or not at all.
+// whole request: an ACL either applies entirely or not at all. An entry equal
+// to an earlier one but for its position is left out: the first entry that
+// matches decides, so a repeat never does.
 func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonicalPath, ownerPrincipal string) ([]store.ACLEntry, *aclFault, error) {
+	principals, err := h.newACLPrincipalResolver(r, req)
+	if err != nil {
+		return nil, nil, err
+	}
 	var entries []store.ACLEntry
+	seen := make(map[aclEntryIdentity]struct{})
 	for acePosition, a := range req.ACE {
 		if err := validateACE(a); err != nil {
 			return nil, errInvalidACLRequest, nil
 		}
 		if len(a.Protected) != 0 {
-			unchanged, err := h.isUnchangedProtectedOwnerACE(r, a, ownerPrincipal)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !unchanged {
+			if !principals.isUnchangedProtectedOwnerACE(a, ownerPrincipal) {
 				return nil, aclCondition(conditionNoProtectedACEConflict), nil
 			}
 			// A read-modify-write client sends the protected ACE back as it
@@ -244,7 +255,7 @@ func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonical
 		if len(a.Invert) != 0 {
 			return nil, aclCondition("no-invert"), nil
 		}
-		principalHref, fault, err := h.resolveACLPrincipal(r, a.Principal[0])
+		principalHref, fault, err := principals.resolve(a.Principal[0])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -267,6 +278,14 @@ func (h *DavServer) aclRequestEntries(r *http.Request, req aclRequest, canonical
 			return nil, errAllowedPrincipal, nil
 		}
 		for _, name := range names {
+			identity := aclEntryIdentity{principalHref: principalHref, isGrant: isGrant, privilege: name}
+			if _, repeated := seen[identity]; repeated {
+				continue
+			}
+			if len(entries) == maxACLEntries {
+				return nil, aclCondition(conditionLimitedNumberOfACEs), nil
+			}
+			seen[identity] = struct{}{}
 			entries = append(entries, store.ACLEntry{
 				ResourcePath:  canonicalPath,
 				PrincipalHref: principalHref,
@@ -320,19 +339,16 @@ func grantsACLReadToEveryone(principal string, names []string) bool {
 // isUnchangedProtectedOwnerACE reports whether a, an ACE marked protected, is
 // the protected owner ACE as DAV:acl reports it: the owner's href granted
 // DAV:all, neither inverted nor inherited.
-func (h *DavServer) isUnchangedProtectedOwnerACE(r *http.Request, a ace, ownerPrincipal string) (bool, error) {
+func (p *aclPrincipalResolver) isUnchangedProtectedOwnerACE(a ace, ownerPrincipal string) bool {
 	if ownerPrincipal == "" || len(a.Principal) != 1 || len(a.Principal[0].Href) != 1 || len(a.Grant) != 1 || len(a.Inherited) != 0 {
-		return false, nil
+		return false
 	}
 	names, fault := aceRequestPrivilegeNames(a.Grant[0].Privileges)
 	if fault != nil || !slices.Equal(names, []string{"all"}) {
-		return false, nil
+		return false
 	}
-	principalHref, fault, err := h.resolveACLPrincipalHref(r, a.Principal[0].Href[0])
-	if err != nil || fault != nil {
-		return false, err
-	}
-	return acl.NormalizePrincipalHref(principalHref) == acl.NormalizePrincipalHref(ownerPrincipal), nil
+	principalHref, fault := p.resolveHref(a.Principal[0].Href[0])
+	return fault == nil && acl.NormalizePrincipalHref(principalHref) == acl.NormalizePrincipalHref(ownerPrincipal)
 }
 
 // errACLCollectionChanged reports that a retried ACL request's collection
@@ -346,6 +362,9 @@ var errACLCollectionChanged = errors.New("ACL collection changed")
 // errACLCollectionChanged before reading that collection's member, so the
 // answer cannot reveal whether a member the user may not read exists.
 func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User, cleanPath string, previous *store.ACLResourceExpectation) (store.ACLResourceExpectation, error) {
+	if strings.HasPrefix(cleanPath, principalPrefix+"/") {
+		return h.principalACLExpectation(ctx, user, cleanPath)
+	}
 	target := parsedDAVTarget(ctx, cleanPath)
 	if !target.Valid || target.CollectionSegment == "" {
 		return store.ACLResourceExpectation{}, nil
@@ -358,6 +377,17 @@ func (h *DavServer) aclResourceExpectation(ctx context.Context, user *store.User
 	default:
 		return store.ACLResourceExpectation{}, nil
 	}
+}
+
+// principalACLExpectation pins the ACL of the principal at cleanPath, which
+// lies in no collection. A path that spells no principal's own URL names no
+// resource: entries stored there would be read by nothing.
+func (h *DavServer) principalACLExpectation(ctx context.Context, user *store.User, cleanPath string) (store.ACLResourceExpectation, error) {
+	if _, ok := parsePrincipalPath(cleanPath); !ok {
+		return store.ACLResourceExpectation{}, store.ErrNotFound
+	}
+	guard, err := h.aclGuard(ctx, user, cleanPath)
+	return store.ACLResourceExpectation{ACL: guard}, err
 }
 
 func collectionChanged(previous *store.ACLResourceExpectation, kind string, id int64) bool {
@@ -581,10 +611,64 @@ func validateACEPrivilege(priv acePrivilege) error {
 	return nil
 }
 
-func (h *DavServer) resolveACLPrincipal(r *http.Request, principal acePrincipal) (string, *aclFault, error) {
+// aclPrincipalResolver resolves the principals one ACL request names, having
+// looked up every user among them in one query however many ACEs there are.
+type aclPrincipalResolver struct {
+	h *DavServer
+	r *http.Request
+	// users holds the IDs of the users named that exist. It is nil for a
+	// server without a user repository, which recognizes every principal URL.
+	users map[int64]struct{}
+}
+
+func (h *DavServer) newACLPrincipalResolver(r *http.Request, req aclRequest) (*aclPrincipalResolver, error) {
+	p := &aclPrincipalResolver{h: h, r: r}
+	if h.store == nil || h.store.Users == nil {
+		return p, nil
+	}
+	named := make(map[int64]struct{})
+	for _, a := range req.ACE {
+		for _, principal := range a.Principal {
+			for _, href := range principal.Href {
+				if id, ok := p.principalID(href); ok {
+					named[id] = struct{}{}
+				}
+			}
+		}
+	}
+	users, err := h.usersByID(r.Context(), slices.Collect(maps.Keys(named)))
+	if err != nil {
+		return nil, err
+	}
+	p.users = make(map[int64]struct{}, len(users))
+	for id := range users {
+		p.users[id] = struct{}{}
+	}
+	return p, nil
+}
+
+// usersByID reads the users with ids in one query, keyed by ID; an ID no user
+// has is left out.
+func (h *DavServer) usersByID(ctx context.Context, ids []int64) (map[int64]store.User, error) {
+	if len(ids) == 0 || h.store == nil || h.store.Users == nil {
+		return nil, nil
+	}
+	users, err := h.store.Users.ListByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]store.User, len(users))
+	for _, user := range users {
+		byID[user.ID] = user
+	}
+	return byID, nil
+}
+
+func (p *aclPrincipalResolver) resolve(principal acePrincipal) (string, *aclFault, error) {
 	switch {
 	case len(principal.Href) != 0:
-		return h.resolveACLPrincipalHref(r, principal.Href[0])
+		href, fault := p.resolveHref(principal.Href[0])
+		return href, fault, nil
 	case len(principal.All) != 0:
 		return acl.PrincipalAll, nil, nil
 	case len(principal.Authenticated) != 0:
@@ -609,40 +693,39 @@ func (h *DavServer) resolveACLPrincipal(r *http.Request, principal acePrincipal)
 	}
 }
 
-func (h *DavServer) resolveACLPrincipalHref(r *http.Request, raw string) (string, *aclFault, error) {
-	u, ok := h.resolveLocalReference(raw, davHrefReferenceBase(r.Context(), r.URL.Path), r)
-	if !ok || u.RawQuery != "" || u.ForceQuery {
-		return "", errRecognizedPrincipal, nil
-	}
-	cleanPath := path.Clean(u.Path)
-	if cleanPath == "." {
-		return "", errRecognizedPrincipal, nil
-	}
-	principalID, ok := parsePrincipalPath(cleanPath)
+func (p *aclPrincipalResolver) resolveHref(raw string) (string, *aclFault) {
+	principalID, ok := p.principalID(raw)
 	if !ok {
-		return "", errRecognizedPrincipal, nil
+		return "", errRecognizedPrincipal
 	}
-	if h.store != nil && h.store.Users != nil {
-		principal, err := h.store.Users.GetByID(r.Context(), principalID)
-		if err != nil {
-			return "", nil, err
-		}
-		if principal == nil {
-			return "", errRecognizedPrincipal, nil
+	if p.users != nil {
+		if _, exists := p.users[principalID]; !exists {
+			return "", errRecognizedPrincipal
 		}
 	}
-	return acl.PrincipalHref(principalID), nil, nil
+	return acl.PrincipalHref(principalID), nil
+}
+
+// principalID is the ID of the principal URL raw, a DAV:href of the request
+// body, names on this server.
+func (p *aclPrincipalResolver) principalID(raw string) (int64, bool) {
+	u, ok := p.h.resolveLocalReference(raw, davHrefReferenceBase(p.r.Context(), p.r.URL.Path), p.r)
+	if !ok || u.RawQuery != "" || u.ForceQuery {
+		return 0, false
+	}
+	return parsePrincipalPath(path.Clean(u.Path))
 }
 
 // parsePrincipalPath returns the ID of the principal at cleanPath, which must
-// be /dav/principals/<positive id> with exactly one segment below the prefix.
+// be /dav/principals/<positive id> with exactly one segment below the prefix,
+// the ID spelled as PrincipalHref spells it: 07 and +7 are not principal 7.
 func parsePrincipalPath(cleanPath string) (int64, bool) {
 	rest, ok := strings.CutPrefix(cleanPath, principalPrefix+"/")
 	if !ok || rest == "" || strings.Contains(rest, "/") {
 		return 0, false
 	}
 	id, err := strconv.ParseInt(rest, 10, 64)
-	return id, err == nil && id > 0
+	return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == rest
 }
 
 func aclPrincipalMatchesProtectedOwner(principal, ownerHref, resourcePath string) bool {
@@ -720,19 +803,19 @@ func (h *DavServer) requireACLPrivilege(ctx context.Context, user *store.User, r
 func (h *DavServer) aclDecisionThroughLayers(ctx context.Context, user *store.User, resourcePath, privilege string) (bool, error) {
 	paths := aclDecisionPaths(resourcePath)
 	layers := make([][]store.ACLEntry, 0, len(paths))
-	var all []store.ACLEntry
+	empty := true
 	for _, decisionPath := range paths {
 		entries, err := h.aclEntriesForResource(ctx, decisionPath)
 		if err != nil {
 			return false, err
 		}
 		layers = append(layers, entries)
-		all = append(all, entries...)
+		empty = empty && len(entries) == 0
 	}
-	if len(all) == 0 {
+	if empty {
 		return false, nil
 	}
-	applicablePrincipals, err := h.applicablePrincipalsForPath(ctx, user, resourcePath, all)
+	applicablePrincipals, err := h.applicablePrincipalsForPath(ctx, user, resourcePath, layers...)
 	if err != nil {
 		return false, err
 	}
@@ -744,8 +827,8 @@ func (h *DavServer) aclDecisionThroughLayers(ctx context.Context, user *store.Us
 // resourcePath evaluates against. The resource's owner is only looked up when
 // some entry names a principal form that needs it, so the common ACL naming
 // only hrefs and DAV:all keeps costing no extra query.
-func (h *DavServer) applicablePrincipalsForPath(ctx context.Context, user *store.User, resourcePath string, entries []store.ACLEntry) (map[string]struct{}, error) {
-	if !acl.NeedsResourcePrincipals(entries) {
+func (h *DavServer) applicablePrincipalsForPath(ctx context.Context, user *store.User, resourcePath string, layers ...[]store.ACLEntry) (map[string]struct{}, error) {
+	if !slices.ContainsFunc(layers, acl.NeedsResourcePrincipals) {
 		return acl.ApplicablePrincipals(user), nil
 	}
 	owner, err := h.ownerPrincipalForPath(ctx, user, resourcePath)
@@ -781,6 +864,13 @@ func (h *DavServer) aclEntriesForResource(ctx context.Context, resourcePath stri
 	cache := aclEntryCacheFromContext(ctx)
 	if cache != nil {
 		if entries, ok := cache.get(resourcePath); ok {
+			return entries, nil
+		}
+		if planned := cache.plannedFrom(resourcePath); len(planned) != 0 {
+			if err := h.readPlannedACLEntries(ctx, cache, planned); err != nil {
+				return nil, err
+			}
+			entries, _ := cache.get(resourcePath)
 			return entries, nil
 		}
 	}
@@ -957,15 +1047,8 @@ func (h *DavServer) isResourceOwner(ctx context.Context, user *store.User, resou
 		return ownerID == user.ID, nil
 	}
 
-	if strings.HasPrefix(cleanPath, principalPrefix+"/") {
-		principalID, err := strconv.ParseInt(collectionSegmentOf(cleanPath, principalPrefix), 10, 64)
-		if err != nil {
-			return false, nil
-		}
-		return principalID == user.ID, nil
-	}
-
-	return false, nil
+	principalID, isPrincipal := parsePrincipalPath(cleanPath)
+	return isPrincipal && principalID == user.ID, nil
 }
 
 // collectionLookupFailure is what a lookup that resolved a collection only to

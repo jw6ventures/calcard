@@ -99,8 +99,9 @@ func (f *fakeUserRepo) GetByID(_ context.Context, id int64) (*store.User, error)
 	}
 	return nil, nil
 }
-func (f *fakeUserRepo) GetByEmail(context.Context, string) (*store.User, error) { return nil, nil }
-func (f *fakeUserRepo) ListActive(context.Context) ([]store.User, error)        { return nil, nil }
+func (f *fakeUserRepo) GetByEmail(context.Context, string) (*store.User, error)  { return nil, nil }
+func (f *fakeUserRepo) ListActive(context.Context) ([]store.User, error)         { return nil, nil }
+func (f *fakeUserRepo) ListByIDs(context.Context, []int64) ([]store.User, error) { return nil, nil }
 func (f *fakeUserRepo) ListActiveContaining(context.Context, store.ActiveUserSearch) ([]store.User, error) {
 	return nil, nil
 }

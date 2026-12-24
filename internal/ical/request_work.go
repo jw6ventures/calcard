@@ -109,6 +109,23 @@ func (p *RequestWork) draw(want, need int) int {
 	return grant
 }
 
+// Spend charges the pool units of work done outside a recurrence evaluation
+// for the request it answers, such as reading each instance an evaluation
+// generates, and reports whether the pool granted them all. A refusal is one
+// Exhausted reports from then on, and the caller stops the work it asked for.
+// A nil pool grants everything.
+func (p *RequestWork) Spend(units int) bool {
+	if p == nil {
+		return true
+	}
+	granted := p.draw(units, units)
+	if granted < units {
+		p.refund(granted)
+		return false
+	}
+	return true
+}
+
 // refund returns units a recurrenceWork drew and did not spend, to the pool
 // they were lent by before the pool's own.
 func (p *RequestWork) refund(units int) {

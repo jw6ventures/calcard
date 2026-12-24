@@ -107,13 +107,17 @@ func writeMkcalendarTargetMapped(w http.ResponseWriter) {
 }
 
 // authorizeCollectionCreation resolves the pending lock path of cleanPath,
-// answering a Request-URI already mapped to a collection with mapped, and
-// then checks the locks on cleanPath and its parent and the request's
+// answering a Request-URI already mapped to a collection, or whose name one
+// already takes, with mapped, and then checks the locks on cleanPath and its parent and the request's
 // preconditions. That the method cannot be applied to a mapped URL is decided
 // first: RFC 9110 §13.2.1 evaluates conditional header fields only once the
 // request would otherwise succeed.
 func (h *DavServer) authorizeCollectionCreation(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, mapped func(http.ResponseWriter)) (collectionCreation, bool) {
 	pendingLockPath, err := h.canonicalDAVPath(r.Context(), user, cleanPath)
+	if errors.Is(err, errTrimmedNameTaken) {
+		mapped(w)
+		return collectionCreation{}, false
+	}
 	if err != nil {
 		// A segment two collections bind equally strongly is a conflict the
 		// user can resolve, answered 409 as every other method answers it.
