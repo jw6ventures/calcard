@@ -266,12 +266,19 @@ func TrimByteOrderMark(raw string) string {
 	return strings.TrimPrefix(raw, ByteOrderMark)
 }
 
+// TrimLeading returns raw from its first content line on: without the
+// ByteOrderMark it starts with, if any, and the white space and line breaks
+// after it.
+func TrimLeading(raw string) string {
+	return strings.TrimLeft(TrimByteOrderMark(raw), " \t\r\n")
+}
+
 // UnfoldLines normalizes line endings and unfolds RFC 5545 folded content
-// lines (continuations starting with a space or tab). A leading ByteOrderMark
-// and whitespace before the first line are dropped, so the first line is the
-// object's BEGIN rather than a continuation or an unreadable line.
+// lines (continuations starting with a space or tab). What TrimLeading drops
+// is not read, so the first line is the object's BEGIN rather than a
+// continuation or an unreadable line.
 func UnfoldLines(raw string) []string {
-	raw = strings.TrimLeft(TrimByteOrderMark(raw), " \t\r\n")
+	raw = TrimLeading(raw)
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\r", "\n")
 	rawLines := strings.Split(raw, "\n")

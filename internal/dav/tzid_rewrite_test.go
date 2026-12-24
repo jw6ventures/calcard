@@ -313,15 +313,21 @@ func TestTZIDRewriteZeroOffsetUTCDefinitionIsKept(t *testing.T) {
 	assertRewriteRevalidates(t, "zero", validated)
 }
 
-// tzidRewriteEdits never overlaps oneDayDateEndEdits or hostTimezoneEdits:
-// validICalDateValue refuses a TZID on a DATE, so a DATE DTEND equal to its
-// DATE DTSTART, which oneDayDateEndEdits rewrites to the day after, never
-// carries one, and hostTimezoneEdits only removes or inserts VTIMEZONE lines,
-// never a DTSTART, DTEND, DUE, RECURRENCE-ID, EXDATE or RDATE line.
+// tzidRewriteEdits never overlaps oneDayDateEndEdits or hostTimezoneEdits: it
+// leaves a DATE DTEND equal to its DATE DTSTART to oneDayDateEndEdits, which
+// drops its TZID with the move to the day after, and hostTimezoneEdits only
+// removes or inserts VTIMEZONE lines, never a DTSTART, DTEND, DUE,
+// RECURRENCE-ID, EXDATE or RDATE line. blankLineEdits does overlap
+// hostTimezoneEdits, on a blank line inside a definition the server wrote, and
+// editsOutsideReplacements leaves that line to the definition's removal.
 func TestTZIDRewriteEditsDoNotOverlapOtherEditGenerators(t *testing.T) {
 	requireHostZones(t, "America/New_York")
-	raw := buildCalendarObject(buildVEvent("mixed",
-		"DTSTART;VALUE=DATE:20260701", "DTEND;VALUE=DATE:20260701",
+	definition, ok := ical.VTimezone("America/New_York", time.Date(2025, 7, 3, 10, 0, 0, 0, time.UTC), time.Date(2025, 7, 3, 10, 0, 0, 0, time.UTC))
+	if !ok {
+		t.Fatal("no host definition generated")
+	}
+	raw := buildCalendarObject(strings.Replace(definition, "\r\n", "\r\n\r\n", 1), buildVEvent("mixed",
+		"DTSTART;VALUE=DATE;TZID=America/New_York:20260701", "DTEND;VALUE=DATE;TZID=America/New_York:20260701",
 		"EXDATE;TZID=UTC:20260702T100000", "RDATE;TZID=America/New_York:20260703T100000"))
 	root, err := parseICalendarObject(raw)
 	if err != nil {
@@ -335,21 +341,29 @@ func TestTZIDRewriteEditsDoNotOverlapOtherEditGenerators(t *testing.T) {
 	if !ok {
 		t.Fatal("logicalLineOffsets failed")
 	}
-	dayEdits := oneDayDateEndEdits(raw, lines, offsets)
-	tzidTrims, tzidUTCRewrites := tzidRewriteEdits(raw, lines, offsets, root)
+	dateEnds := oneDayDateEnds(lines)
+	dayEdits := oneDayDateEndEdits(raw, offsets, dateEnds)
+	tzidTrims, tzidUTCRewrites := tzidRewriteEdits(raw, lines, offsets, root, dateEnds)
 	_, maxDate := ical.DateLimits()
 	zoneEdits := hostTimezoneEdits(raw, lines, offsets, root, maxDate, ical.VTimezone)
-	if len(dayEdits) == 0 || len(tzidUTCRewrites) == 0 || len(zoneEdits) == 0 {
+	if len(dayEdits) == 0 || len(tzidTrims) == 0 || len(tzidUTCRewrites) == 0 || len(zoneEdits) == 0 {
 		t.Fatalf("fixture does not exercise all three generators: day=%d tzid=%d zone=%d",
 			len(dayEdits), len(tzidTrims)+len(tzidUTCRewrites), len(zoneEdits))
 	}
-	all := slices.Concat(dayEdits, tzidTrims, tzidUTCRewrites, zoneEdits)
-	assertNoOverlappingEdits(t, all)
+	blankEdits := blankLineEdits(lines, offsets)
+	if len(blankEdits) != 1 || len(editsOutsideReplacements(blankEdits, zoneEdits)) != 0 {
+		t.Fatalf("blank line edits %+v, want one, inside the replaced definition", blankEdits)
+	}
+	lineEdits := slices.Concat(blankEdits, dayEdits, tzidTrims, tzidUTCRewrites)
+	assertNoOverlappingEdits(t, append(editsOutsideReplacements(lineEdits, zoneEdits), zoneEdits...))
 	// completeCalendarObject must also apply the three without panicking and
 	// leave a body that parses.
 	body := completeCalendarObject(raw, lines, root, maxDate, time.Now(), ical.VTimezone, maxDAVBodyBytes)
 	if _, err := parseICalendarObject(body); err != nil {
 		t.Fatalf("completed body does not parse: %v\n%s", err, body)
+	}
+	if strings.Contains(body, "\r\n\r\n") || strings.Contains(body, "TZID=UTC") {
+		t.Errorf("completed body lacks its corrections:\n%s", body)
 	}
 }
 
