@@ -105,6 +105,7 @@ func TestExtendedMkcolRefusesABodyThatIsNoMkcol(t *testing.T) {
 		{"malformed XML", `<D:mkcol xmlns:D="DAV:"><D:set>`, http.StatusBadRequest},
 		{"a DAV:remove", mkcolBody(`<D:remove><D:prop><D:displayname/></D:prop></D:remove>`), http.StatusBadRequest},
 		{"a DAV:set without DAV:prop", mkcolBody(`<D:set/>`), http.StatusBadRequest},
+		{"text beside a DAV:set", mkcolBody(`junk<D:set><D:prop>` + addressBookType + `</D:prop></D:set>`), http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			books, status, _ := serveMkcol(tc.body)
@@ -123,7 +124,7 @@ func TestExtendedMkcolSetsWhatItSupports(t *testing.T) {
 		displayName, description string
 	}{
 		{"every supported property", mkcolSetBody(addressBookType + `<D:displayname>Friends</D:displayname><C:addressbook-description>d</C:addressbook-description>`), "Friends", "d"},
-		{"several sets", mkcolBody(`<X:hint><D:set/></X:hint><D:set><D:prop>` + addressBookType + `<D:displayname>One</D:displayname></D:prop></D:set><D:set><D:prop><D:displayname>Two</D:displayname></D:prop></D:set>`), "Two", ""},
+		{"several sets", mkcolBody("\n" + `<X:hint>text<D:set/></X:hint> <D:set><D:prop>` + addressBookType + `<D:displayname>One</D:displayname></D:prop></D:set><D:set><D:prop><D:displayname>Two</D:displayname></D:prop></D:set>`), "Two", ""},
 		{"a plain collection type", mkcolSetBody(`<D:resourcetype><D:collection/></D:resourcetype>`), "", ""},
 		{"no set", mkcolBody(""), "", ""},
 	} {

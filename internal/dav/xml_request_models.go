@@ -153,36 +153,30 @@ type propfindRequest struct {
 
 // UnmarshalXML reads the RFC 4918 §14.20 content model of a PROPFIND body,
 // (propname | (allprop, include?) | prop), and fails for a body that is not
-// one: another root element, no selector, or more than one. §17 has the
-// server process the body as if the elements it does not know were not there,
-// so they are skipped and make no selector.
+// one: another root element, no selector, more than one, or text where the
+// model holds only elements. §17 has the server process the body as if the
+// elements it does not know were not there, so they are skipped and make no
+// selector.
 func (r *propfindRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) error {
 	if start.Name != davQName("propfind") {
 		return fmt.Errorf("unexpected PROPFIND root %q", xmlNameString(start.Name))
 	}
 	*r = propfindRequest{}
 	seen := make(map[xml.Name]bool)
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			return err
+	err := decodeElementOnly(dec, start, func(child xml.StartElement) error {
+		if seen[child.Name] {
+			return fmt.Errorf("PROPFIND repeats %q", xmlNameString(child.Name))
 		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			if seen[token.Name] {
-				return fmt.Errorf("PROPFIND repeats %q", xmlNameString(token.Name))
-			}
-			known, err := r.decodeSelector(dec, token)
-			if err != nil {
-				return err
-			}
-			if known {
-				seen[token.Name] = true
-			}
-		case xml.EndElement:
-			return r.validateSelectors()
+		known, err := r.decodeSelector(dec, child)
+		if known {
+			seen[child.Name] = true
 		}
+		return err
+	})
+	if err != nil {
+		return err
 	}
+	return r.validateSelectors()
 }
 
 // decodeSelector reads the child element start of a DAV:propfind to its end
@@ -202,7 +196,8 @@ func (r *propfindRequest) decodeSelector(dec *xml.Decoder, start xml.StartElemen
 	default:
 		return false, dec.Skip()
 	}
-	return true, dec.Skip()
+	// DAV:allprop and DAV:propname are EMPTY (§14.2, §14.21).
+	return true, decodeElementOnly(dec, start, func(xml.StartElement) error { return dec.Skip() })
 }
 
 func (r *propfindRequest) validateSelectors() error {

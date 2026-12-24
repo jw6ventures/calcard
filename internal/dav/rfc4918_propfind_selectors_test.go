@@ -33,11 +33,17 @@ func TestPropfindRefusesABodyOutsideItsGrammar(t *testing.T) {
 		"include with propname":    {propfindBody("<D:propname/><D:include><D:acl/></D:include>"), http.StatusBadRequest},
 		"another DAV root":         {`<D:propertyupdate xmlns:D="DAV:"><D:allprop/></D:propertyupdate>`, http.StatusBadRequest},
 		"propfind in no namespace": {`<propfind xmlns:D="DAV:"><D:allprop/></propfind>`, http.StatusBadRequest},
+		"text beside a selector":   {propfindBody("junk<D:allprop/>"), http.StatusBadRequest},
+		"text after a selector":    {propfindBody("<D:prop><D:getetag/></D:prop>junk"), http.StatusBadRequest},
+		"text in allprop":          {propfindBody("<D:allprop>junk</D:allprop>"), http.StatusBadRequest},
+		"text in propname":         {propfindBody("<D:propname>junk</D:propname>"), http.StatusBadRequest},
 		"no body":                  {"", http.StatusMultiStatus},
 		"allprop":                  {propfindBody("<D:allprop/>"), http.StatusMultiStatus},
 		"propname":                 {propfindBody("<D:propname/>"), http.StatusMultiStatus},
 		"an empty prop":            {propfindBody("<D:prop/>"), http.StatusMultiStatus},
 		"beside extensions":        {propfindBody("<X:hint><D:propname/></X:hint><D:allprop/><X:hint/>"), http.StatusMultiStatus},
+		"text in an extension":     {propfindBody("<X:hint>text</X:hint><D:allprop><X:hint>text</X:hint></D:allprop>"), http.StatusMultiStatus},
+		"formatting and comments":  {propfindBody("\r\n\t<!-- note --><D:allprop>\n  <!-- note -->\n</D:allprop>\n"), http.StatusMultiStatus},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rr := serveDirectAs(allowProbeServer(), &store.User{ID: 1}, "PROPFIND", "/dav/calendars/1/", "0", tc.body)

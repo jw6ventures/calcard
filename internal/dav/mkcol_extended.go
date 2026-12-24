@@ -26,33 +26,22 @@ func (r *mkcolRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) er
 	*r = mkcolRequest{}
 	rootLang := inScopeLang(start, "")
 	rootNS := inScopeNamespaces(start, nil)
-	for {
-		token, err := dec.Token()
+	return decodeElementOnly(dec, start, func(child xml.StartElement) error {
+		if child.Name.Space != namespaceDAV {
+			// RFC 4918 §17: an extension element is processed as if it were
+			// not there.
+			return dec.Skip()
+		}
+		if child.Name != davQName("set") {
+			return fmt.Errorf("unexpected MKCOL instruction %q", xmlNameString(child.Name))
+		}
+		instruction, err := decodeProppatchInstruction(dec, child, false, rootLang, rootNS)
 		if err != nil {
 			return err
 		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			if token.Name.Space != namespaceDAV {
-				// RFC 4918 §17: an extension element is processed as if it
-				// were not there.
-				if err := dec.Skip(); err != nil {
-					return err
-				}
-				continue
-			}
-			if token.Name != davQName("set") {
-				return fmt.Errorf("unexpected MKCOL instruction %q", xmlNameString(token.Name))
-			}
-			instruction, err := decodeProppatchInstruction(dec, token, false, rootLang, rootNS)
-			if err != nil {
-				return err
-			}
-			r.Properties = append(r.Properties, instruction.Properties...)
-		case xml.EndElement:
-			return nil
-		}
-	}
+		r.Properties = append(r.Properties, instruction.Properties...)
+		return nil
+	})
 }
 
 // mkcolProperties is what an extended MKCOL sets on the address book it
