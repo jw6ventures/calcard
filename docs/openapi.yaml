@@ -1563,8 +1563,9 @@ components:
         beyond the line's structure. A card containing other lines (for
         example quoted-printable soft line breaks or a space before the colon)
         is refused with 400, even when it is a legacy stored card returned
-        unchanged by this API. Structured edits of such a card still succeed
-        and preserve the lines they do not own.
+        unchanged by this API; a CardDAV PUT, by contrast, accepts such lines
+        when the contact it replaces already holds them. Structured edits of
+        such a card still succeed and preserve the lines they do not own.
 
         Unlike a CardDAV PUT, which stores the submitted octets and refuses a
         card without a UID, a raw write here is normalized before it is

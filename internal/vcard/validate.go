@@ -32,6 +32,9 @@ var (
 	ErrMalformed = errors.New("malformed vCard")
 	// ErrMissingFN reports a card with no name to show.
 	ErrMissingFN = errors.New("VCARD must contain FN")
+	// ErrNonContentLine reports a submitted card holding a line that is not an
+	// RFC 6350 Section 3.3 content line. It matches ErrMalformed.
+	ErrNonContentLine = malformed("VCARD contains a line that is not a content line")
 )
 
 // kindError keeps a refusal's own text while matching a sentinel.
@@ -96,9 +99,16 @@ type Structure struct {
 	// RFC 6350 Section 6.2.1 requires FN and an empty text value is grammatical.
 	HasFN bool
 	HasN  bool
-	// NonContentLines counts the lines that are not RFC 6350 Section 3.3
-	// content lines.
-	NonContentLines int
+	// nonContentLines are the lines that are not RFC 6350 Section 3.3 content
+	// lines.
+	nonContentLines []nonContentLine
+}
+
+// nonContentLine is an unfolded line without its surrounding white space, and
+// its number, counted from 1 over the card's unfolded, non-blank lines.
+type nonContentLine struct {
+	number int
+	text   string
 }
 
 // ReadStructure reads the Structure of a card whose envelope is valid.
@@ -108,11 +118,11 @@ func ReadStructure(data string) Structure {
 
 func readStructure(lines []string) Structure {
 	var s Structure
-	for _, raw := range lines {
+	for i, raw := range lines {
 		raw = strings.TrimSpace(raw)
 		line, ok := ParseLine(raw)
 		if !ok || !isContentLineName(raw) {
-			s.NonContentLines++
+			s.nonContentLines = append(s.nonContentLines, nonContentLine{number: i + 1, text: raw})
 		}
 		if !ok {
 			continue
@@ -135,6 +145,42 @@ func readStructure(lines []string) Structure {
 		}
 	}
 	return s
+}
+
+// maxDescribedNameOctets bounds the property name a nonContentLine is
+// described by.
+const maxDescribedNameOctets = 64
+
+// String identifies the line by its number and, when the text in front of its
+// parameters could be a property name, by that text. The description is
+// logged, and the line may be a fragment of a value, such as a quoted-printable
+// continuation, so text that reads as an address, a number or prose is left
+// out. A fragment shaped like a name cannot be told from one.
+func (l nonContentLine) String() string {
+	description := fmt.Sprintf("unfolded line %d", l.number)
+	colon := strings.IndexByte(l.text, ':')
+	if colon <= 0 {
+		return description
+	}
+	name, _, _ := strings.Cut(l.text[:colon], ";")
+	if len(name) > maxDescribedNameOctets || !resemblesPropertyName(strings.TrimSpace(name)) {
+		return description
+	}
+	return fmt.Sprintf("%s, property name %q", description, name)
+}
+
+// resemblesPropertyName reports whether s starts with a letter and holds only
+// the characters of a grouped property name and "/", which legacy names use.
+func resemblesPropertyName(s string) bool {
+	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z') {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '/' }) {
+		if !isToken(part) {
+			return false
+		}
+	}
+	return true
 }
 
 // isContentLineName reports whether the group and name in front of a line's
@@ -186,10 +232,53 @@ func InspectSubmitted(data string, requireUID bool) (Structure, error) {
 	if err != nil {
 		return Structure{}, err
 	}
-	if s.NonContentLines > 0 {
-		return Structure{}, malformed("VCARD contains a line that is not a content line")
+	if len(s.nonContentLines) > 0 {
+		return Structure{}, nonContentLineError(s.nonContentLines[0])
 	}
 	return s, nil
+}
+
+func nonContentLineError(line nonContentLine) error {
+	return fmt.Errorf("%w: %s", ErrNonContentLine, line)
+}
+
+// StoredLine is an unfolded line of a stored card.
+type StoredLine struct {
+	Text string
+	// Served is the line as the card's conversion to the submitted card's
+	// version writes it: Text when the versions are the same.
+	Served string
+}
+
+// ValidateReplacement applies ValidateSubmitted to a card submitted in place
+// of the one holding the stored lines, except that a line that is not a
+// content line is accepted when it is a stored line in either form: a client
+// writes back the lines of a card it did not change, and refusing them would
+// strand a contact stored before the grammar was enforced. Each stored line
+// admits one submitted line, whichever form it takes.
+func ValidateReplacement(data string, stored []StoredLine, requireUID bool) error {
+	s, err := Inspect(data, requireUID)
+	if err != nil {
+		return err
+	}
+	servedAs := make(map[string]string, len(stored))
+	unclaimed := make(map[string]int, len(stored))
+	for _, line := range stored {
+		served := strings.TrimSpace(line.Served)
+		servedAs[strings.TrimSpace(line.Text)] = served
+		unclaimed[served]++
+	}
+	for _, line := range s.nonContentLines {
+		served := line.text
+		if unclaimed[served] == 0 {
+			served = servedAs[line.text]
+		}
+		if unclaimed[served] == 0 {
+			return nonContentLineError(line)
+		}
+		unclaimed[served]--
+	}
+	return nil
 }
 
 // Validate applies the rules every stored card is held to: one whole VCARD
