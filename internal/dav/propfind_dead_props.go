@@ -99,6 +99,11 @@ func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.
 		return nil, err
 	}
 	for _, property := range properties {
+		// A row stored before names were checked would make the whole answer
+		// malformed.
+		if !writableXMLName(xml.Name{Space: property.NamespaceURI, Local: property.LocalName}) {
+			continue
+		}
 		key := cleanDAVPath(property.ResourcePath)
 		result[key] = append(result[key], property)
 	}
@@ -150,7 +155,7 @@ func readAllDeadProperties(ctx context.Context, list deadPropertyPager) ([]store
 // responses (deadPropertyStoredReadLimit): this many per octet of answer the
 // budget has left, and one request body besides. The answer is charged what
 // the values render to, and the stored form can be larger: PROPPATCH stores
-// every value as a standalone fragment, repeating each binding in scope --
+// every value as a standalone fragment, repeating the bindings it uses --
 // the property's own default namespace included -- on every top-level child,
 // where the rendered value inherits that namespace from the property element
 // and declares it on none of them. The limit is a coarse bound on what is

@@ -1,10 +1,14 @@
 package dav
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+
+	"github.com/jw6ventures/calcard/internal/store"
 )
 
 type proppatchRequest struct {
@@ -34,7 +38,10 @@ func (r *proppatchRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement
 	}
 	*r = proppatchRequest{XMLName: start.Name}
 	rootLang := inScopeLang(start, "")
-	rootNS := inScopeNamespaces(start, nil)
+	values := newPropertyValueReader()
+	if err := values.scope.enter(start); err != nil {
+		return err
+	}
 	for {
 		token, err := dec.Token()
 		if err != nil {
@@ -45,7 +52,7 @@ func (r *proppatchRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement
 			if token.Name.Space != "DAV:" || (token.Name.Local != "set" && token.Name.Local != "remove") {
 				return fmt.Errorf("unexpected PROPPATCH instruction %q", xmlNameString(token.Name))
 			}
-			instruction, err := decodeProppatchInstruction(dec, token, token.Name.Local == "remove", rootLang, rootNS)
+			instruction, err := decodeProppatchInstruction(dec, token, token.Name.Local == "remove", rootLang, values)
 			if err != nil {
 				return err
 			}
@@ -58,10 +65,13 @@ func (r *proppatchRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement
 	}
 }
 
-func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove bool, inheritedLang string, inheritedNS []xmlNamespaceBinding) (proppatchInstruction, error) {
+func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove bool, inheritedLang string, values *propertyValueReader) (proppatchInstruction, error) {
 	instruction := proppatchInstruction{Remove: remove}
 	instructionLang := inScopeLang(start, inheritedLang)
-	instructionNS := inScopeNamespaces(start, inheritedNS)
+	defer values.scope.popTo(len(values.scope.bindings))
+	if err := values.scope.enter(start); err != nil {
+		return instruction, err
+	}
 	seenProp := false
 	for {
 		token, err := dec.Token()
@@ -74,9 +84,16 @@ func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove
 				return instruction, errors.New("PROPPATCH instruction must contain one DAV:prop")
 			}
 			seenProp = true
-			properties, err := decodeProppatchProperties(dec, token, instructionLang, instructionNS)
+			properties, err := decodeProppatchProperties(dec, token, instructionLang, values)
 			if err != nil {
 				return instruction, err
+			}
+			// Removal takes any name: it is the only way to clear a property
+			// stored before names were checked.
+			if !remove {
+				if err := checkPropertyNames(properties); err != nil {
+					return instruction, err
+				}
 			}
 			instruction.Properties = properties
 		case xml.EndElement:
@@ -93,10 +110,13 @@ func decodeProppatchInstruction(dec *xml.Decoder, start xml.StartElement, remove
 	}
 }
 
-func decodeProppatchProperties(dec *xml.Decoder, start xml.StartElement, inheritedLang string, inheritedNS []xmlNamespaceBinding) ([]proppatchProperty, error) {
+func decodeProppatchProperties(dec *xml.Decoder, start xml.StartElement, inheritedLang string, values *propertyValueReader) ([]proppatchProperty, error) {
 	var properties []proppatchProperty
 	propLang := inScopeLang(start, inheritedLang)
-	propNS := inScopeNamespaces(start, inheritedNS)
+	defer values.scope.popTo(len(values.scope.bindings))
+	if err := values.scope.enter(start); err != nil {
+		return nil, err
+	}
 	for {
 		token, err := dec.Token()
 		if err != nil {
@@ -104,7 +124,7 @@ func decodeProppatchProperties(dec *xml.Decoder, start xml.StartElement, inherit
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
-			property, err := decodeProppatchProperty(dec, token, propLang, propNS)
+			property, err := decodeProppatchProperty(dec, token, propLang, values)
 			if err != nil {
 				return nil, err
 			}
@@ -117,15 +137,41 @@ func decodeProppatchProperties(dec *xml.Decoder, start xml.StartElement, inherit
 	}
 }
 
-func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inheritedLang string, inheritedNS []xmlNamespaceBinding) (proppatchProperty, error) {
-	var inner strings.Builder
-	enc := xml.NewEncoder(&inner)
-	// The fragment is stored without the property element and re-parsed on its
-	// own, so it is written with no enclosing namespace and carries every
-	// binding the request had in scope for it.
-	fragment := newXMLFragmentWriter(enc, "", inScopeNamespaces(start, inheritedNS), true)
-	var text strings.Builder
+func checkPropertyNames(properties []proppatchProperty) error {
+	for _, property := range properties {
+		if !writableXMLName(property.Name) {
+			return fmt.Errorf("%w: property name %q", errInvalidXMLValue, property.Name.Local)
+		}
+	}
+	return nil
+}
+
+// maxPropertyValueBytes bounds what the values of one request are written out
+// to, together. Declaring the namespaces each value uses makes it larger than
+// the body it came from; more than this could not be stored on one resource.
+const maxPropertyValueBytes = store.MaxDeadPropertyBytesPerResource
+
+// propertyValueReader is what decoding the property values of one request body
+// shares between them.
+type propertyValueReader struct {
+	scope     *xmlNamespaceScope
+	remaining int // of maxPropertyValueBytes
+}
+
+func newPropertyValueReader() *propertyValueReader {
+	return &propertyValueReader{scope: newXMLNamespaceScope(), remaining: maxPropertyValueBytes}
+}
+
+func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inheritedLang string, values *propertyValueReader) (proppatchProperty, error) {
 	property := proppatchProperty{Name: start.Name, Lang: inScopeLang(start, inheritedLang)}
+	defer values.scope.popTo(len(values.scope.bindings))
+	if err := values.scope.enter(start); err != nil {
+		return property, err
+	}
+	// The fragment is stored without the property element and re-parsed on its
+	// own, so it carries the bindings it uses from the request around it.
+	fragment := newXMLFragmentWriter(values.scope, values.remaining)
+	var text strings.Builder
 	for {
 		token, err := dec.Token()
 		if err != nil {
@@ -134,31 +180,39 @@ func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inherited
 		switch token := token.(type) {
 		case xml.StartElement:
 			property.HasElement = true
-			if err := fragment.writeToken(token); err != nil {
-				return property, err
-			}
+		case xml.CharData:
+			text.Write(token)
 		case xml.EndElement:
-			if token.Name == start.Name {
-				if err := enc.Flush(); err != nil {
+			// A value may hold an element of the property's own name, so only
+			// the depth tells which end tag closes the property.
+			if fragment.atTopLevel() {
+				if property.InnerXML, err = fragment.finish(); err != nil {
 					return property, err
 				}
-				property.InnerXML = inner.String()
+				values.remaining -= len(property.InnerXML)
 				property.Text = strings.TrimSpace(text.String())
 				return property, nil
 			}
-			if err := fragment.writeToken(token); err != nil {
-				return property, err
-			}
-		case xml.CharData:
-			text.Write([]byte(token))
-			if err := fragment.writeToken(token); err != nil {
-				return property, err
-			}
-		case xml.Comment, xml.Directive, xml.ProcInst:
-			if err := fragment.writeToken(token); err != nil {
-				return property, err
-			}
 		}
+		if err := fragment.writeToken(token); err != nil {
+			return property, err
+		}
+	}
+}
+
+// writePropertyBodyError answers a PROPPATCH or MKCALENDAR whose body did not
+// decode: 507 for values past the server's limits, otherwise 400 with message.
+func (h *DavServer) writePropertyBodyError(w http.ResponseWriter, r *http.Request, err error, message string) {
+	switch {
+	case errors.Is(err, errXMLValueTooLarge):
+		writeInsufficientStorage(w)
+	case errors.Is(err, context.Canceled):
+		h.logger().Debug("PropertyBody", "%s abandoned by the client for %s: %v", r.Method, r.URL.Path, err)
+		w.WriteHeader(statusClientClosedRequest)
+	case errors.Is(err, context.DeadlineExceeded):
+		writeStatusText(w, http.StatusServiceUnavailable)
+	default:
+		http.Error(w, message, http.StatusBadRequest)
 	}
 }
 
@@ -189,7 +243,10 @@ func (r *mkcalendarRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElemen
 	}
 	*r = mkcalendarRequest{XMLName: start.Name}
 	rootLang := inScopeLang(start, "")
-	rootNS := inScopeNamespaces(start, nil)
+	values := newPropertyValueReader()
+	if err := values.scope.enter(start); err != nil {
+		return err
+	}
 	for {
 		token, err := dec.Token()
 		if err != nil {
@@ -203,7 +260,7 @@ func (r *mkcalendarRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElemen
 			if len(r.Instructions) != 0 {
 				return errors.New("MKCALENDAR carries more than one DAV:set")
 			}
-			instruction, err := decodeProppatchInstruction(dec, token, false, rootLang, rootNS)
+			instruction, err := decodeProppatchInstruction(dec, token, false, rootLang, values)
 			if err != nil {
 				return err
 			}

@@ -2,6 +2,7 @@ package dav
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -10,7 +11,31 @@ import (
 )
 
 func safeUnmarshalXML(data []byte, v interface{}) error {
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	return unmarshalXMLFrom(bytes.NewReader(data), v)
+}
+
+// safeUnmarshalXMLContext is safeUnmarshalXML for a decode whose work can far
+// exceed reading data: it stops with ctx's error once ctx ends.
+func safeUnmarshalXMLContext(ctx context.Context, data []byte, v any) error {
+	return unmarshalXMLFrom(contextReader{ctx: ctx, reader: bytes.NewReader(data)}, v)
+}
+
+// contextReader fails reads once ctx has ended. It implements no
+// io.ByteReader, so xml.Decoder buffers it and the check runs once a buffer.
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+func unmarshalXMLFrom(reader io.Reader, v any) error {
+	decoder := xml.NewDecoder(reader)
 	decoder.Entity = xml.HTMLEntity
 	if err := decoder.Decode(v); err != nil {
 		return err
@@ -112,11 +137,9 @@ func validXMLNameToken(value string) bool {
 		if i == 0 && !xmlNameStartCharacter(r) {
 			return false
 		}
-		if xmlNameStartCharacter(r) || r == '-' || r == '.' || r >= '0' && r <= '9' ||
-			r == '·' || r >= '̀' && r <= 'ͯ' || r >= '‿' && r <= '⁀' {
-			continue
+		if !xmlNameCharacter(r) {
+			return false
 		}
-		return false
 	}
 	return true
 }
@@ -126,6 +149,11 @@ func validXMLNameToken(value string) bool {
 // separately, so a colon there cannot name a property.
 func validXMLNCName(value string) bool {
 	return validXMLNameToken(value) && !strings.ContainsRune(value, ':')
+}
+
+func xmlNameCharacter(r rune) bool {
+	return xmlNameStartCharacter(r) || r == '-' || r == '.' || r >= '0' && r <= '9' ||
+		r == '·' || r >= '̀' && r <= 'ͯ' || r >= '‿' && r <= '⁀'
 }
 
 func xmlNameStartCharacter(r rune) bool {

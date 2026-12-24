@@ -135,6 +135,7 @@
 //
 //	xml_multistatus.go             multistatus/response/propstat/prop models, namespaces
 //	xml_fragment_writer.go         namespace-preserving fragment re-serializer
+//	xml_namespace_scope.go         namespace bindings in scope, attribute and declaration checks
 //	xml_request_models.go          REPORT/PROPFIND request and filter models
 //	xml_write_bodies.go            PROPPATCH, MKCOL, MKCALENDAR bodies
 //	xml_properties.go              href, supported-* and collation property models
