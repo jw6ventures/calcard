@@ -92,17 +92,11 @@ func TestPostgres_ReleaseBlockerCardSyncACLRevocation(t *testing.T) {
 					}
 				}
 				incremental := report(token)
-				if physicalDelete && !objectOnly {
-					if incremental.Code != 207 || !strings.Contains(incremental.Body.String(), href) || !strings.Contains(incremental.Body.String(), "404 Not Found") {
-						t.Fatalf("missing deletion: %d %s", incremental.Code, incremental.Body.String())
-					}
-				} else {
-					if incremental.Code != 403 || !strings.Contains(incremental.Body.String(), "valid-sync-token") {
-						t.Fatalf("revoked contact must invalidate sync token: %d %s", incremental.Code, incremental.Body.String())
-					}
-					if strings.Contains(incremental.Body.String(), href) {
-						t.Fatal("invalid-token response disclosed unreadable contact")
-					}
+				if incremental.Code != 403 || !strings.Contains(incremental.Body.String(), "valid-sync-token") {
+					t.Fatalf("revoked contact must invalidate sync token: %d %s", incremental.Code, incremental.Body.String())
+				}
+				if strings.Contains(incremental.Body.String(), href) {
+					t.Fatal("invalid-token response disclosed unreadable contact")
 				}
 
 				full := report("")

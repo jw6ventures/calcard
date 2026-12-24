@@ -17,7 +17,7 @@ var eventChangeColumns = []string{"id", "calendar_id", "uid", "resource_name", "
 
 var contactChangeColumns = []string{"id", "address_book_id", "uid", "resource_name", "octet_length", "etag", "last_modified"}
 
-var tombstoneChangeColumns = []string{"id", "resource_type", "collection_id", "uid", "resource_name", "deleted_at"}
+var tombstoneChangeColumns = []string{"id", "resource_type", "collection_id", "uid", "resource_name", "deleted_at", "denying_acl"}
 
 // One page merges the two tables into stream order: members before tombstones
 // stamped at the same instant, and each kind by id. A tombstone for a name the
@@ -41,11 +41,11 @@ func TestChangeStreamMergesMembersAndTombstonesInStreamOrder(t *testing.T) {
 			AddRow(int64(5), int64(7), "e5", "e5", 15, "etag", t0).
 			AddRow(int64(9), int64(7), "e9", "rebound", 15, "etag", t1).
 			AddRow(int64(2), int64(7), "e2", "e2", 15, "etag", t1.Add(time.Second)))
-	mock.ExpectQuery(regexp.QuoteMeta(tombstonesAfterQuery)).
+	mock.ExpectQuery(regexp.QuoteMeta(eventChangeStream.tombstones)).
 		WithArgs("event", int64(7), t0, int64(0), 5).
 		WillReturnRows(sqlmock.NewRows(tombstoneChangeColumns).
-			AddRow(int64(3), "event", int64(7), "gone", "gone", t0).
-			AddRow(int64(8), "event", int64(7), "old", "rebound", t1))
+			AddRow(int64(3), "event", int64(7), "gone", "gone", t0, nil).
+			AddRow(int64(8), "event", int64(7), "old", "rebound", t1, nil))
 	mock.ExpectQuery(regexp.QuoteMeta(eventChangeStream.liveNames)).
 		WithArgs(int64(7), pq.Array([]string{"gone", "rebound"})).
 		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("rebound"))
@@ -89,7 +89,7 @@ func TestChangeStreamResumesPastATombstoneCursor(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(contactChangeStream.members)).
 		WithArgs(int64(5), t0, int64(math.MaxInt64), 3).
 		WillReturnRows(sqlmock.NewRows(contactChangeColumns))
-	mock.ExpectQuery(regexp.QuoteMeta(tombstonesAfterQuery)).
+	mock.ExpectQuery(regexp.QuoteMeta(contactChangeStream.tombstones)).
 		WithArgs("contact", int64(5), t0, int64(12), 3).
 		WillReturnRows(sqlmock.NewRows(tombstoneChangeColumns))
 	mock.ExpectCommit()

@@ -389,6 +389,9 @@ type DeletedResource struct {
 	UID          string
 	ResourceName string
 	DeletedAt    time.Time
+	// DenyingACL is the ACL a contact held when it was deleted, in ACE order,
+	// recorded only when some entry of it denied a privilege.
+	DenyingACL []ACLEntry
 }
 
 // Session represents a database-backed user session.
