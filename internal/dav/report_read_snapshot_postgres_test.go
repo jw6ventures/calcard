@@ -55,6 +55,10 @@ func (r *memberDecisionMutation) ListByResources(ctx context.Context, paths []st
 	return entries, err
 }
 
+func (r *memberDecisionMutation) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, r.ListByResources, paths, maxEntries)
+}
+
 func (r *memberDecisionMutation) ListByResourcesAndPrincipals(ctx context.Context, paths, principals []string) ([]store.ACLEntry, error) {
 	entries, err := r.ACLRepository.ListByResourcesAndPrincipals(ctx, paths, principals)
 	if err == nil {

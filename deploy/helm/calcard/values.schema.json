@@ -30,7 +30,7 @@
                 { "type": "string", "pattern": "^[0-9]+$" }
               ]
             },
-            "maxOpenConns": { "type": "integer", "minimum": 0, "not": { "const": 1 } },
+            "maxOpenConns": { "type": "integer", "minimum": 0 },
             "maxReadSnapshotConns": { "type": "integer", "minimum": 1 },
             "maxIdleConns": { "type": "integer", "minimum": 0 },
             "connectTimeout": {

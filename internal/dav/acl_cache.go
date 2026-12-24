@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -22,6 +23,16 @@ type aclEntryCache struct {
 	// follows it. The next batch replaces them, so a REPORT paging through a
 	// large collection holds one page of them, not every page's.
 	members map[string][]store.ACLEntry
+	// planned are the resources a run of responses is decorated from, in
+	// response order, whose ACLs the maps above did not hold when it was
+	// planned (prefetchPropfindACLEntries). plannedRun holds the ones the
+	// last read of them returned. The next read replaces them, so however
+	// large the ACLs of a page of members are, one read of them is held.
+	planned    []string
+	plannedRun map[string][]store.ACLEntry
+	// inherited holds, by collection path, the entries of the collection as
+	// inheritedACEs encodes them for its members.
+	inherited map[string][]byte
 }
 
 func newACLEntryCache() *aclEntryCache {
@@ -50,7 +61,10 @@ func (c *aclEntryCache) get(key string) ([]store.ACLEntry, bool) {
 	if entries, ok := c.entries[key]; ok {
 		return entries, true
 	}
-	entries, ok := c.members[key]
+	if entries, ok := c.members[key]; ok {
+		return entries, true
+	}
+	entries, ok := c.plannedRun[key]
 	return entries, ok
 }
 
@@ -60,6 +74,22 @@ func (c *aclEntryCache) put(key string, entries []store.ACLEntry) {
 	c.entries[key] = entries
 }
 
+func (c *aclEntryCache) inheritedACEs(collectionPath string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	encoded, ok := c.inherited[collectionPath]
+	return encoded, ok
+}
+
+func (c *aclEntryCache) putInheritedACEs(collectionPath string, encoded []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inherited == nil {
+		c.inherited = make(map[string][]byte)
+	}
+	c.inherited[collectionPath] = encoded
+}
+
 // putMemberBatch replaces the member entries of the last batch with members.
 func (c *aclEntryCache) putMemberBatch(members map[string][]store.ACLEntry) {
 	c.mu.Lock()
@@ -67,11 +97,51 @@ func (c *aclEntryCache) putMemberBatch(members map[string][]store.ACLEntry) {
 	c.members = members
 }
 
+// plan replaces the resources about to be read for a run of responses.
+func (c *aclEntryCache) plan(paths []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.planned, c.plannedRun = paths, nil
+}
+
+// plannedFrom is the planned resources from key on, or none when key is not
+// planned.
+func (c *aclEntryCache) plannedFrom(key string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i := slices.Index(c.planned, key); i >= 0 {
+		return c.planned[i:]
+	}
+	return nil
+}
+
+// putPlannedRun replaces the entries of the last read of the planned
+// resources with run.
+func (c *aclEntryCache) putPlannedRun(run map[string][]store.ACLEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.plannedRun = run
+}
+
+// keepPlanned holds for the rest of the request what the last read of the
+// planned resources returned for paths.
+func (c *aclEntryCache) keepPlanned(paths []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, key := range paths {
+		if entries, ok := c.plannedRun[key]; ok {
+			c.entries[key] = entries
+		}
+	}
+}
+
 func (c *aclEntryCache) invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.entries)
 	c.members = nil
+	c.planned, c.plannedRun = nil, nil
+	c.inherited = nil
 }
 
 // cacheACLEntries reads, in one query, the ACL of each of paths the request's
@@ -99,5 +169,21 @@ func (h *DavServer) cacheACLEntries(ctx context.Context, paths []string) error {
 	for _, resourcePath := range queryPaths {
 		cache.put(resourcePath, byPath[resourcePath])
 	}
+	return nil
+}
+
+// readPlannedACLEntries reads the ACLs of paths, planned resources from some
+// one on, into cache: as many leading ones as maxACLEntriesPerRead allows.
+func (h *DavServer) readPlannedACLEntries(ctx context.Context, cache *aclEntryCache, paths []string) error {
+	read, err := h.store.ACLEntries.ListByLeadingResources(ctx, paths, maxACLEntriesPerRead)
+	if err != nil {
+		return err
+	}
+	byPath := groupACLEntriesByPath(read.Entries, read.Read)
+	run := make(map[string][]store.ACLEntry, read.Read)
+	for _, resourcePath := range paths[:read.Read] {
+		run[resourcePath] = byPath[resourcePath]
+	}
+	cache.putPlannedRun(run)
 	return nil
 }

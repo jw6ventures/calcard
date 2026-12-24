@@ -26,6 +26,10 @@ func (r *aclPathCountingRepo) ListByResources(ctx context.Context, paths []strin
 	return r.ACLRepository.ListByResources(ctx, paths)
 }
 
+func (r *aclPathCountingRepo) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, r.ListByResources, paths, maxEntries)
+}
+
 // calendarAccessCountingRepo counts the single-calendar access resolutions
 // (GetAccessible) a request makes.
 type calendarAccessCountingRepo struct {

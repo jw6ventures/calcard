@@ -92,4 +92,5 @@ const (
 	conditionNoProtectedACEConflict         = "no-protected-ace-conflict"
 	conditionAllowedPrincipal               = "allowed-principal"
 	conditionRecognizedPrincipal            = "recognized-principal"
+	conditionLimitedNumberOfACEs            = "limited-number-of-aces"
 )

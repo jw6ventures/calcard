@@ -69,8 +69,8 @@ func (h *DavServer) deadPropertiesForResponses(ctx context.Context, user *store.
 		if names != nil && len(names) == 0 {
 			return nil, nil
 		}
-		if mask.deadBudget != nil && (mask.deadValuesSent || mask.deadNamesOnly) {
-			return readSentDeadProperties(ctx, pager(names), mask.deadBudget, mask.deadNamesOnly)
+		if mask.budget != nil && (mask.deadValuesSent || mask.deadNamesOnly) {
+			return readSentDeadProperties(ctx, pager(names), mask.budget, mask.deadNamesOnly)
 		}
 		return readAllDeadProperties(ctx, pager(names))
 	}

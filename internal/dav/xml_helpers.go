@@ -73,6 +73,58 @@ func expectXMLDocumentEnd(decoder *xml.Decoder) error {
 	}
 }
 
+// checkXMLPrefixes fails unless every element and attribute name in data, a
+// document that already decoded, is a qualified name whose prefix is declared
+// in scope (Namespaces in XML 1.0 §5) and no prefix is declared empty (its No
+// Prefix Undeclaring constraint; xmlns="", which resets the default namespace,
+// is allowed). encoding/xml passes a prefix bound to nothing off as the
+// element's namespace, so a body that ignores elements of namespaces it does
+// not know would ignore a mistyped one as an extension.
+func checkXMLPrefixes(data []byte) error {
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder.Entity = xml.HTMLEntity
+	declared := map[string]int{"xml": 1, "xmlns": 1}
+	var open [][]string
+	for {
+		token, err := decoder.RawToken()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			names := []xml.Name{token.Name}
+			var prefixes []string
+			for _, attr := range token.Attr {
+				names = append(names, attr.Name)
+				if attr.Name.Space == "xmlns" {
+					if attr.Value == "" {
+						return fmt.Errorf("prefix %q is declared empty", attr.Name.Local)
+					}
+					prefixes = append(prefixes, attr.Name.Local)
+					declared[attr.Name.Local]++
+				}
+			}
+			open = append(open, prefixes)
+			for _, name := range names {
+				if strings.Contains(name.Local, ":") || name.Space != "" && declared[name.Space] == 0 {
+					return fmt.Errorf("name %q has no declared prefix", xmlNameString(name))
+				}
+			}
+		case xml.EndElement:
+			if len(open) == 0 {
+				return fmt.Errorf("unexpected end element %q", xmlNameString(token.Name))
+			}
+			for _, prefix := range open[len(open)-1] {
+				declared[prefix]--
+			}
+			open = open[:len(open)-1]
+		}
+	}
+}
+
 // validXMLNameToken reports whether value is an XML 1.0 §2.3 Name. A request
 // that carries a property name as an attribute value rather than as an element
 // -- DAV:expand-property does -- has to check that itself, because the decoder

@@ -58,6 +58,10 @@ func (r *principalSearchUserRepo) ListActive(context.Context) ([]store.User, err
 	return slices.Clone(r.users), nil
 }
 
+func (r *principalSearchUserRepo) ListByIDs(_ context.Context, ids []int64) ([]store.User, error) {
+	return slices.DeleteFunc(slices.Clone(r.users), func(user store.User) bool { return !slices.Contains(ids, user.ID) }), nil
+}
+
 func (r *principalSearchUserRepo) ListActiveContaining(_ context.Context, search store.ActiveUserSearch) ([]store.User, error) {
 	if r.unnarrowed {
 		return slices.Clone(r.users), nil

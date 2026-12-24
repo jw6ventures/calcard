@@ -652,8 +652,7 @@ func (e *ifHeaderEvaluator) bindingOf(target davTarget, state ifResourceState, r
 	}
 	ctx := e.r.Context()
 	user, _ := auth.UserFromContext(ctx)
-	// canonicalCollectionPath resolves the segment trimmed.
-	segment := strings.TrimSpace(target.CollectionSegment)
+	segment := target.CollectionSegment
 	collectionID, found, err := resolve(ctx, user, segment)
 	switch {
 	case collectionSegmentUnresolved(err):
@@ -664,7 +663,8 @@ func (e *ifHeaderEvaluator) bindingOf(target davTarget, state ifResourceState, r
 	if !found {
 		collectionID = 0
 	}
-	if isDotSegment(segment) {
+	pendingName := strings.TrimSpace(segment)
+	if pendingName == "" || isDotSegment(pendingName) {
 		// No collection is ever named by a dot segment (canonicalCollectionPath).
 		return nil, "", nil
 	}
@@ -691,7 +691,7 @@ func (e *ifHeaderEvaluator) bindingOf(target davTarget, state ifResourceState, r
 	case collectionID != 0:
 		boundPath = collectionResourcePath(prefix, collectionID)
 	case binding.Segment != "":
-		boundPath = pendingCollectionPath(prefix, user.ID, segment)
+		boundPath = pendingCollectionPath(prefix, user.ID, pendingName)
 	}
 	if binding.Segment == "" && len(binding.MemberNames) == 0 {
 		return nil, "", nil

@@ -156,7 +156,7 @@
 //	calendar_object_dates.go       date and period value validation
 //	calendar_object_properties.go  submitted-property validation
 //	calendar_object_validation.go  validation entry points (storage, read, API)
-//	calendar_object_edits.go       server-side body completion edits and legacy duration canonicalization
+//	calendar_object_edits.go       server-side body completion edits and legacy line canonicalization
 //	calendar_object_tzid_rewrite.go TZID rewrite edits
 //	calendar_host_timezones.go     host-generated VTIMEZONE spans and edits
 //	submitted_zones.go             submitted VTIMEZONE reading

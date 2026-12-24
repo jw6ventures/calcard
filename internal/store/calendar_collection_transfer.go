@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -30,18 +32,49 @@ const (
 
 // CalendarCollectionMember is one calendar object resource the HTTP layer has
 // already read, authorized, and validated against the destination's storage
-// preconditions. RawICAL and ETag are the member exactly as it was read, which
-// the transfer stores unchanged; the store rejects the transfer if the stored
-// member no longer matches them. NewETag is the ETag a COPY gives the member's
-// copy, and Metadata the columns its body reads as.
+// preconditions. It names its body by hash, so a transfer holds no collection's
+// bodies in memory. BodyHash and ETag are the member exactly as it was read,
+// which a COPY or MOVE stores unchanged; the store rejects the transfer if the
+// stored member no longer matches them. A DELETE, which stores no member,
+// leaves BodyHash zero. NewETag is the ETag a COPY gives the member's copy, and
+// Metadata the columns its body reads as, which a COPY or MOVE requires.
 type CalendarCollectionMember struct {
 	ID           int64
 	UID          string
 	ResourceName string
-	RawICAL      string
+	BodyHash     CalendarBodyHash
 	ETag         string
 	NewETag      string
 	Metadata     *EventWriteMetadata
+	// TextOmitted reports that Metadata leaves out the body's summary,
+	// description and location, which can be nearly as large as the body. The
+	// store reads them from the stored body as it writes the member.
+	TextOmitted bool
+}
+
+// CalendarBodyHash is the SHA-256 of a calendar object's stored octets.
+type CalendarBodyHash [sha256.Size]byte
+
+// HashCalendarBody hashes raw as calendarBodyHashColumn hashes it when stored.
+func HashCalendarBody(raw string) CalendarBodyHash {
+	return sha256.Sum256([]byte(raw))
+}
+
+const calendarBodyHashColumn = `sha256(convert_to(raw_ical, 'UTF8'))`
+
+// transferBodyBatchBytes bounds the stored bodies a transfer holds at once
+// while it reads the text of members that omit it.
+const transferBodyBatchBytes = 4 << 20
+
+// CalendarBodyReader reads the bodies of a calendar's members as
+// EventRepository.ReadBodies does.
+type CalendarBodyReader func(ctx context.Context, ids []int64, maxBytes int) (MemberBodies[Event], error)
+
+// ListCalendarMemberMetadata reads every event of the calendar in id order,
+// without their bodies, as EventRepository.ListMetadataForCalendarPageAfter
+// reads them.
+func (s *Store) ListCalendarMemberMetadata(ctx context.Context, calendarID int64) ([]Event, error) {
+	return s.Events.ListMetadataForCalendarPageAfter(ctx, calendarID, 0, math.MaxInt32, EventFilter{})
 }
 
 // CalendarCollectionState is the destination collection as the HTTP layer found
@@ -87,11 +120,12 @@ type CalendarCollectionTransfer struct {
 	// the destination as it stands: neither ExpectedSourceCTag nor the CTag of
 	// ExpectedDestination is compared, while the destination's identity still
 	// is. It is called with each stored member that Members does not match
-	// exactly and the ACL entries stored at those members' paths, and returns
-	// each of them as a member to transfer, or an error that the transfer
-	// fails with. It runs while the collection's writers wait on the
-	// transaction, so it must not reach the database itself.
-	RevalidateMembers func(ctx context.Context, changed []Event, acl []ACLEntry) ([]CalendarCollectionMember, error)
+	// exactly, without its body, and the ACL entries stored at those members'
+	// paths, and returns each of them as a member to transfer, or an error
+	// that the transfer fails with. It runs while the collection's writers
+	// wait on the transaction, so it must reach the database only through
+	// readBodies, which reads the changed members' bodies in the transaction.
+	RevalidateMembers func(ctx context.Context, changed []Event, acl []ACLEntry, readBodies CalendarBodyReader) ([]CalendarCollectionMember, error)
 }
 
 // CalendarCollectionTransferResult reports the resulting collection, if the
@@ -287,7 +321,9 @@ func transferCalendarCollectionTx(ctx context.Context, tx *sql.Tx, transfer Cale
 		// to what their bodies read as, as a MOVE of one object sets them. Each
 		// row is written once, so its triggers fire as for one write of it.
 		if err := deferCalendarCTagTx(ctx, tx, moved.ID, func() error {
-			if err := moveEventsWithColumnsTx(ctx, tx, source.ID, moved.ID, transfer.Members); err != nil {
+			if err := writeMemberBatchesTx(ctx, tx, source.ID, transfer.Members, func(batch []CalendarCollectionMember) error {
+				return moveEventsWithColumnsTx(ctx, tx, source.ID, moved.ID, batch)
+			}); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx, `UPDATE events SET calendar_id=$1, last_modified=NOW() WHERE calendar_id=$2`, moved.ID, source.ID)
@@ -336,7 +372,9 @@ func transferCalendarCollectionTx(ctx context.Context, tx *sql.Tx, transfer Cale
 		written := 0
 		if transfer.Depth == "infinity" {
 			if err := deferCalendarCTagTx(ctx, tx, copied.ID, func() error {
-				return copyEventsTx(ctx, tx, source.ID, copied.ID, transfer.Members)
+				return writeMemberBatchesTx(ctx, tx, source.ID, transfer.Members, func(batch []CalendarCollectionMember) error {
+					return copyEventsTx(ctx, tx, source.ID, copied.ID, batch)
+				})
 			}); err != nil {
 				return nil, err
 			}
@@ -355,6 +393,60 @@ func transferCalendarCollectionTx(ctx context.Context, tx *sql.Tx, transfer Cale
 		return &CalendarCollectionTransferResult{Calendar: copied, Created: created}, nil
 	}
 	return nil, ErrNotFound
+}
+
+// writeMemberBatchesTx hands write every one of members, each with its text:
+// those that carry it first, all at once, and then those that omit it, in
+// batches whose bodies, read from calendar from, are bounded together by
+// transferBodyBatchBytes. write may move a batch's rows out of from.
+func writeMemberBatchesTx(ctx context.Context, tx *sql.Tx, from int64, members []CalendarCollectionMember, write func(batch []CalendarCollectionMember) error) error {
+	var complete, omitted []CalendarCollectionMember
+	for _, member := range members {
+		if member.TextOmitted {
+			omitted = append(omitted, member)
+		} else {
+			complete = append(complete, member)
+		}
+	}
+	if err := write(complete); err != nil {
+		return err
+	}
+	for len(omitted) > 0 {
+		batch, err := readOmittedTextTx(ctx, tx, from, omitted)
+		if err != nil {
+			return err
+		}
+		if err := write(batch); err != nil {
+			return err
+		}
+		omitted = omitted[len(batch):]
+	}
+	return nil
+}
+
+// readOmittedTextTx returns the leading members whose bodies one read of at
+// most transferBodyBatchBytes settles, at least one, with the text their
+// bodies carry.
+func readOmittedTextTx(ctx context.Context, tx *sql.Tx, calendarID int64, members []CalendarCollectionMember) ([]CalendarCollectionMember, error) {
+	const maxMembers = 256
+	ids := make([]int64, min(len(members), maxMembers))
+	for i := range ids {
+		ids[i] = members[i].ID
+	}
+	bodies, err := readEventBodies(ctx, newTxReader(tx), calendarID, ids, transferBodyBatchBytes)
+	if err != nil {
+		return nil, err
+	}
+	if bodies.Read < 1 || len(bodies.Members) != bodies.Read {
+		return nil, ErrResourceStateChanged
+	}
+	batch := slices.Clone(members[:bodies.Read])
+	for i, body := range bodies.Members {
+		metadata := *batch[i].Metadata
+		metadata.Summary, metadata.Description, metadata.Location = parseICalText(body.Row.RawICAL)
+		batch[i].Metadata, batch[i].TextOmitted = &metadata, false
+	}
+	return batch, nil
 }
 
 // moveEventsWithColumnsTx moves, in one statement, each of members still in
@@ -515,7 +607,7 @@ func newMemberColumns(members []CalendarCollectionMember) memberColumns {
 		recurrenceUntil: make([]sql.NullString, len(members)),
 	}
 	for i, member := range members {
-		metadata := calendarCollectionMemberMetadata(member)
+		metadata := member.Metadata
 		columns.ids[i], columns.allDay[i] = member.ID, metadata.AllDay
 		columns.summary[i], columns.description[i], columns.location[i] = nullableText(metadata.Summary), nullableText(metadata.Description), nullableText(metadata.Location)
 		columns.dtstart[i], columns.dtend[i] = nullableInstant(metadata.DTStart), nullableInstant(metadata.DTEnd)
@@ -600,26 +692,19 @@ func scanCalendar(scan rowScanner) (Calendar, error) {
 	return calendar, nil
 }
 
+// storedCalendarMember is a locked member row, read without its body.
+type storedCalendarMember struct {
+	Event
+	bodyHash CalendarBodyHash
+}
+
 // lockCalendarCollectionMembersTx locks the members of calendar calendarID and
 // returns the members transfer moves, copies or guards on: its own Members
 // when they match what is stored, and otherwise, when it can revalidate them,
 // the stored members, reusing each of its Members that still matches.
 func lockCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, calendarID int64, transfer CalendarCollectionTransfer) ([]CalendarCollectionMember, error) {
-	query := `SELECT ` + calendarObjectColumns + ` FROM events WHERE calendar_id=$1 ORDER BY id FOR UPDATE`
-	rows, err := tx.QueryContext(ctx, query, calendarID)
+	stored, err := selectCalendarMembersForUpdate(ctx, tx, calendarID, calendarCollectionTransferStoresMembers(transfer))
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var stored []Event
-	for rows.Next() {
-		event, err := scanEvent(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		stored = append(stored, event)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	exact := transfer.Operation != CalendarCollectionCopy || transfer.Depth != "0"
@@ -635,10 +720,32 @@ func lockCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, calendarID
 	return members, nil
 }
 
+// selectCalendarMembersForUpdate locks the members of calendar calendarID and
+// reads them without their bodies. PostgreSQL hashes each body when hashBodies
+// is set; the hashes are zero otherwise.
+func selectCalendarMembersForUpdate(ctx context.Context, tx *sql.Tx, calendarID int64, hashBodies bool) ([]storedCalendarMember, error) {
+	hash := `NULL::bytea`
+	if hashBodies {
+		hash = calendarBodyHashColumn
+	}
+	query := `SELECT ` + eventMetadataColumns + `, ` + hash + ` FROM events WHERE calendar_id=$1 ORDER BY id FOR UPDATE`
+	return queryMembers(ctx, newTxReader(tx), query, func(scan rowScanner) (storedCalendarMember, error) {
+		var member storedCalendarMember
+		var sum []byte
+		event, err := scanEventMetadata(func(dest ...any) error { return scan(append(dest, &sum)...) })
+		if err != nil {
+			return storedCalendarMember{}, err
+		}
+		member.Event = event
+		copy(member.bodyHash[:], sum)
+		return member, nil
+	}, calendarID)
+}
+
 // revalidateCalendarCollectionMembersTx returns stored as members, in stored
 // order: each of transfer's Members that still matches its stored row as it
 // is, and the rest as transfer's RevalidateMembers returns them.
-func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stored []Event, transfer CalendarCollectionTransfer) ([]CalendarCollectionMember, error) {
+func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stored []storedCalendarMember, transfer CalendarCollectionTransfer) ([]CalendarCollectionMember, error) {
 	supplied := make(map[int64]CalendarCollectionMember, len(transfer.Members))
 	for _, member := range transfer.Members {
 		supplied[member.ID] = member
@@ -647,8 +754,8 @@ func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stor
 	var changedPaths []string
 	for _, event := range stored {
 		if member, ok := supplied[event.ID]; !ok || !calendarCollectionMemberMatches(event, member) {
-			changed = append(changed, event)
-			changedPaths = append(changedPaths, MemberStatePath(transfer.SourceStatePath, storedResourceName(event)))
+			changed = append(changed, event.Event)
+			changedPaths = append(changedPaths, MemberStatePath(transfer.SourceStatePath, storedResourceName(event.Event)))
 		}
 	}
 	if len(changed) == 0 && len(stored) == len(transfer.Members) {
@@ -660,7 +767,9 @@ func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stor
 		if err != nil {
 			return nil, err
 		}
-		members, err := transfer.RevalidateMembers(ctx, changed, entries)
+		members, err := transfer.RevalidateMembers(ctx, changed, entries, func(ctx context.Context, ids []int64, maxBytes int) (MemberBodies[Event], error) {
+			return readEventBodies(ctx, newTxReader(tx), transfer.SourceID, ids, maxBytes)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -684,10 +793,10 @@ func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stor
 
 // validateCalendarCollectionMembers refuses members that do not each match a
 // stored member exactly, or, when exact, do not name every stored member.
-func validateCalendarCollectionMembers(stored []Event, members []CalendarCollectionMember, exact bool) error {
-	storedByName := make(map[string]Event, len(stored))
+func validateCalendarCollectionMembers(stored []storedCalendarMember, members []CalendarCollectionMember, exact bool) error {
+	storedByName := make(map[string]storedCalendarMember, len(stored))
 	for _, event := range stored {
-		storedByName[storedResourceName(event)] = event
+		storedByName[storedResourceName(event.Event)] = event
 	}
 	if exact && len(storedByName) != len(members) {
 		return ErrResourceStateChanged
@@ -706,9 +815,9 @@ func validateCalendarCollectionMembers(stored []Event, members []CalendarCollect
 	return nil
 }
 
-func calendarCollectionMemberMatches(event Event, member CalendarCollectionMember) bool {
-	return event.ID == member.ID && event.UID == member.UID && event.ETag == member.ETag && event.RawICAL == member.RawICAL &&
-		storedResourceName(event) == member.ResourceName
+func calendarCollectionMemberMatches(event storedCalendarMember, member CalendarCollectionMember) bool {
+	return event.ID == member.ID && event.UID == member.UID && event.ETag == member.ETag && event.bodyHash == member.BodyHash &&
+		storedResourceName(event.Event) == member.ResourceName
 }
 
 func calendarCollectionStateMatches(expected CalendarCollectionState, calendar *Calendar, compareCTag bool) bool {
@@ -721,35 +830,25 @@ func calendarCollectionStateMatches(expected CalendarCollectionState, calendar *
 // RemovedCalendarCollectionMembers is the RevalidateMembers of a DELETE, which
 // stores none of the members it removes and so takes each changed member as
 // it is stored.
-func RemovedCalendarCollectionMembers(_ context.Context, changed []Event, _ []ACLEntry) ([]CalendarCollectionMember, error) {
+func RemovedCalendarCollectionMembers(_ context.Context, changed []Event, _ []ACLEntry, _ CalendarBodyReader) ([]CalendarCollectionMember, error) {
 	members := make([]CalendarCollectionMember, 0, len(changed))
 	for _, event := range changed {
 		members = append(members, CalendarCollectionMember{
-			ID: event.ID, UID: event.UID, ResourceName: storedResourceName(event), RawICAL: event.RawICAL, ETag: event.ETag,
+			ID: event.ID, UID: event.UID, ResourceName: storedResourceName(event), ETag: event.ETag,
 		})
 	}
 	return members, nil
 }
 
-func calendarCollectionMemberMetadata(member CalendarCollectionMember) EventWriteMetadata {
-	if member.Metadata != nil {
-		return *member.Metadata
-	}
-	var metadata EventWriteMetadata
-	metadata.Summary, metadata.Description, metadata.Location, metadata.DTStart, metadata.DTEnd, metadata.AllDay = parseICalFields(member.RawICAL)
-	metadata.RecurrenceStart, metadata.RecurrenceUntil = recurrenceBoundsFromICal(member.RawICAL)
-	return metadata
-}
-
 // checkCalendarCollectionMembersStorable refuses members that transfer stores
-// when one has no body, or, for a COPY, no ETag for its copy.
+// when one has no body hash or metadata, or, for a COPY, no ETag for its copy.
 func checkCalendarCollectionMembersStorable(transfer CalendarCollectionTransfer, members []CalendarCollectionMember) error {
 	if !calendarCollectionTransferStoresMembers(transfer) {
 		return nil
 	}
 	for _, member := range members {
-		if member.RawICAL == "" || transfer.Operation == CalendarCollectionCopy && member.NewETag == "" {
-			return fmt.Errorf("calendar collection member %q has no body or ETag to store", member.ResourceName)
+		if member.BodyHash == (CalendarBodyHash{}) || member.Metadata == nil || transfer.Operation == CalendarCollectionCopy && member.NewETag == "" {
+			return fmt.Errorf("calendar collection member %q has no body hash, metadata or ETag to store", member.ResourceName)
 		}
 	}
 	return nil

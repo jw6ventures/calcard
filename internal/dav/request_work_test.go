@@ -640,16 +640,6 @@ func TestValidationOnAnyPoolRefusesOrReadsTheFundedMetadata(t *testing.T) {
 	}
 }
 
-// lastModifiedFirstEvents lists a calendar's members as PostgreSQL's
-// ListForCalendar does, most recently modified first.
-type lastModifiedFirstEvents struct{ *fakeEventRepo }
-
-func (r lastModifiedFirstEvents) ListForCalendar(ctx context.Context, calendarID int64) ([]store.Event, error) {
-	events, err := r.fakeEventRepo.ListForCalendar(ctx, calendarID)
-	slices.SortFunc(events, func(a, b store.Event) int { return b.LastModified.Compare(a.LastModified) })
-	return events, err
-}
-
 // A collection transfer whose pool runs out while a member's reading is
 // following its zone refuses that member with max-instances rather than
 // storing the times it would have read as UTC: every member the preflight
@@ -660,11 +650,9 @@ func (r lastModifiedFirstEvents) ListForCalendar(ctx context.Context, calendarID
 func TestCollectionTransferRefusesAMemberWhoseZoneThePoolCouldNotFollow(t *testing.T) {
 	skipUnderRace(t, "spends a whole transfer's pool, which the race detector makes too slow")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
-	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := map[string]*store.Event{}
 	add := func(position int, uid, raw string) {
-		events["1:"+uid] = &store.Event{ID: int64(position), CalendarID: 1, UID: uid, ResourceName: uid, ETag: "e", RawICAL: raw,
-			LastModified: base.Add(-time.Duration(position) * time.Minute)}
+		events["1:"+uid] = &store.Event{ID: int64(position), CalendarID: 1, UID: uid, ResourceName: uid, ETag: "e", RawICAL: raw}
 	}
 	for i := range 7 {
 		add(i+1, fmt.Sprintf("forty-%d", i), manyObservanceObject(fmt.Sprintf("forty-%d", i), 40, i*40, ""))
@@ -681,11 +669,15 @@ func TestCollectionTransferRefusesAMemberWhoseZoneThePoolCouldNotFollow(t *testi
 	}
 
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
-	h := NewDavServer(Options{Store: &store.Store{Events: lastModifiedFirstEvents{&fakeEventRepo{ignoreFilter: true, events: events}}}})
+	h := NewDavServer(Options{Store: &store.Store{Events: &fakeEventRepo{ignoreFilter: true, events: events}}})
 	req := httptest.NewRequest("MOVE", "/dav/calendars/1/", nil)
 	req = ensureRequestCaches(req.WithContext(auth.WithUser(req.Context(), &store.User{ID: 1})))
 	source := &store.CalendarAccess{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Source"}}
-	members, failures, _, err := h.preflightCalendarCollectionMembers(req, &store.User{ID: 1}, source, "infinity", store.CalendarCollectionMove)
+	listed, err := h.store.ListCalendarMemberMetadata(req.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, failures, _, err := h.preflightCalendarCollectionMembers(req.Context(), &store.User{ID: 1}, source, listed, store.CalendarCollectionMove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +744,11 @@ func TestCollectionTransferValidatesTwentyFiveThousandOrdinaryMembersAndARetry(t
 	source := &store.CalendarAccess{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Source"}}
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		got, failures, _, err := h.preflightCalendarCollectionMembers(req, &store.User{ID: 1}, source, "infinity", store.CalendarCollectionMove)
+		listed, err := h.store.ListCalendarMemberMetadata(req.Context(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, failures, _, err := h.preflightCalendarCollectionMembers(req.Context(), &store.User{ID: 1}, source, listed, store.CalendarCollectionMove)
 		if err != nil || len(failures) != 0 || len(got) != members {
 			t.Fatalf("attempt %d: %d members validated, %d refused, %v; want all %d", attempt, len(got), len(failures), err, members)
 		}

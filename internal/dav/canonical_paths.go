@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -11,6 +12,12 @@ import (
 )
 
 const pendingCollectionSegment = ".pending"
+
+// errTrimmedNameTaken answers a collection segment written with surrounding
+// white space that names no collection, but whose trimmed name does. Nothing is
+// mapped at it, and a collection created there would take the trimmed name, so
+// nothing can be created there either.
+var errTrimmedNameTaken = fmt.Errorf("%w: the name is taken without its surrounding white space", store.ErrNotFound)
 
 // canonicalDAVPath resolves an already-decoded path; canonicalDAVHref resolves
 // a percent-encoded href.
@@ -47,31 +54,29 @@ func (h *DavServer) canonicalCollectionPath(ctx context.Context, user *store.Use
 	// decoded %2F href spells it, keeps it. A Request-URI reaching such a
 	// path other than by %2F is refused before dispatch
 	// (unservableTargetStatus).
+	//
+	// The segment is resolved exactly as written, as every other lookup of it
+	// is: "Team " and "Team" can be two users' calendars, and a path resolved
+	// to one while the request acts on the other would authorize it by the
+	// wrong ACL.
 	segment, memberSegment, member := strings.Cut(trimmed, "/")
-	segment = strings.TrimSpace(segment)
-	if segment == "" {
-		return prefix, nil
-	}
-	// "." and ".." would clean pendingCollectionPath into the requester's or
-	// every user's pending scope, which no request may address: they name no
-	// collection.
-	if isDotSegment(segment) {
+	// White space alone, "." and ".." would clean pendingCollectionPath into
+	// the requester's or every user's pending scope, which no request may
+	// address: they name no collection.
+	if name := strings.TrimSpace(segment); name == "" || isDotSegment(name) {
 		return "", store.ErrNotFound
 	}
 
 	id, ok, err := resolve(ctx, user, segment)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) && !member {
-			if user != nil {
-				return pendingCollectionPath(prefix, user.ID, segment), nil
-			}
-			return cleanPath, nil
+			return h.creatableCollectionPath(ctx, user, cleanPath, prefix, segment, resolve)
 		}
 		return "", err
 	}
 	if !ok {
-		if !member && user != nil {
-			return pendingCollectionPath(prefix, user.ID, segment), nil
+		if !member {
+			return h.creatableCollectionPath(ctx, user, cleanPath, prefix, segment, resolve)
 		}
 		return cleanPath, nil
 	}
@@ -94,6 +99,28 @@ func (h *DavServer) canonicalCollectionPath(ctx context.Context, user *store.Use
 	return objectStatePath(canonical, resourceName), nil
 }
 
+// creatableCollectionPath is the canonical path of segment, a collection
+// segment of cleanPath naming no collection: where user's locks on the
+// collection still to be created there are stored, under the trimmed name it
+// would take. It fails with errTrimmedNameTaken where that name is another
+// collection's. Without a user nothing can be created, and it is cleanPath.
+func (h *DavServer) creatableCollectionPath(ctx context.Context, user *store.User, cleanPath, prefix, segment string, resolve func(context.Context, *store.User, string) (int64, bool, error)) (string, error) {
+	if user == nil {
+		return cleanPath, nil
+	}
+	name := strings.TrimSpace(segment)
+	if name != segment {
+		_, taken, err := resolve(ctx, user, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
+		if taken {
+			return "", errTrimmedNameTaken
+		}
+	}
+	return pendingCollectionPath(prefix, user.ID, name), nil
+}
+
 // privilegeDecisionPath is the canonical path a privilege on the resource at
 // the decoded cleanPath is decided at, or cleanPath when it has none.
 func (h *DavServer) privilegeDecisionPath(ctx context.Context, user *store.User, cleanPath string) (string, error) {
@@ -105,6 +132,23 @@ func (h *DavServer) privilegeDecisionPath(ctx context.Context, user *store.User,
 		return cleanPath, nil
 	}
 	return canonicalPath, nil
+}
+
+// collectionDecisionPath is privilegeDecisionPath for the resource at
+// cleanPath, collection id under prefix or one of its members, where the
+// caller has resolved id itself. A path that resolves outside that collection
+// is not found: a privilege on one collection is never decided by the ACL of
+// another.
+func (h *DavServer) collectionDecisionPath(ctx context.Context, user *store.User, prefix string, id int64, cleanPath string) (string, error) {
+	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
+	if err != nil {
+		return "", err
+	}
+	collectionPath := collectionResourcePath(prefix, id)
+	if decisionPath != collectionPath && !strings.HasPrefix(decisionPath, collectionPath+"/") {
+		return "", store.ErrNotFound
+	}
+	return decisionPath, nil
 }
 
 // memberDecisionPath is the canonical path a privilege on the member

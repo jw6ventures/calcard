@@ -16,7 +16,7 @@ func (h *DavServer) lockDiscoveryForPath(ctx context.Context, resourcePath strin
 	}
 	resourcePath, paths := h.lockLookupPathsForResource(ctx, resourcePath)
 
-	locks, err := h.locksForLookupPaths(ctx, paths)
+	locks, err := h.indexedLocks(ctx, paths, true)
 	if err != nil {
 		return nil, err
 	}
@@ -29,8 +29,15 @@ func (h *DavServer) lockDiscoveryForPath(ctx context.Context, resourcePath strin
 	activeLocks := make([]activeLock, 0, len(locks))
 	for i := range locks {
 		lock := locks[i]
-		if !sameLockRoot(lock.ResourcePath, resourcePath) && lock.Depth != depthInfinity {
-			continue
+		if !sameLockRoot(lock.ResourcePath, resourcePath) {
+			if lock.Depth != depthInfinity {
+				continue
+			}
+			// The owner is text of the holder's choosing, which RFC 4918
+			// §14.1 leaves optional. It is reported at the lock's root, not
+			// again on every resource below, where a few locks of one user
+			// would make the collection too large to list for every other.
+			lock.OwnerInfo = ""
 		}
 		activeLocks = append(activeLocks, activeLockFromStoreLock(&lock, user != nil && lock.UserID == user.ID))
 	}
@@ -53,25 +60,40 @@ func (h *DavServer) lockLookupPathsForResource(ctx context.Context, resourcePath
 // locksForLookupPaths returns the active locks for the given lookup paths,
 // served from the request's lock index for the paths it has read and read from
 // the store, then indexed, for the rest. A request without a lock index state
-// reads the store each time.
+// reads the store each time. The locks need not carry their OwnerInfo, which
+// deciding whether a lock lets a request through never reads.
 func (h *DavServer) locksForLookupPaths(ctx context.Context, paths []string) ([]store.Lock, error) {
+	return h.indexedLocks(ctx, paths, false)
+}
+
+// readLocks reads the active locks at paths from the store.
+func (h *DavServer) readLocks(ctx context.Context, paths []string, withOwners bool) ([]store.Lock, error) {
+	if withOwners {
+		return h.store.Locks.ListByResourcesWithOwners(ctx, paths)
+	}
+	return h.store.Locks.ListByResources(ctx, paths)
+}
+
+// indexedLocks is locksForLookupPaths, whose locks carry their OwnerInfo when
+// withOwners is set.
+func (h *DavServer) indexedLocks(ctx context.Context, paths []string, withOwners bool) ([]store.Lock, error) {
 	idx := lockBatchIndexFromContext(ctx)
 	if idx == nil || idx.isStale() {
-		locks, err := h.store.Locks.ListByResources(ctx, paths)
+		locks, err := h.readLocks(ctx, paths, withOwners)
 		if err != nil {
 			return nil, err
 		}
 		if state := davRequestStateFromContext(ctx); state != nil {
-			state.setLockIndex(newLockBatchIndex(paths, locks))
+			state.setLockIndex(newLockBatchIndex(paths, locks, withOwners))
 		}
 		return locks, nil
 	}
-	if missing := idx.unfetched(paths); len(missing) > 0 {
-		locks, err := h.store.Locks.ListByResources(ctx, missing)
+	if missing := idx.unfetched(paths, withOwners); len(missing) > 0 {
+		locks, err := h.readLocks(ctx, missing, withOwners)
 		if err != nil {
 			return nil, err
 		}
-		idx.add(missing, locks)
+		idx.add(missing, locks, withOwners)
 	}
 	return idx.locksForPaths(paths), nil
 }
@@ -101,11 +123,11 @@ func (h *DavServer) prefetchLockBatchIndex(ctx context.Context, responses []resp
 	if len(union.items) == 0 {
 		return ctx, nil
 	}
-	locks, err := h.store.Locks.ListByResources(ctx, union.items)
+	locks, err := h.readLocks(ctx, union.items, true)
 	if err != nil {
 		return nil, err
 	}
-	return withLockBatchIndex(ctx, newLockBatchIndex(union.items, locks)), nil
+	return withLockBatchIndex(ctx, newLockBatchIndex(union.items, locks, true)), nil
 }
 
 // sameLockRoot reports whether a lock stored at lockPath is rooted at the

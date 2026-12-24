@@ -212,16 +212,28 @@ func TestHelmChartRequiresABaseURL(t *testing.T) {
 	}
 }
 
-// TestHelmChartRefusesDatabasePoolSizesTheServerRefuses renders with schema
-// validation skipped, so the templates alone must refuse the pool sizes the
-// server would refuse at startup.
+// TestHelmChartRefusesDatabasePoolSizesTheServerRefuses covers the pool sizes
+// the server would refuse at startup. The schema leaves maxOpenConns 1 to the
+// template, because it can only report "'not' failed" where the template can say
+// which value to use, so that message must appear with schema validation on.
 func TestHelmChartRefusesDatabasePoolSizesTheServerRefuses(t *testing.T) {
-	for _, tc := range []struct{ set, want string }{
-		{"app.db.maxOpenConns=1", "app.db.maxOpenConns must be 0 (no limit) or at least 2"},
-		{"app.db.maxReadSnapshotConns=0", "app.db.maxReadSnapshotConns must be an integer of at least 1"},
+	const (
+		poolTooSmall      = "app.db.maxOpenConns must be 0 (no limit) or at least 2 (got 1)"
+		noReadConnections = "app.db.maxReadSnapshotConns must be an integer of at least 1"
+	)
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		set   string
+		want  string
+	}{
+		{"maxOpenConns 1", nil, "app.db.maxOpenConns=1", poolTooSmall},
+		{"maxOpenConns 1 without the schema", []string{"--skip-schema-validation"}, "app.db.maxOpenConns=1", poolTooSmall},
+		{"maxReadSnapshotConns 0 without the schema", []string{"--skip-schema-validation"}, "app.db.maxReadSnapshotConns=0", noReadConnections},
 	} {
-		t.Run(tc.set, func(t *testing.T) {
-			args := append([]string{"template", "calcard-test", chartPath, "--skip-schema-validation"}, ciValues()...)
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"template", "calcard-test", chartPath}, tc.flags...)
+			args = append(args, ciValues()...)
 			args = append(args, "--set", tc.set)
 			output, err := runHelm(t, args...)
 			if err == nil {
@@ -316,6 +328,40 @@ func TestHelmChartIngressTerminatesTLSOnTheBaseURLHost(t *testing.T) {
 	}
 	if !hasLine(tls, `- "`+baseURLHost+`"`) {
 		t.Fatalf("ingress TLS block does not cover the app.baseUrl host %q:\n%s", baseURLHost, ingress)
+	}
+}
+
+// An Ingress host is a DNS name, and the Kubernetes API refuses one carrying a
+// port, so the port app.baseUrl may name must not reach the rule or the TLS
+// block. The chart default case sets no base URL at all.
+func TestHelmChartIngressDropsTheBaseURLPort(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"chart default", nil, "localhost"},
+		{"port", []string{"--set", "app.baseUrl=https://cal.example.test:8443"}, "cal.example.test"},
+		{"path after port", []string{"--set", "app.baseUrl=https://cal.example.test:8443/calendar"}, "cal.example.test"},
+		{"colon in path", []string{"--set", "app.baseUrl=https://cal.example.test/a:1"}, "cal.example.test"},
+		{"no scheme", []string{"--set", "app.baseUrl=cal.example.test:8443"}, "cal.example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"template", "calcard-test", chartPath, "--set", "app.db.host=db.example.test"}, tc.args...)
+			output, err := runHelm(t, args...)
+			if err != nil {
+				t.Fatalf("helm template failed: %v\n%s", err, output)
+			}
+			ingress := requireDocument(t, splitRenderedDocuments(output), "ingress.yaml")
+			rules, _ := blockUnder(ingress, "rules:")
+			if !hasLine(rules, `- host: "`+tc.want+`"`) {
+				t.Errorf("ingress does not route %q:\n%s", tc.want, ingress)
+			}
+			tls, _ := blockUnder(ingress, "tls:")
+			if !hasLine(tls, `- "`+tc.want+`"`) {
+				t.Errorf("ingress TLS block does not cover %q:\n%s", tc.want, ingress)
+			}
+		})
 	}
 }
 
@@ -542,6 +588,102 @@ func TestHelmChartReplacesPodsRatherThanRollingThem(t *testing.T) {
 	}
 	if strings.Contains(strategy, "rollingUpdate") {
 		t.Errorf("strategy carries a rollingUpdate block, which Kubernetes rejects beside Recreate:\n%s", strategy)
+	}
+}
+
+// podTemplate returns the app Deployment's pod template. Kubernetes replaces the
+// pods exactly when it changes.
+func podTemplate(t *testing.T, documents map[string]string) string {
+	t.Helper()
+	deployment := requireDocument(t, documents, "app-deployment.yaml")
+	template, ok := blockUnder(deployment, "template:")
+	if !ok {
+		t.Fatalf("app deployment has no pod template:\n%s", deployment)
+	}
+	return template
+}
+
+// The server reads its settings from the environment at startup, and editing a
+// ConfigMap or Secret does not restart the pods that read it, so a changed value
+// has to change the pod template too.
+func TestHelmChartRollsThePodsWhenConfigurationChanges(t *testing.T) {
+	for _, tc := range []struct{ name, before, after string }{
+		{"configmap", "app.db.maxOpenConns=2", "app.db.maxOpenConns=3"},
+		{"oauth client secret", "app.oauth.clientSecret=before-value", "app.oauth.clientSecret=after-value"},
+		{"session secret", "app.sessionSecret=before-value", "app.sessionSecret=after-value"},
+		{"database password", "app.db.password=before-value", "app.db.password=after-value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := podTemplate(t, renderChart(t, "--set", tc.before))
+			if again := podTemplate(t, renderChart(t, "--set", tc.before)); again != before {
+				t.Errorf("unchanged configuration changed the pod template:\n%s\n%s", before, again)
+			}
+			after := podTemplate(t, renderChart(t, "--set", tc.after))
+			if after == before {
+				t.Errorf("changing %s to %s left the pod template unchanged, so pods keep the old setting:\n%s", tc.before, tc.after, after)
+			}
+			if strings.Contains(before, "before-value") || strings.Contains(after, "after-value") {
+				t.Errorf("pod template carries a secret value:\n%s\n%s", before, after)
+			}
+		})
+	}
+}
+
+// A hash whose only unknown is the database password lets anyone able to read
+// pods, but not Secrets, test guesses at it offline. The password may therefore
+// reach the pod template only beside a session or OAuth client secret; without
+// one, a password change must leave no trace there.
+func TestHelmChartHashesTheDatabasePasswordOnlyBesideAnAppSecret(t *testing.T) {
+	const (
+		externalSession = "app.sessionSecretExistingSecret.name=external-session"
+		externalOAuth   = "app.oauth.clientSecretExistingSecret.name=external-oauth"
+		emptySession    = "app.sessionSecret="
+		emptyOAuth      = "app.oauth.clientSecret="
+	)
+	for _, tc := range []struct {
+		name       string
+		appSecrets string
+		hashed     bool
+	}{
+		{"both external", externalSession + "," + externalOAuth, false},
+		{"both empty", emptySession + "," + emptyOAuth, false},
+		{"session external and oauth empty", externalSession + "," + emptyOAuth, false},
+		{"only session inline", externalOAuth, true},
+		{"only oauth inline", externalSession, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := podTemplate(t, renderChart(t, "--set", tc.appSecrets, "--set", "app.db.password=before-value"))
+			after := podTemplate(t, renderChart(t, "--set", tc.appSecrets, "--set", "app.db.password=after-value"))
+			if changed := before != after; changed != tc.hashed {
+				t.Errorf("a database password change altered the pod template: %t, want %t:\n%s\n%s", changed, tc.hashed, before, after)
+			}
+		})
+	}
+}
+
+// The ConfigMap and Secrets carry the chart version in their labels. A new chart
+// version that changes neither the image nor a setting must not restart pods.
+func TestHelmChartKeepsThePodsWhenOnlyTheChartVersionChanges(t *testing.T) {
+	const version = "version: 1.0.0"
+	chart := copyChart(t)
+	path := filepath.Join(chart, "Chart.yaml")
+	metadata, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read chart metadata: %v", err)
+	}
+	if !strings.Contains(string(metadata), version) {
+		t.Fatalf("chart metadata does not declare %q:\n%s", version, metadata)
+	}
+	bumped := strings.Replace(string(metadata), version, "version: 1.0.1", 1)
+	if err := os.WriteFile(path, []byte(bumped), 0o600); err != nil {
+		t.Fatalf("write chart metadata: %v", err)
+	}
+	output, err := runHelm(t, append([]string{"template", "calcard-test", chart}, ciValues()...)...)
+	if err != nil {
+		t.Fatalf("helm template failed: %v\n%s", err, output)
+	}
+	if before, after := podTemplate(t, renderChart(t)), podTemplate(t, splitRenderedDocuments(output)); after != before {
+		t.Fatalf("a chart version bump alone changed the pod template:\n%s\n%s", before, after)
 	}
 }
 
@@ -974,6 +1116,31 @@ func TestHelmChartRefusesNonIntegerNumbers(t *testing.T) {
 	}
 }
 
+// copyChart returns the path of a copy of the chart that a test may edit.
+func copyChart(t *testing.T) string {
+	t.Helper()
+	chart := filepath.Join(t.TempDir(), "calcard")
+	if err := os.CopyFS(chart, os.DirFS(chartPath)); err != nil {
+		t.Fatalf("copy chart: %v", err)
+	}
+	return chart
+}
+
+// chartOverReleasedValues returns a copy of the chart whose defaults are those
+// release shipped, which is what helm upgrade --reuse-values renders.
+func chartOverReleasedValues(t *testing.T, release string) string {
+	t.Helper()
+	released, err := os.ReadFile(filepath.Join("testdata", "values-"+release+".yaml"))
+	if err != nil {
+		t.Fatalf("read %s values: %v", release, err)
+	}
+	chart := copyChart(t)
+	if err := os.WriteFile(filepath.Join(chart, "values.yaml"), released, 0o600); err != nil {
+		t.Fatalf("write %s values: %v", release, err)
+	}
+	return chart
+}
+
 // helm upgrade --reuse-values does not merge the new chart's values.yaml: it
 // replaces the chart's defaults with the previous release's, so every key a
 // later chart introduced is absent rather than defaulted. Rendering a copy of
@@ -983,17 +1150,7 @@ func TestHelmChartRefusesNonIntegerNumbers(t *testing.T) {
 func TestHelmChartRendersOverReusedV1_1Values(t *testing.T) {
 	for _, release := range []string{"v1.1.4", "v1.1.9"} {
 		t.Run(release, func(t *testing.T) {
-			released, err := os.ReadFile(filepath.Join("testdata", "values-"+release+".yaml"))
-			if err != nil {
-				t.Fatalf("read %s values: %v", release, err)
-			}
-			chart := filepath.Join(t.TempDir(), "calcard")
-			if err := os.CopyFS(chart, os.DirFS(chartPath)); err != nil {
-				t.Fatalf("copy chart: %v", err)
-			}
-			if err := os.WriteFile(filepath.Join(chart, "values.yaml"), released, 0o600); err != nil {
-				t.Fatalf("write %s values: %v", release, err)
-			}
+			chart := chartOverReleasedValues(t, release)
 
 			// The release's own values are re-validated against this chart's
 			// schema, and a 1.1.x release could quote its ports.
@@ -1029,6 +1186,30 @@ func TestHelmChartRendersOverReusedV1_1Values(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// v1.2.0 introduced app.db.maxOpenConns and accepted 1, which this chart
+// refuses. An operator reusing those values must be told what to set instead,
+// and the smallest pool still allowed must reach the server.
+func TestHelmChartRendersOverReusedV1_2_0PoolSizes(t *testing.T) {
+	args := append([]string{"template", "calcard-test", chartOverReleasedValues(t, "v1.2.0")}, ciValues()...)
+
+	output, err := runHelm(t, append(args, "--set", "app.db.maxOpenConns=1")...)
+	if err == nil {
+		t.Fatalf("chart rendered a reused maxOpenConns of 1:\n%s", output)
+	}
+	if want := "app.db.maxOpenConns must be 0 (no limit) or at least 2 (got 1)"; !strings.Contains(output, want) {
+		t.Fatalf("expected the refusal to say %q, got:\n%s", want, output)
+	}
+
+	output, err = runHelm(t, append(args, "--set", "app.db.maxOpenConns=2")...)
+	if err != nil {
+		t.Fatalf("chart refused a reused maxOpenConns of 2: %v\n%s", err, output)
+	}
+	configmap := requireDocument(t, splitRenderedDocuments(output), "configmap.yaml")
+	if !hasLine(configmap, `APP_DB_MAX_OPEN_CONNS: "2"`) {
+		t.Fatalf("configmap does not carry the reused maxOpenConns:\n%s", configmap)
 	}
 }
 

@@ -38,41 +38,68 @@ func editsDelta(edits []bodyEdit) int64 {
 	return delta
 }
 
-// applyBodyEdits splices edits, which do not overlap, into raw. Edits starting
-// at one offset are applied in the order given.
-func applyBodyEdits(raw string, edits []bodyEdit) string {
+// applyBodyEdits splices edits into raw. Edits starting at one offset are
+// applied in the order given. ok is false when two edits overlap: both replace
+// one octet, or one inserts inside the span another replaces. An insertion
+// where a replaced span starts or ends overlaps nothing.
+func applyBodyEdits(raw string, edits []bodyEdit) (edited string, ok bool) {
 	if len(edits) == 0 {
-		return raw
+		return raw, true
 	}
 	slices.SortStableFunc(edits, func(a, b bodyEdit) int { return a.start - b.start })
 	var out strings.Builder
 	out.Grow(len(raw) + int(max(editsDelta(edits), 0)))
-	cursor := 0
+	replacedStart, cursor := 0, 0 // the last replaced span, which ends at cursor.
 	for _, edit := range edits {
+		insertion := edit.start == edit.end
+		if edit.start < cursor && !(insertion && edit.start == replacedStart) {
+			return "", false
+		}
 		if edit.start > cursor {
 			out.WriteString(raw[cursor:edit.start])
+			cursor = edit.start
 		}
 		out.WriteString(edit.text)
-		cursor = max(cursor, edit.end)
+		if !insertion {
+			replacedStart, cursor = edit.start, edit.end
+		}
 	}
 	out.WriteString(raw[cursor:])
-	return out.String()
+	return out.String(), true
+}
+
+// editsOutsideReplacements returns edits, which replace or insert whole lines,
+// without those inside a span one of replacements replaces: a blank line in a
+// definition that is itself removed needs no removal of its own.
+func editsOutsideReplacements(edits, replacements []bodyEdit) []bodyEdit {
+	spans := slices.DeleteFunc(slices.Clone(replacements), func(edit bodyEdit) bool { return edit.start == edit.end })
+	slices.SortFunc(spans, func(a, b bodyEdit) int { return a.start - b.start })
+	return slices.DeleteFunc(slices.Clone(edits), func(edit bodyEdit) bool {
+		// The first span ending after edit starts is the only one it can be in.
+		i, _ := slices.BinarySearchFunc(spans, edit.start, func(span bodyEdit, start int) int { return span.end - start - 1 })
+		return i < len(spans) && spans[i].start < edit.end && edit.end <= spans[i].end
+	})
 }
 
 // completeCalendarObject is the body a submitted object that the validator
-// accepted is stored as: raw, whose unfolded content lines are lines and whose
-// components are root, with the edits blankLineEdits, oneDayDateEndEdits,
-// tzidRewriteEdits, requiredPropertyEdits and hostTimezoneEdits describe.
+// accepted is stored as: raw, which ical.TrimLeading leaves as it is, whose
+// unfolded content lines are lines and whose components are root, with the
+// edits blankLineEdits, oneDayDateEndEdits, tzidRewriteEdits,
+// requiredPropertyEdits and hostTimezoneEdits describe.
 // tzidRewriteEdits' trims are made unconditionally, like blankLineEdits and
 // oneDayDateEndEdits: trimming or dropping a TZID only shrinks the unfolded
-// line, which is written folded only while the folds keep the object within
-// limit octets. Its UTC rewrites, like requiredPropertyEdits' and
-// hostTimezoneEdits', are made only while the object stays within limit
-// octets, folded or else unfolded, so a client can always write back what it
-// read: rewriting a value naming UTC removes a whole ";TZID=..." parameter
-// while adding one "Z" per value it qualifies, which grows a line with more
-// values in its list than the parameter held letters. Everything else in raw
-// is kept octet for octet.
+// line, and the day after a date is as long as the date, so either line is
+// written folded only while the folds keep the object within limit octets. Its
+// UTC rewrites, like requiredPropertyEdits' and hostTimezoneEdits', are made
+// only while the object stays within limit octets, folded or else unfolded, so
+// a client can always write back what it read: rewriting a value naming UTC
+// removes a whole ";TZID=..." parameter while adding one "Z" per value it
+// qualifies, which grows a line with more values in its list than the
+// parameter held letters. Everything else in raw is kept octet for octet.
+// Each line is rewritten by one edit at most, and a definition
+// hostTimezoneEdits replaces is removed whole, without the edits inside it
+// (editsOutsideReplacements). Should two edits overlap all the same, raw, which
+// the validator accepted, is stored as it is.
 // generate has ical.VTimezone's contract, and countedEnd is as
 // hostTimezoneSpans reads it.
 func completeCalendarObject(raw string, lines []string, root *icalNode, countedEnd, now time.Time, generate func(tzid string, first, last time.Time) (string, bool), limit int64) string {
@@ -80,8 +107,10 @@ func completeCalendarObject(raw string, lines []string, root *icalNode, countedE
 	if !ok {
 		return raw
 	}
-	edits := append(blankLineEdits(lines, offsets), oneDayDateEndEdits(raw, lines, offsets)...)
-	trims, utcRewrites := tzidRewriteEdits(raw, lines, offsets, root)
+	edits := blankLineEdits(lines, offsets)
+	dateEnds := oneDayDateEnds(lines)
+	trims, utcRewrites := tzidRewriteEdits(raw, lines, offsets, root, dateEnds)
+	trims = append(trims, oneDayDateEndEdits(raw, offsets, dateEnds)...)
 	size := int64(len(raw)) + editsDelta(edits)
 	if size+editsDelta(trims) > limit {
 		trims = unfoldedEdits(trims)
@@ -97,12 +126,17 @@ func completeCalendarObject(raw string, lines []string, root *icalNode, countedE
 	}
 	if required := requiredPropertyEdits(raw, lines, offsets, now); size+editsDelta(required) <= limit {
 		edits = append(edits, required...)
-		size += editsDelta(required)
 	}
-	if zones := hostTimezoneEdits(raw, lines, offsets, root, countedEnd, generate); size+editsDelta(zones) <= limit {
-		edits = append(edits, zones...)
+	zones := hostTimezoneEdits(raw, lines, offsets, root, countedEnd, generate)
+	outsideZones := editsOutsideReplacements(edits, zones)
+	if int64(len(raw))+editsDelta(outsideZones)+editsDelta(zones) <= limit {
+		edits = append(outsideZones, zones...)
 	}
-	return applyBodyEdits(raw, edits)
+	completed, ok := applyBodyEdits(raw, edits)
+	if !ok {
+		return raw
+	}
+	return completed
 }
 
 // blankLineEdits removes each empty line inside the object, lines and offsets
@@ -228,19 +262,31 @@ func requiredPropertyEdits(raw string, lines []string, offsets []int, now time.T
 	return edits
 }
 
-// oneDayDateEndEdits rewrites each VEVENT's DATE DTEND equal to its DATE
-// DTSTART to the day after. Calendar applications export a one-day event that
-// way, which RFC 5545 §3.8.2.2 does not admit -- DTEND is later than DTSTART,
-// and a DATE DTEND is the day after the event's last (§3.6.1) -- and every
-// reader here already reads it as occupying its day. The line keeps its name,
-// parameters and line ending; a DTEND before its DTSTART, and a DATE-TIME one,
-// are left as they are.
-func oneDayDateEndEdits(raw string, lines []string, offsets []int) []bodyEdit {
+// oneDayDateEndEdits replaces each line dateEnds, as oneDayDateEnds returns it,
+// holds, keeping its line ending.
+func oneDayDateEndEdits(raw string, offsets []int, dateEnds map[int]string) []bodyEdit {
+	edits := make([]bodyEdit, 0, len(dateEnds))
+	for i, line := range dateEnds {
+		start, end := offsets[i], offsets[i+1]
+		edits = append(edits, rewrittenLineEdit(start, end, line, lineEndingBefore(raw, end)))
+	}
+	return edits
+}
+
+// oneDayDateEnds is, by its index in lines, what each VEVENT's DATE DTEND equal
+// to its DATE DTSTART is stored as: the day after. Calendar applications export
+// a one-day event that way, which RFC 5545 §3.8.2.2 does not admit -- DTEND is
+// later than DTSTART, and a DATE DTEND is the day after the event's last
+// (§3.6.1) -- and every reader here already reads it as occupying its day. The
+// line keeps its name and parameters, less a TZID, which RFC 5545 §3.2.19 does
+// not let qualify a DATE; a DTEND before its DTSTART, and a DATE-TIME one, are
+// left as they are.
+func oneDayDateEnds(lines []string) map[int]string {
 	type dateLine struct {
 		index          int
 		keyPart, value string
 	}
-	var edits []bodyEdit
+	dateEnds := make(map[int]string)
 	depth := 0
 	inEvent := false
 	var start, end *dateLine
@@ -261,9 +307,8 @@ func oneDayDateEndEdits(raw string, lines []string, offsets []int) []bodyEdit {
 				endForm, endOK := parseICalDateForm(end.value)
 				if day, err := time.Parse("20060102", end.value); err == nil && startOK && endOK &&
 					startForm == icalDateOnly && endForm == icalDateOnly && start.value == end.value {
-					begin, finish := offsets[end.index], offsets[end.index+1]
-					edits = append(edits, bodyEdit{start: begin, end: finish,
-						text: end.keyPart + ":" + day.AddDate(0, 0, 1).Format(ical.DateLayout) + lineEndingBefore(raw, finish)})
+					keyPart := withoutTZIDParameters(end.keyPart, tzidParameters(end.keyPart))
+					dateEnds[end.index] = keyPart + ":" + day.AddDate(0, 0, 1).Format(ical.DateLayout)
 				}
 			}
 			if depth == 2 {
@@ -284,7 +329,7 @@ func oneDayDateEndEdits(raw string, lines []string, offsets []int) []bodyEdit {
 			}
 		}
 	}
-	return edits
+	return dateEnds
 }
 
 // rewrittenLineEdit replaces raw[start:end], a logical line that ended in
@@ -343,8 +388,9 @@ func firstKeptComponentLine(lines []string, removed map[int]int) (int, bool) {
 }
 
 // logicalLineOffsets returns where in raw each of lines, its unfolded content
-// lines as ical.UnfoldLines splits them, starts, followed by len(raw). ok is
-// false when raw does not hold as many content lines.
+// lines as ical.UnfoldLines splits them, starts, followed by len(raw).
+// ical.UnfoldLines skips what ical.TrimLeading drops, so raw must have been
+// trimmed by it. ok is false when raw does not hold as many content lines.
 func logicalLineOffsets(raw string, lines []string) (offsets []int, ok bool) {
 	offsets = make([]int, 0, len(lines)+1)
 	for start := 0; start < len(raw); {
@@ -386,28 +432,39 @@ func physicalLineEnd(raw string, start int) (end, next int) {
 	return end, end + 1
 }
 
-// canonicalLegacyDurations returns raw with every duration that
-// ical.ParseDuration reads but ical.ValidDuration refuses -- one an object was
-// stored with before RFC 5545 §3.3.6 was enforced -- written as
-// ical.FormatDuration spells the length ParseDuration reads, so the object
-// keeps every length it was read with. It reads the durations
-// strictDurations checks: DURATION, a relative TRIGGER, and the duration that
-// ends a period of an RDATE or FREEBUSY. A rewritten line is folded as
-// rewrittenLine folds it; every other octet is kept. A body the rewrite takes
-// past the size limit is refused by the validation that follows.
-func canonicalLegacyDurations(raw string) string {
+// canonicalLegacyLines returns raw with the lines an object may have been
+// stored with before RFC 5545's grammar was enforced on them written within
+// it, saying what they were read as.
+//
+// Every duration that ical.ParseDuration reads but ical.ValidDuration refuses
+// (§3.3.6) is written as ical.FormatDuration spells the length ParseDuration
+// reads. It reads the durations strictDurations checks: DURATION, a relative
+// TRIGGER, and the duration that ends a period of an RDATE or FREEBUSY. An
+// EXDATE or RDATE that uniformDateList refuses is written as two, one holding
+// its dates and one the rest.
+//
+// A rewritten line is folded as rewrittenLine folds it; every other octet is
+// kept. A body the rewrite takes past the size limit is refused by the
+// validation that follows.
+func canonicalLegacyLines(raw string) string {
 	var b strings.Builder
 	changed := false
 	for start := 0; start < len(raw); {
 		end, next := logicalLineEnd(raw, start)
 		unfolded, _ := unfoldedLine(raw[start:end])
+		rewritten := splitMixedDateList(unfolded)
 		if line, ok := canonicalDurationLine(unfolded); ok {
+			rewritten = []string{line}
+		}
+		if len(rewritten) > 0 {
 			if !changed {
 				b.Grow(len(raw) + 64)
 				b.WriteString(raw[:start])
 				changed = true
 			}
-			b.WriteString(rewrittenLine(line, raw[end:next]))
+			for _, line := range rewritten {
+				b.WriteString(rewrittenLine(line, raw[end:next]))
+			}
 		} else if changed {
 			b.WriteString(raw[start:next])
 		}
@@ -419,8 +476,23 @@ func canonicalLegacyDurations(raw string) string {
 	return b.String()
 }
 
+// splitMixedDateList is line, when it is an EXDATE or RDATE whose list holds
+// both dates and other values, as a line for each, with the name and
+// parameters of the one it was; nil for any other line.
+func splitMixedDateList(line string) []string {
+	keyPart, value, found := ical.SplitContentLine(line)
+	if !found || !isDateListProperty(strings.ToUpper(strings.TrimSpace(ical.PropertyName(keyPart)))) {
+		return nil
+	}
+	dates, others := partitionDateList(value)
+	if len(dates) == 0 || len(others) == 0 {
+		return nil
+	}
+	return []string{keyPart + ":" + strings.Join(dates, ","), keyPart + ":" + strings.Join(others, ",")}
+}
+
 // canonicalDurationLine is line with its legacy durations spelled in the
-// grammar, as canonicalLegacyDurations describes, or ok false when it has
+// grammar, as canonicalLegacyLines describes, or ok false when it has
 // none.
 func canonicalDurationLine(line string) (string, bool) {
 	keyPart, value, found := ical.SplitContentLine(line)

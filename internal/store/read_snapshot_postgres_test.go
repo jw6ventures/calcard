@@ -153,15 +153,20 @@ func TestPostgres_ReadSnapshotUsesOneConnectionAndRefusesWrites(t *testing.T) {
 			_, err := f.s.Events.ListForCalendarPageAfter(ctx, f.from, 0, 10, EventFilter{})
 			return err
 		},
-		"Events.ReadBodies":              func() error { _, err := f.s.Events.ReadBodies(ctx, f.from, f.ids, 1<<20); return err },
-		"Events.ListChangesAfter":        func() error { _, err := f.s.Events.ListChangesAfter(ctx, f.from, SyncCursor{}, true, 10); return err },
-		"AddressBooks.ListAccessible":    func() error { _, err := f.s.AddressBooks.ListAccessible(ctx, f.userID); return err },
-		"Contacts.ListWithBirthdays":     func() error { _, err := f.s.Contacts.ListWithBirthdaysByUserLimit(ctx, f.userID, 10); return err },
-		"Contacts.ListChangesAfter":      func() error { _, err := f.s.Contacts.ListChangesAfter(ctx, 1, SyncCursor{}, true, 10); return err },
-		"ACLEntries.ListByResources":     func() error { _, err := f.s.ACLEntries.ListByResources(ctx, []string{f.fromPath}); return err },
+		"Events.ReadBodies":           func() error { _, err := f.s.Events.ReadBodies(ctx, f.from, f.ids, 1<<20); return err },
+		"Events.ListChangesAfter":     func() error { _, err := f.s.Events.ListChangesAfter(ctx, f.from, SyncCursor{}, true, 10); return err },
+		"AddressBooks.ListAccessible": func() error { _, err := f.s.AddressBooks.ListAccessible(ctx, f.userID); return err },
+		"Contacts.ListWithBirthdays":  func() error { _, err := f.s.Contacts.ListWithBirthdaysByUserLimit(ctx, f.userID, 10); return err },
+		"Contacts.ListChangesAfter":   func() error { _, err := f.s.Contacts.ListChangesAfter(ctx, 1, SyncCursor{}, true, 10); return err },
+		"ACLEntries.ListByResources":  func() error { _, err := f.s.ACLEntries.ListByResources(ctx, []string{f.fromPath}); return err },
+		"ACLEntries.ListByLeadingResources": func() error {
+			_, err := f.s.ACLEntries.ListByLeadingResources(ctx, []string{f.fromPath}, 10)
+			return err
+		},
 		"ACLEntries.ListByPrincipals":    func() error { _, err := f.s.ACLEntries.ListByPrincipals(ctx, []string{"DAV:all"}); return err },
 		"Locks.ListByResources":          func() error { _, err := f.s.Locks.ListByResources(ctx, []string{f.memberPath}); return err },
 		"Locks.ListByResourcePrefix":     func() error { _, err := f.s.Locks.ListByResourcePrefix(ctx, f.fromPath); return err },
+		"Locks.ListByResourcePrefixes":   func() error { _, err := f.s.Locks.ListByResourcePrefixes(ctx, []string{f.fromPath}); return err },
 		"DeadProperties.ListByResources": func() error { _, err := f.s.DeadProperties.ListByResources(ctx, []string{f.fromPath}); return err },
 		"DeadProperties.Selected": func() error {
 			_, err := f.s.DeadProperties.ListByResourcesSelected(ctx, []string{f.fromPath}, nil, nil, 100)

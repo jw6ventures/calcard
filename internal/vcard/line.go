@@ -70,9 +70,16 @@ func (l Line) ParamValues(name string) []string {
 		if !ok || !strings.EqualFold(strings.TrimSpace(key), name) {
 			continue
 		}
-		for _, v := range ical.SplitOutsideQuotes(value, ',') {
-			values = append(values, strings.Trim(strings.TrimSpace(v), `"`))
-		}
+		values = AppendParamValues(values, value)
+	}
+	return values
+}
+
+// AppendParamValues appends the unquoted values of one parameter's
+// comma-separated value list to values.
+func AppendParamValues(values []string, list string) []string {
+	for _, v := range ical.SplitOutsideQuotes(list, ',') {
+		values = append(values, strings.Trim(strings.TrimSpace(v), `"`))
 	}
 	return values
 }

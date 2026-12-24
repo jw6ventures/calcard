@@ -1,7 +1,9 @@
 package dav
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 
 	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -89,6 +91,49 @@ func buildACLPropFromEntries(entries []store.ACLEntry) *aclProp {
 	}
 
 	return &aclProp{ACE: aces}
+}
+
+// inheritedACEs encodes entries, the ACL of the collection at collectionPath,
+// as the inherited ACEs DAV:acl lists on each of its members. The encoding is
+// kept for the rest of the request.
+func inheritedACEs(ctx context.Context, collectionPath string, entries []store.ACLEntry) ([]byte, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	cache := aclEntryCacheFromContext(ctx)
+	if cache != nil {
+		if encoded, ok := cache.inheritedACEs(collectionPath); ok {
+			return encoded, nil
+		}
+	}
+	encoded, err := encodeACEs(entries, &aceInheritedResp{Href: ensureCollectionHref(collectionPath)})
+	if err != nil {
+		return nil, err
+	}
+	if cache != nil {
+		cache.putInheritedACEs(collectionPath, encoded)
+	}
+	return encoded, nil
+}
+
+// encodeACEs encodes entries, one resource's ACL, as the DAV:ace elements
+// DAV:acl lists them in, marked inherited when it is set.
+func encodeACEs(entries []store.ACLEntry, inherited *aceInheritedResp) ([]byte, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	var encoded bytes.Buffer
+	encoder := xml.NewEncoder(&encoded)
+	for _, ace := range buildACLPropFromEntries(entries).ACE {
+		ace.Inherited = inherited
+		if err := encoder.EncodeElement(ace, xml.StartElement{Name: xml.Name{Local: "d:ace"}}); err != nil {
+			return nil, err
+		}
+	}
+	if err := encoder.Flush(); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
 }
 
 // protectedOwnerACEForPath reports the ACE an owner holds on a resource. That

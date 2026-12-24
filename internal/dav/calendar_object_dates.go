@@ -215,10 +215,7 @@ func icalRecurrenceUntil(root, node *icalNode, property icalProperty) ([]time.Ti
 
 	// A task may recur without a DTSTART, anchored on its DUE (RFC 5545
 	// requires no DTSTART of a VTODO), whose value type UNTIL then follows.
-	dtstart, ok := node.first("DTSTART")
-	if !ok && node.name == "VTODO" {
-		dtstart, ok = node.first("DUE")
-	}
+	dtstart, ok := node.first(seriesStartName(node))
 	if !ok {
 		return nil, false
 	}
@@ -323,10 +320,16 @@ func validICalDateValue(property icalProperty, value string) bool {
 // icalInstants resolves one already-validated value to the instant the limits
 // are compared against. A TZID is read as zonedWallInstant reads it, as the
 // report matcher and the stored columns read it; a value in a zone neither the
-// object's definition nor the host can place is refused. Other values use the
-// shared DATE/DATE-TIME parser.
+// object's definition nor the host can place is refused. A TZID on a DATE places
+// nothing (RFC 5545 §3.2.19), so the date is read as the stored body, which the
+// write path drops the TZID from, is. Other values use the shared
+// DATE/DATE-TIME parser.
 func icalInstants(root *icalNode, property icalProperty, value string) ([]time.Time, bool) {
-	if tzid := strings.TrimSpace(property.parameters["TZID"]); tzid != "" && len(strings.TrimSpace(value)) != len(ical.DateLayout) {
+	if len(strings.TrimSpace(value)) == len(ical.DateLayout) {
+		date, err := ical.ParseDateTime(strings.TrimSpace(value))
+		return []time.Time{date}, err == nil
+	}
+	if tzid := strings.TrimSpace(property.parameters["TZID"]); tzid != "" {
 		wall, err := ical.ParseDateTime(value)
 		if err != nil {
 			return nil, false
