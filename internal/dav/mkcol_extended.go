@@ -25,7 +25,10 @@ func (r *mkcolRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) er
 	}
 	*r = mkcolRequest{}
 	rootLang := inScopeLang(start, "")
-	rootNS := inScopeNamespaces(start, nil)
+	values := newPropertyValueReader()
+	if err := values.scope.enter(start); err != nil {
+		return err
+	}
 	return decodeElementOnly(dec, start, func(child xml.StartElement) error {
 		if child.Name.Space != namespaceDAV {
 			// RFC 4918 §17: an extension element is processed as if it were
@@ -35,7 +38,7 @@ func (r *mkcolRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) er
 		if child.Name != davQName("set") {
 			return fmt.Errorf("unexpected MKCOL instruction %q", xmlNameString(child.Name))
 		}
-		instruction, err := decodeProppatchInstruction(dec, child, false, rootLang, rootNS)
+		instruction, err := decodeProppatchInstruction(dec, child, false, rootLang, values)
 		if err != nil {
 			return err
 		}
@@ -86,11 +89,11 @@ func (h *DavServer) readMkcolRequest(w http.ResponseWriter, r *http.Request) (mk
 		return mkcolProperties{}, true
 	}
 	var request mkcolRequest
-	if err := safeUnmarshalXML(body, &request); err != nil {
+	if err := safeUnmarshalXMLContext(r.Context(), body, &request); err != nil {
 		if errors.Is(err, errMkcolBodyType) {
 			http.Error(w, "unsupported MKCOL body", http.StatusUnsupportedMediaType)
 		} else {
-			http.Error(w, "invalid MKCOL body", http.StatusBadRequest)
+			h.writePropertyBodyError(w, r, err, "invalid MKCOL body")
 		}
 		return mkcolProperties{}, false
 	}

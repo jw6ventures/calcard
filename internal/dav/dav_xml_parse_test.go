@@ -81,6 +81,9 @@ func parseElement(d *xml.Decoder, start xml.StartElement, inherited namespaceSco
 	if err := checkAttributesAreUnique(start); err != nil {
 		return davElement{}, err
 	}
+	if err := checkNamesAreQNames(start); err != nil {
+		return davElement{}, err
+	}
 	scope, err := inherited.extend(start.Attr)
 	if err != nil {
 		return davElement{}, err
@@ -128,6 +131,16 @@ func parseElement(d *xml.Decoder, start xml.StartElement, inherited namespaceSco
 			el.Children = append(el.Children, child)
 		case xml.CharData:
 			text.Write(t)
+		case xml.ProcInst:
+			if strings.EqualFold(t.Target, "xml") {
+				return davElement{}, fmt.Errorf("<%s> contains an XML declaration (XML §2.6 PITarget)", rawQName(start.Name))
+			}
+		case xml.Directive:
+			return davElement{}, fmt.Errorf("<%s> contains the declaration <!%s>, which no element may (XML §3.1 content)", rawQName(start.Name), t)
+		case xml.Comment:
+			if !wellFormedXMLCharData(string(t)) {
+				return davElement{}, fmt.Errorf("<%s> contains a comment with a character XML excludes (XML §2.2 Char)", rawQName(start.Name))
+			}
 		case xml.EndElement:
 			if t.Name != start.Name {
 				return davElement{}, fmt.Errorf("</%s> closes <%s>", rawQName(t.Name), rawQName(start.Name))
@@ -318,6 +331,21 @@ func checkAttributesAreUnique(start xml.StartElement) error {
 				rawQName(start.Name), written)
 		}
 		seen[written] = struct{}{}
+	}
+	return nil
+}
+
+// checkNamesAreQNames requires the element's and attributes' names to be QNames
+// (XML Namespaces §4). encoding/xml passes ":a", "a:" and "a:1b" through.
+func checkNamesAreQNames(start xml.StartElement) error {
+	names := []xml.Name{start.Name}
+	for _, a := range start.Attr {
+		names = append(names, a.Name)
+	}
+	for _, name := range names {
+		if !validXMLNCName(name.Local) || name.Space != "" && !validXMLNCName(name.Space) {
+			return fmt.Errorf("<%s> carries the name %q, which is not a QName (XML Namespaces §4)", rawQName(start.Name), rawQName(name))
+		}
 	}
 	return nil
 }

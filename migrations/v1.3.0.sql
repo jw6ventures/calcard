@@ -45,6 +45,38 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- The ACL a deleted contact held when it denied anyone anything, in ACE order,
+-- and NULL otherwise. Deleting a contact clears its acl_entries, so without
+-- this a sync could not tell that a sharee was never allowed to learn its name.
+ALTER TABLE deleted_resources ADD COLUMN IF NOT EXISTS denying_acl JSONB;
+
+-- stamp_deleted_resource as v1.2.0 defined it, now recording that ACL too;
+-- db.sql carries why. Contacts deleted before this ran left no record of who
+-- was denied them, so their tombstones stay decided by the address book's ACL
+-- until the sync history retention prunes them.
+CREATE OR REPLACE FUNCTION stamp_deleted_resource()
+RETURNS TRIGGER AS $$
+DECLARE
+    stamped TIMESTAMPTZ;
+BEGIN
+    IF NEW.resource_type = 'event' THEN
+        UPDATE calendars SET updated_at = clock_timestamp() WHERE id = NEW.collection_id
+        RETURNING updated_at INTO stamped;
+    ELSIF NEW.resource_type = 'contact' THEN
+        UPDATE address_books SET updated_at = clock_timestamp() WHERE id = NEW.collection_id
+        RETURNING updated_at INTO stamped;
+        SELECT jsonb_agg(jsonb_build_object('principal_href', principal_href, 'is_grant', is_grant,
+                                            'privilege', privilege) ORDER BY ace_order, id)
+        INTO NEW.denying_acl
+        FROM acl_entries
+        WHERE resource_path = '/dav/addressbooks/' || NEW.collection_id::text || '/' || COALESCE(NULLIF(NEW.resource_name, ''), NEW.uid)
+        HAVING NOT bool_and(is_grant);
+    END IF;
+    NEW.deleted_at = COALESCE(stamped, clock_timestamp());
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
 -- Cut every contact's display_name to what a write stores now.
 --
 -- display_name is the card's FN, kept for sorting and search, and a write cuts

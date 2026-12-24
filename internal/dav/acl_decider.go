@@ -200,6 +200,21 @@ func (d *batchedObjectACLDecider) member(p memberPolicy, resourceName, privilege
 	return p.settle(p.namedDenies && d.hasApplicable(resourceName), privilege)
 }
 
+// deletedMember is member for the deleted member a tombstone names, which the
+// ACL recorded on the tombstone can only deny further: deleting the member
+// cleared its own entries, so the stored ones no longer show whom it denied.
+func (d *batchedObjectACLDecider) deletedMember(p memberPolicy, tombstone store.DeletedResource, privilege string) memberAccess {
+	access := d.member(p, deletedResourceName(tombstone), privilege)
+	if access != memberAccessGranted || d.owner || len(tombstone.DenyingACL) == 0 {
+		return access
+	}
+	granted, applicable := acl.DecisionThroughLayers(d.principals, privilege, tombstone.DenyingACL, d.collectionEntries)
+	if applicable && !granted {
+		return memberAccessDenied
+	}
+	return access
+}
+
 // collectionMember is what the collection's own entries make of privilege on
 // any of its members, settled by p where they decide nothing.
 func (d *batchedObjectACLDecider) collectionMember(p memberPolicy, privilege string) memberAccess {
@@ -294,20 +309,37 @@ func memberNames[T any](rows []T, name func(T) string) []string {
 
 // authorizeMembers decides privilege on each row of the collection at
 // collectionPath, owned by ownerID, settling what the ACL entries leave
-// undecided by policy. The entries of a page of rows are read at once unless
-// they are more than maxACLEntriesPerRead, and then in runs of rows, each
-// decided before the next is read.
+// undecided by policy.
 func authorizeMembers[T any](ctx context.Context, h *DavServer, user *store.User, ownerID int64, collectionPath string, rows []T, name func(T) string, policy memberPolicy, privilege string) ([]memberAccess, error) {
+	return decideMembers(ctx, h, user, ownerID, collectionPath, rows, name, func(decider *batchedObjectACLDecider, row T) memberAccess {
+		return decider.member(policy, name(row), privilege)
+	})
+}
+
+// authorizeDeletedMembers is authorizeMembers for the deleted members
+// tombstones name, each held to the ACL its tombstone recorded too.
+func authorizeDeletedMembers(ctx context.Context, h *DavServer, user *store.User, ownerID int64, collectionPath string, tombstones []store.DeletedResource, policy memberPolicy, privilege string) ([]memberAccess, error) {
+	return decideMembers(ctx, h, user, ownerID, collectionPath, tombstones, deletedResourceName, func(decider *batchedObjectACLDecider, tombstone store.DeletedResource) memberAccess {
+		return decider.deletedMember(policy, tombstone, privilege)
+	})
+}
+
+// decideMembers has decide judge each row of the collection at collectionPath,
+// owned by ownerID, with a decider holding the row's ACL entries. The entries
+// of a page of rows are read at once unless they are more than
+// maxACLEntriesPerRead, and then in runs of rows, each decided before the next
+// is read.
+func decideMembers[T any](ctx context.Context, h *DavServer, user *store.User, ownerID int64, collectionPath string, rows []T, name func(T) string, decide func(*batchedObjectACLDecider, T) memberAccess) ([]memberAccess, error) {
 	names := memberNames(rows, name)
 	access := make([]memberAccess, 0, len(rows))
-	for len(access) < len(names) {
-		undecided := names[len(access):]
-		decider, settled, err := h.memberACLDecider(ctx, user, ownerID, collectionPath, undecided)
+	for len(access) < len(rows) {
+		decided := len(access)
+		decider, settled, err := h.memberACLDecider(ctx, user, ownerID, collectionPath, names[decided:])
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range undecided[:settled] {
-			access = append(access, decider.member(policy, name, privilege))
+		for _, row := range rows[decided : decided+settled] {
+			access = append(access, decide(decider, row))
 		}
 	}
 	return access, nil

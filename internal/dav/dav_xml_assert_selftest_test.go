@@ -330,6 +330,30 @@ func TestParseMultistatusRejectsMalformedDocuments(t *testing.T) {
 				`<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>` + msClose,
 		},
 		{
+			name: "XML declaration inside an element",
+			body: msOpen + `<d:response>` + href +
+				`<d:propstat><d:prop><meta xmlns="urn:example:custom">` + `<?xml version="1.0"?>` + `</meta></d:prop>` +
+				`<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>` + msClose,
+		},
+		{
+			name: "DOCTYPE inside an element",
+			body: msOpen + `<d:response>` + href +
+				`<d:propstat><d:prop><meta xmlns="urn:example:custom">` + `<!DOCTYPE a>` + `</meta></d:prop>` +
+				`<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>` + msClose,
+		},
+		{
+			name: "control character in a comment",
+			body: msOpen + `<d:response>` + href +
+				`<d:propstat><d:prop><meta xmlns="urn:example:custom">` + "<!--\x01-->" + `</meta></d:prop>` +
+				`<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>` + msClose,
+		},
+		{
+			name: "name with an empty prefix",
+			body: msOpen + `<d:response>` + href +
+				`<d:propstat><d:prop><meta xmlns="urn:example:custom">` + `<:a/>` + `</meta></d:prop>` +
+				`<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>` + msClose,
+		},
+		{
 			name: "wrong root element",
 			body: `<d:propfind xmlns:d="DAV:"/>`,
 		},

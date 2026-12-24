@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jw6ventures/calcard/internal/store"
@@ -94,7 +95,8 @@ func TestExtendedMkcolRefusesWhatItCannotSet(t *testing.T) {
 
 // RFC 4918 §9.3 answers 415 for a body MKCOL does not understand, which RFC
 // 5689 §3 leaves every root element but DAV:mkcol; a DAV:mkcol outside its own
-// grammar is malformed.
+// grammar is malformed, and one past the limits on property values is answered
+// 507 as for the other methods that set properties.
 func TestExtendedMkcolRefusesABodyThatIsNoMkcol(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -106,6 +108,7 @@ func TestExtendedMkcolRefusesABodyThatIsNoMkcol(t *testing.T) {
 		{"a DAV:remove", mkcolBody(`<D:remove><D:prop><D:displayname/></D:prop></D:remove>`), http.StatusBadRequest},
 		{"a DAV:set without DAV:prop", mkcolBody(`<D:set/>`), http.StatusBadRequest},
 		{"an empty DAV:prop", mkcolSetBody(""), http.StatusBadRequest},
+		{"values past the namespace limits", mkcolSetBody(addressBookType + `<D:displayname><a xmlns="urn:` + strings.Repeat("n", maxXMLNamespaceBytes) + `"/></D:displayname>`), http.StatusInsufficientStorage},
 		{"text beside a DAV:set", mkcolBody(`junk<D:set><D:prop>` + addressBookType + `</D:prop></D:set>`), http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
