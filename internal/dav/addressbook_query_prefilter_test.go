@@ -155,7 +155,11 @@ func exactCardMatches(t *testing.T, filterXML string, cards []store.Contact, hre
 	}
 	var hrefs []string
 	for _, card := range cards {
-		if contactMatchesCardFilter(card, filter) {
+		matched, err := contactMatchesCardFilter(t.Context(), card, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if matched {
 			hrefs = append(hrefs, href(card))
 		}
 	}

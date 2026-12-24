@@ -109,7 +109,9 @@ func BenchmarkPreparedCardDAVTextMatch(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				contactMatchesCardFilter(contact, filter)
+				if _, err := contactMatchesCardFilter(b.Context(), contact, filter); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

@@ -234,7 +234,11 @@ func (q *addressBookQueryRun) page(ctx context.Context, contacts []store.Contact
 		if q.filterReadsBody {
 			matched := cards[:0]
 			for _, card := range cards {
-				if contactMatchesCardFilter(card, q.filter) {
+				matches, err := contactMatchesCardFilter(ctx, card, q.filter)
+				if err != nil {
+					return err
+				}
+				if matches {
 					matched = append(matched, card)
 				}
 			}
