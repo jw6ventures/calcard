@@ -208,17 +208,17 @@ func (h *DavServer) reportACLPrincipalPropSet(w http.ResponseWriter, r *http.Req
 		writeServerFailure(w, err, "failed to load principals")
 		return
 	}
-	responses := make([]response, 0, len(principalHrefs))
-	for _, href := range principalHrefs {
-		principal, err := h.aclPrincipalResponse(r.Context(), user, href)
-		if err != nil {
-			writeServerFailure(w, err, "failed to load principal")
-			return
+	responses, err := h.aclPrincipalResponses(r.Context(), user, principalHrefs)
+	if err != nil {
+		writeServerFailure(w, err, "failed to load principal")
+		return
+	}
+	if request.Prop == nil {
+		for i := range responses {
+			if responses[i].Status == "" {
+				responses[i] = response{Href: responses[i].Href, Status: httpStatusOK}
+			}
 		}
-		if request.Prop == nil && principal.Status == "" {
-			principal = response{Href: principal.Href, Status: httpStatusOK}
-		}
-		responses = append(responses, principal)
 	}
 	responses, err = h.selectACLReportProperties(r, user, responses, request.Prop)
 	if err != nil {
@@ -266,37 +266,55 @@ func appendHTTPPrincipalHrefs(dst []string, entries []store.ACLEntry) []string {
 	return dst
 }
 
-// aclPrincipalResponse describes one principal an ACL names. RFC 3744 section
-// 9.2 has acl-principal-prop-set answer for every such principal, so one the
-// requester may not read is answered as one that does not exist, with a 404
-// that neither drops it from the report nor discloses its properties.
-func (h *DavServer) aclPrincipalResponse(ctx context.Context, current *store.User, href string) (response, error) {
-	id, local := localPrincipalID(href)
-	if !local {
-		return response{Href: href, Status: httpStatusNotFound}, nil
-	}
-	readable, err := h.checkACLPrivilege(ctx, current, href, "read")
-	if err != nil {
-		return response{}, err
-	}
-	if !readable {
-		return response{Href: ensureCollectionHref(href), Status: httpStatusNotFound}, nil
-	}
-	var principal *store.User
-	if current != nil && current.ID == id {
-		self := *current
-		principal = &self
-	} else if h.store != nil && h.store.Users != nil {
-		var err error
-		principal, err = h.store.Users.GetByID(ctx, id)
-		if err != nil {
-			return response{}, err
+// aclPrincipalResponses describes the principals at hrefs, which an ACL names,
+// one response each. RFC 3744 section 9.2 has acl-principal-prop-set answer
+// for every such principal, so one the requester may not read is answered as
+// one that does not exist, with a 404 that neither drops it from the report
+// nor discloses its properties. The principals' ACLs are read in one query and
+// the readable users in another, however many there are.
+func (h *DavServer) aclPrincipalResponses(ctx context.Context, current *store.User, hrefs []string) ([]response, error) {
+	var ids []int64
+	for _, href := range hrefs {
+		if id, local := localPrincipalID(href); local {
+			ids = append(ids, id)
 		}
 	}
-	if principal == nil {
-		return response{Href: ensureCollectionHref(href), Status: httpStatusNotFound}, nil
+	if err := h.prefetchPrincipalACLEntries(ctx, ids); err != nil {
+		return nil, err
 	}
-	return principalResponse(ensureCollectionHref(href), principal), nil
+	var readable []int64
+	for _, id := range ids {
+		allowed, err := h.checkACLPrivilege(ctx, current, aclutil.PrincipalHref(id), "read")
+		if err != nil {
+			return nil, err
+		}
+		if allowed && id != current.ID {
+			readable = append(readable, id)
+		}
+	}
+	principals, err := h.usersByID(ctx, readable)
+	if err != nil {
+		return nil, err
+	}
+
+	responses := make([]response, 0, len(hrefs))
+	for _, href := range hrefs {
+		id, local := localPrincipalID(href)
+		if !local {
+			responses = append(responses, response{Href: href, Status: httpStatusNotFound})
+			continue
+		}
+		principal, found := principals[id]
+		if id == current.ID {
+			principal, found = *current, true
+		}
+		if !found {
+			responses = append(responses, response{Href: ensureCollectionHref(href), Status: httpStatusNotFound})
+			continue
+		}
+		responses = append(responses, principalResponse(ensureCollectionHref(href), &principal))
+	}
+	return responses, nil
 }
 
 func (h *DavServer) reportPrincipalMatch(w http.ResponseWriter, r *http.Request, user *store.User, cleanPath string, body []byte) {
@@ -402,7 +420,7 @@ func (h *DavServer) principalMatchResponses(r *http.Request, user *store.User, c
 			projection = newCalendarDataProjection(request.Prop.CalendarData, floatingZone{}).withPool(reportProjectionWork(r.Context()))
 		}
 		m.mask = decorationMaskFor(m.selection)
-		m.mask.deadBudget = m.budget
+		m.mask.budget = m.budget
 	}
 	m.responses = []response{}
 	if err := h.walkPropfindCandidates(r.Context(), cleanPath, depthInfinity, user, m.selection, projection, m.budget, m.batch); err != nil {
@@ -628,7 +646,11 @@ func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, requ
 	matches := slices.DeleteFunc(principals, func(principal store.User) bool {
 		return !principalMatchesSearches(&principal, request.Searches, request.Test == "anyof")
 	})
-	if err := h.prefetchPrincipalACLEntries(ctx, matches); err != nil {
+	matchIDs := make([]int64, len(matches))
+	for i := range matches {
+		matchIDs[i] = matches[i].ID
+	}
+	if err := h.prefetchPrincipalACLEntries(ctx, matchIDs); err != nil {
 		return nil, err
 	}
 	responses := make([]response, 0, len(matches))
@@ -697,37 +719,19 @@ func principalSearchTerms(searches []principalPropertySearchElement) (terms stor
 	return terms, true
 }
 
-// prefetchPrincipalACLEntries reads, in one query, the ACL of each of
-// principals into the request's ACL cache, from which checkACLPrivilege then
-// decides read on each. That ACL is all the decision reads: a principal
+// prefetchPrincipalACLEntries reads, in one query, the ACL of each of the
+// principals ids into the request's ACL cache, from which checkACLPrivilege
+// then decides read on each. That ACL is all the decision reads: a principal
 // resource is canonical as it is named, and is a member of no collection
 // whose ACL it inherits (aclDecisionPaths). The decision does not read the
 // requester's own, which it owns, but decorating its answer with DAV:acl or
 // DAV:current-user-privilege-set does, so it is read along with the rest.
-func (h *DavServer) prefetchPrincipalACLEntries(ctx context.Context, principals []store.User) error {
-	cache := aclEntryCacheFromContext(ctx)
-	if !h.hasACLStore() || cache == nil {
-		return nil
+func (h *DavServer) prefetchPrincipalACLEntries(ctx context.Context, ids []int64) error {
+	paths := make([]string, len(ids))
+	for i, id := range ids {
+		paths[i] = cleanDAVPath(aclutil.PrincipalHref(id))
 	}
-	paths := make([]string, 0, len(principals))
-	for _, principal := range principals {
-		resourcePath := cleanDAVPath(aclutil.PrincipalHref(principal.ID))
-		if _, cached := cache.get(resourcePath); !cached {
-			paths = append(paths, resourcePath)
-		}
-	}
-	if len(paths) == 0 {
-		return nil
-	}
-	entries, err := h.store.ACLEntries.ListByResources(ctx, paths)
-	if err != nil {
-		return err
-	}
-	byPath := groupACLEntriesByPath(entries, len(paths))
-	for _, resourcePath := range paths {
-		cache.put(resourcePath, byPath[resourcePath])
-	}
-	return nil
+	return h.cacheACLEntries(ctx, paths)
 }
 
 // principalMatchesSearches applies the RFC 3744 §9.4 conjunction: a principal

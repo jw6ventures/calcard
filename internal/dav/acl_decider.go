@@ -211,10 +211,10 @@ func (d *batchedObjectACLDecider) collectionMember(p memberPolicy, privilege str
 }
 
 // prefetchMemberACLEntries loads the ACL entries of the collection at
-// collectionPath and of its members names in one query, so a REPORT, sync or
-// transfer does not issue one ACL query per member. It reads every path from
-// the store, whatever the request's ACL cache holds: a collection transfer
-// builds its ACL guard from what it answers.
+// collectionPath and of its members names in one query, so a transfer does not
+// issue one ACL query per member. It reads every path from the store, whatever
+// the request's ACL cache holds: a collection transfer builds its ACL guard
+// from what it answers.
 func (h *DavServer) prefetchMemberACLEntries(ctx context.Context, user *store.User, collectionPath string, names []string) (map[string][]store.ACLEntry, error) {
 	relevant := make([]string, 0, 1+len(names))
 	relevant = append(relevant, collectionPath)
@@ -224,63 +224,63 @@ func (h *DavServer) prefetchMemberACLEntries(ctx context.Context, user *store.Us
 	return h.prefetchACLEntries(ctx, user, relevant)
 }
 
-// cachedMemberACLEntries is prefetchMemberACLEntries through the request's
-// ACL cache: it reads only the paths the cache does not hold, and leaves what
-// it read there for the decoration of the same resources, the collection's
-// entries for the rest of the request and the members' until the next batch
+// cachedMemberACLEntries loads the ACL entries of the collection at
+// collectionPath and of as many leading members names as one read of at most
+// maxACLEntriesPerRead entries settles, and returns how many: at least one of
+// any, and all of them unless the ACLs hold more. It reads only the paths the
+// request's ACL cache does not hold, and leaves what it read there for the
+// decoration of the same resources, the collection's entries for the rest of
+// the request and the members' until the next batch
 // (aclEntryCache.putMemberBatch). A path aclCacheKey does not admit is read
 // every time and never cached.
-func (h *DavServer) cachedMemberACLEntries(ctx context.Context, user *store.User, collectionPath string, names []string) (map[string][]store.ACLEntry, error) {
+func (h *DavServer) cachedMemberACLEntries(ctx context.Context, collectionPath string, names []string) (map[string][]store.ACLEntry, int, error) {
 	cache := aclEntryCacheFromContext(ctx)
-	if cache == nil {
-		return h.prefetchMemberACLEntries(ctx, user, collectionPath, names)
-	}
-	if !h.hasACLStore() || user == nil {
-		return nil, nil
-	}
 	byPath := make(map[string][]store.ACLEntry, 1+len(names))
-	members := make(map[string][]store.ACLEntry, len(names))
-	var queryPaths []string
-	need := func(resourcePath string, member bool) {
-		if _, seen := byPath[resourcePath]; seen {
-			return
-		}
-		if aclCacheKey(resourcePath) {
+	var missing orderedSet
+	need := func(resourcePath string) {
+		if cache != nil && aclCacheKey(resourcePath) {
 			if entries, cached := cache.get(resourcePath); cached {
 				byPath[resourcePath] = entries
-				if member {
-					members[resourcePath] = entries
-				}
 				return
 			}
 		}
-		byPath[resourcePath] = nil
-		queryPaths = append(queryPaths, resourcePath)
+		missing.add(resourcePath)
 	}
-	need(collectionPath, false)
-	for _, name := range names {
-		need(objectStatePath(collectionPath, name), true)
+	need(collectionPath)
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = objectStatePath(collectionPath, name)
+		need(paths[i])
 	}
-	if len(queryPaths) != 0 {
-		entries, err := h.store.ACLEntries.ListByResources(ctx, queryPaths)
+	settled := len(names)
+	for unread := missing.items; len(unread) != 0; {
+		read, err := h.store.ACLEntries.ListByLeadingResources(ctx, unread, maxACLEntriesPerRead)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		read := groupACLEntriesByPath(entries, len(queryPaths))
-		for _, resourcePath := range queryPaths {
-			byPath[resourcePath] = read[resourcePath]
-			if !aclCacheKey(resourcePath) {
-				continue
-			}
-			if resourcePath == collectionPath {
-				cache.put(resourcePath, read[resourcePath])
-			} else {
-				members[resourcePath] = read[resourcePath]
-			}
+		entries := groupACLEntriesByPath(read.Entries, read.Read)
+		for _, resourcePath := range unread[:read.Read] {
+			byPath[resourcePath] = entries[resourcePath]
+		}
+		if unread = unread[read.Read:]; len(unread) == 0 {
+			break
+		}
+		// A read the collection's own ACL fills settles no member yet.
+		if settled = slices.Index(paths, unread[0]); settled > 0 {
+			break
 		}
 	}
-	cache.putMemberBatch(members)
-	return byPath, nil
+	if cache != nil {
+		cache.put(collectionPath, byPath[collectionPath])
+		members := make(map[string][]store.ACLEntry, settled)
+		for _, resourcePath := range paths[:settled] {
+			if aclCacheKey(resourcePath) {
+				members[resourcePath] = byPath[resourcePath]
+			}
+		}
+		cache.putMemberBatch(members)
+	}
+	return byPath, settled, nil
 }
 
 // memberNames is the name of each row.
@@ -293,34 +293,40 @@ func memberNames[T any](rows []T, name func(T) string) []string {
 }
 
 // authorizeMembers decides privilege on each row of the collection at
-// collectionPath, owned by ownerID, from at most one read of their ACL
-// entries, settling what the entries leave undecided by policy.
+// collectionPath, owned by ownerID, settling what the ACL entries leave
+// undecided by policy. The entries of a page of rows are read at once unless
+// they are more than maxACLEntriesPerRead, and then in runs of rows, each
+// decided before the next is read.
 func authorizeMembers[T any](ctx context.Context, h *DavServer, user *store.User, ownerID int64, collectionPath string, rows []T, name func(T) string, policy memberPolicy, privilege string) ([]memberAccess, error) {
 	names := memberNames(rows, name)
-	decider, err := h.memberACLDecider(ctx, user, ownerID, collectionPath, names)
-	if err != nil {
-		return nil, err
-	}
-	access := make([]memberAccess, len(rows))
-	for i := range names {
-		access[i] = decider.member(policy, names[i], privilege)
+	access := make([]memberAccess, 0, len(rows))
+	for len(access) < len(names) {
+		undecided := names[len(access):]
+		decider, settled, err := h.memberACLDecider(ctx, user, ownerID, collectionPath, undecided)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range undecided[:settled] {
+			access = append(access, decider.member(policy, name, privilege))
+		}
 	}
 	return access, nil
 }
 
-// memberACLDecider is the batched decider of the members names of the
-// collection at collectionPath, owned by ownerID. The owner is granted every
-// privilege on every addressable member whatever the entries say, and no
-// decision of the owner's reads them, so they are read only for anyone else.
-func (h *DavServer) memberACLDecider(ctx context.Context, user *store.User, ownerID int64, collectionPath string, names []string) (*batchedObjectACLDecider, error) {
-	if user != nil && user.ID == ownerID {
-		return newBatchedObjectACLDecider(user, ownerID, collectionPath, nil), nil
+// memberACLDecider is the batched decider of the leading members names of the
+// collection at collectionPath, owned by ownerID, and how many of them it
+// decides (cachedMemberACLEntries). The owner is granted every privilege on
+// every addressable member whatever the entries say, and no decision of the
+// owner's reads them, so they are read only for anyone else.
+func (h *DavServer) memberACLDecider(ctx context.Context, user *store.User, ownerID int64, collectionPath string, names []string) (*batchedObjectACLDecider, int, error) {
+	if user == nil || user.ID == ownerID || !h.hasACLStore() {
+		return newBatchedObjectACLDecider(user, ownerID, collectionPath, nil), len(names), nil
 	}
-	entries, err := h.cachedMemberACLEntries(ctx, user, collectionPath, names)
+	entries, settled, err := h.cachedMemberACLEntries(ctx, collectionPath, names)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return newBatchedObjectACLDecider(user, ownerID, collectionPath, entries), nil
+	return newBatchedObjectACLDecider(user, ownerID, collectionPath, entries), settled, nil
 }
 
 // objectEntries returns the ACL of the member resourceName in ACE order.

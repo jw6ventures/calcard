@@ -56,6 +56,10 @@ func (r *pathRecordingACLRepo) ListByResources(ctx context.Context, paths []stri
 	return r.fakeACLRepo.ListByResources(ctx, paths)
 }
 
+func (r *pathRecordingACLRepo) ListByLeadingResources(ctx context.Context, paths []string, maxEntries int) (store.LeadingACLEntries, error) {
+	return leadingACLEntries(ctx, r.ListByResources, paths, maxEntries)
+}
+
 // memberReads counts the batched reads naming a member of calendar 1.
 func (r *pathRecordingACLRepo) memberReads() int {
 	n := 0

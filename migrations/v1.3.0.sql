@@ -287,4 +287,30 @@ ALTER TABLE events ENABLE TRIGGER trg_events_touch_last_modified;
 END
 $single_instance_bounds$;
 
+-- Bound the DAV state earlier releases stored without a limit.
+--
+-- A LOCK stored a DAV:owner of any length, which every resource the lock
+-- covers reports. A write now refuses one longer than 2 KiB; a stored one is
+-- blanked, and the lock itself stays, as does its token.
+UPDATE locks SET owner_info = '' WHERE octet_length(owner_info) > 2048;
+
+-- Serves the count of one user's active locks each LOCK takes.
+CREATE INDEX IF NOT EXISTS idx_locks_user ON locks(user_id, expires_at);
+
+-- An ACL request stored one row per privilege it named, repeats included. The
+-- first entry that matches decides, so an entry repeating an earlier one of
+-- its resource decides nothing, and no access changes with its removal.
+DELETE FROM acl_entries
+    WHERE id IN (
+        SELECT id
+        FROM (
+            SELECT id, row_number() OVER (
+                PARTITION BY resource_path, principal_href, is_grant, privilege
+                ORDER BY ace_order, id
+            ) AS occurrence
+            FROM acl_entries
+        ) AS ranked
+        WHERE occurrence > 1
+    );
+
 UPDATE application SET value = 'v1.3.0' WHERE key = 'version';

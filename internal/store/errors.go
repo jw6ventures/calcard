@@ -16,6 +16,10 @@ var ErrNotFound = errors.New("record not found")
 // ErrLockConflict indicates that a conflicting lock prevents the operation.
 var ErrLockConflict = errors.New("lock conflict")
 
+// ErrLockLimit indicates that a new lock would exceed the number of active
+// locks one resource or one user may have.
+var ErrLockLimit = errors.New("lock limit reached")
+
 // ErrLockTokenWithdrawn means a lock token the request's If header held
 // through no longer names an active lock on the resource it was matched
 // against, or that resource no longer has the entity tag or sync token the

@@ -271,6 +271,10 @@ func (h *DavServer) createLock(w http.ResponseWriter, r *http.Request, user *sto
 			http.Error(w, "resource is already locked", http.StatusLocked)
 			return
 		}
+		if errors.Is(err, store.ErrLockLimit) {
+			writeInsufficientStorage(w)
+			return
+		}
 		writeServerFailure(w, err, "failed to create lock")
 		return
 	}
@@ -428,7 +432,8 @@ func (h *DavServer) requireRequestURIBinding(w http.ResponseWriter, r *http.Requ
 }
 
 // readLockInfo decodes a LOCK body (RFC 4918 §9.10.1) and answers 400 for one
-// that is not a write lock of exclusive or shared scope.
+// that is not a write lock of exclusive or shared scope, and 413 for one whose
+// DAV:owner is longer than a lock stores.
 func readLockInfo(w http.ResponseWriter, body []byte) (info lockInfo, scope string, ok bool) {
 	if err := safeUnmarshalXML(body, &info); err != nil {
 		http.Error(w, "invalid lock request", http.StatusBadRequest)
@@ -436,6 +441,10 @@ func readLockInfo(w http.ResponseWriter, body []byte) (info lockInfo, scope stri
 	}
 	if info.LockType.Write == nil || (info.LockScope.Exclusive == nil && info.LockScope.Shared == nil) {
 		http.Error(w, "invalid lock request", http.StatusBadRequest)
+		return info, "", false
+	}
+	if xml.EscapeText(&budgetCounter{limit: maxLockOwnerOctets}, []byte(ownerInfoText(info.Owner))) != nil {
+		http.Error(w, "lock owner too long", http.StatusRequestEntityTooLarge)
 		return info, "", false
 	}
 	scope = "exclusive"

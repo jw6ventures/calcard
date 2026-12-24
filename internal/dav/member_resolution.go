@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/jw6ventures/calcard/internal/auth"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -71,19 +72,29 @@ func (h *DavServer) resolveMemberNames(ctx context.Context, domain davPathDomain
 	return names, nil
 }
 
+// addressableMemberNames are those of names a member can answer at. A legacy
+// reading of a segment that has no path of its own is no member the URL can
+// name: a/..b never answers for the member a/.
+func addressableMemberNames(names ...string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return !addressableMemberName(name) })
+}
+
+// memberNameCandidates are the stored names a member answering at segment can
+// have, as resolveMemberName tries them.
+func memberNameCandidates(segment string, domain davPathDomain) []string {
+	name, legacy := memberNameFromSegment(segment, domain), legacyMemberName(segment)
+	if legacy == name || legacy == "" {
+		return addressableMemberNames(name)
+	}
+	return addressableMemberNames(name, legacy)
+}
+
 // storedMemberNames is the subset of candidates that members of collectionID
 // are stored under. Only whether each exists is read, in one metadata read
 // without the members' bodies: a URL resolved for a getetag-only REPORT must
 // not cost a body read.
 func (h *DavServer) storedMemberNames(ctx context.Context, domain davPathDomain, collectionID int64, candidates []string) (map[string]struct{}, error) {
-	// A legacy reading of a segment that has no path of its own is no
-	// member the URL can name: a/..b never answers for the member a/.
-	addressable := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		if addressableMemberName(candidate) {
-			addressable = append(addressable, candidate)
-		}
-	}
+	addressable := addressableMemberNames(slices.Clone(candidates)...)
 	if len(addressable) == 0 {
 		return nil, nil
 	}

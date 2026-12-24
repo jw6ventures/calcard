@@ -436,13 +436,13 @@ func (h *DavServer) addressBookSyncPage(ctx context.Context, user *store.User, b
 		}
 	}
 	if len(names) > 0 {
-		decider, err := h.memberACLDecider(ctx, user, book.UserID, addressBookCollectionResourcePath(book.ID), names)
+		access, err := authorizeMembers(ctx, h, user, book.UserID, addressBookCollectionResourcePath(book.ID), names, func(name string) string { return name }, addressBookMemberPolicy, "read")
 		if err != nil {
 			return nil, "", err
 		}
 		removed := make(map[string]struct{}, len(names))
-		for _, name := range names {
-			if decider.member(addressBookMemberPolicy, name, "read") != memberAccessGranted {
+		for i, name := range names {
+			if access[i] != memberAccessGranted {
 				if position.listing {
 					continue
 				}

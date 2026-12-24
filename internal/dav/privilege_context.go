@@ -36,14 +36,6 @@ type privilegeContext struct {
 	collectionApplicable bool // likewise
 }
 
-func (h *DavServer) privilegeContextFor(ctx context.Context, domain *privilegeDomain, user *store.User, ownerID int64, cleanPath string) (*privilegeContext, error) {
-	decisionPath, err := h.privilegeDecisionPath(ctx, user, cleanPath)
-	if err != nil {
-		return nil, err
-	}
-	return h.privilegeContextAt(ctx, domain, user, ownerID, decisionPath)
-}
-
 // privilegeContextAt is the privilege context of the resource at the
 // canonical decisionPath, a collection owned by ownerID or one of its members.
 func (h *DavServer) privilegeContextAt(ctx context.Context, domain *privilegeDomain, user *store.User, ownerID int64, decisionPath string) (*privilegeContext, error) {
@@ -84,7 +76,11 @@ func (h *DavServer) calendarPrivilegeContextFor(ctx context.Context, user *store
 	if cal == nil {
 		return nil, nil
 	}
-	return h.privilegeContextFor(ctx, &calendarDomain, user, cal.UserID, cleanPath)
+	decisionPath, err := h.collectionDecisionPath(ctx, user, calendarPrefix, cal.ID, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	return h.calendarPrivilegeContextAt(ctx, user, cal, decisionPath)
 }
 
 // calendarPrivilegeContextAt is the privilege context of cal's resource at
@@ -100,7 +96,11 @@ func (h *DavServer) addressBookPrivilegeContextFor(ctx context.Context, user *st
 	if book == nil {
 		return nil, nil
 	}
-	return h.privilegeContextFor(ctx, &addressBookDomain, user, book.UserID, cleanPath)
+	decisionPath, err := h.collectionDecisionPath(ctx, user, addressBookPrefix, book.ID, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	return h.addressBookPrivilegeContextAt(ctx, user, book, decisionPath)
 }
 
 // addressBookPrivilegeContextAt is the privilege context of book's resource
