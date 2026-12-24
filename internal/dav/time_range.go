@@ -154,6 +154,21 @@ func (m calendarTimeRangeMatcher) dateValue(node *icalNode, name string, shift i
 	return resolved, true
 }
 
+// seriesStartName names the property that places node and that its recurrence
+// set is generated from: DTSTART, or DUE for a VTODO carrying only that, as
+// ical's recurrence expansion reads one.
+func seriesStartName(node *icalNode) string {
+	if node.name == "VTODO" && node.count("DTSTART") == 0 && node.count("DUE") > 0 {
+		return "DUE"
+	}
+	return "DTSTART"
+}
+
+// seriesStart is the date value of the property seriesStartName names.
+func (m calendarTimeRangeMatcher) seriesStart(node *icalNode, shift instantShift) (icalTimeValue, bool) {
+	return m.dateValue(node, seriesStartName(node), shift)
+}
+
 // dateMidnight is the instant date begins where value, a DATE, is read: the
 // midnight a DATE naming date resolves to in the zone value's TZID names, else
 // the matcher's, as RFC 4791 §9.9 places one. An all-day occurrence spans the

@@ -716,7 +716,7 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, ex
 	// each slot by the date it falls on in the zone of the series' DTSTART,
 	// which an RDATE written in another form spells differently.
 	var slotDate func(instant time.Time) time.Time
-	if prop, ok := ComponentProperty(component, "DTSTART"); ok && !length.onDate && overrideIndex.thisAndFutureOnDate {
+	if prop, ok := seriesStartProperty(component); ok && !length.onDate && overrideIndex.thisAndFutureOnDate {
 		tzid, _ := PropertyParam(prop.KeyPart, "TZID")
 		utc := hasZoneSuffix(strings.TrimSpace(prop.Value))
 		slotDate = func(instant time.Time) time.Time {
@@ -747,7 +747,7 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, ex
 		}
 	}
 	var startDate time.Time
-	if prop, ok := ComponentProperty(component, "DTSTART"); ok {
+	if prop, ok := seriesStartProperty(component); ok {
 		startDate, _ = DateOf(prop.Value)
 	}
 	return &recurrenceSet{
@@ -1065,7 +1065,7 @@ func RecurrenceSetExceedsLimitOf(times *ObjectTimes, limit int) (bool, bool) {
 		return len(instances) > limit
 	}
 
-	dtstartProperty, hasDTStart := ComponentProperty(master, "DTSTART")
+	dtstartProperty, hasDTStart := seriesStartProperty(master)
 	var dtstart time.Time
 	var zone tzidDefinition
 	// civil reports that the rule is followed on the wall clocks of the zone
@@ -1122,9 +1122,9 @@ func RecurrenceSetExceedsLimitOf(times *ObjectTimes, limit int) (bool, bool) {
 		return len(instances) > limit, true
 	}
 	if !hasDTStart {
-		// RFC 5545 §3.8.5.3 generates a recurrence set from DTSTART, so a rule
-		// with none, as a task anchored on its DUE carries, generates nothing
-		// the readers place; its COUNT still has to fit the limit.
+		// A rule with nothing to generate its set from, as a task with
+		// neither DTSTART nor DUE carries, generates nothing the readers
+		// place; its COUNT still has to fit the limit.
 		rule, ok := parseRecurrenceRule(rrule, time.UTC, nil, nil)
 		return ok && len(instances)+rule.Count > limit, ok
 	}
@@ -2617,7 +2617,7 @@ func rruleBusyPeriods(component *Component, dtstart time.Time, length seriesLeng
 	recurrenceStart, resolveCandidate, candidateExists, gaps, civil := recurrenceGenerationStart(component, dtstart, expansion.resolve)
 	var startWall wallClockResolver
 	dateSeries := false
-	if property, ok := ComponentProperty(component, "DTSTART"); ok {
+	if property, ok := seriesStartProperty(component); ok {
 		startWall = dtstartWallClock(property.KeyPart, property.Value, resolve)
 		dateSeries = dateOnlyValue(property)
 	}
@@ -2887,7 +2887,7 @@ func recurrenceRuleGeneratesStart(dtstart time.Time, rule recurrenceRule, work *
 // it in for one request does not make the object's instances depend on that
 // zone's transitions, so each floating instance is kept and placed per §3.3.5.
 func recurrenceGenerationStart(component *Component, fallback time.Time, resolver RecurrenceTimeResolver) (start time.Time, resolveCandidate func(time.Time) (time.Time, bool), candidateExists func(time.Time) bool, gaps localTimeGaps, civil bool) {
-	property, ok := ComponentProperty(component, "DTSTART")
+	property, ok := seriesStartProperty(component)
 	if !ok || hasZoneSuffix(strings.TrimSpace(property.Value)) {
 		return fallback, func(candidate time.Time) (time.Time, bool) { return candidate, true }, nil, nil, false
 	}
@@ -3285,7 +3285,7 @@ func componentRecurrenceOverrides(components []Component, resolve PropertyTimeRe
 		}
 
 		start, startProp := recurrenceID, recurrenceIDProp
-		if prop, ok := ComponentProperty(&component, "DTSTART"); ok {
+		if prop, ok := seriesStartProperty(&component); ok {
 			if parsed, ok := resolve.or(prop.KeyPart, prop.Value); ok {
 				start, startProp = parsed, prop
 			}
@@ -3358,7 +3358,7 @@ type seriesLength struct {
 
 func newSeriesLength(component *Component, duration time.Duration, midnights *dateMidnights) seriesLength {
 	length := seriesLength{duration: duration, midnights: midnights}
-	if prop, ok := ComponentProperty(component, "DTSTART"); ok && dateOnlyValue(prop) {
+	if prop, ok := seriesStartProperty(component); ok && dateOnlyValue(prop) {
 		length.onDate, length.days, length.keyPart = true, NominalDays(duration), prop.KeyPart
 	}
 	return length
@@ -3560,6 +3560,8 @@ func (index recurrenceOverrideIndex) applyThisAndFuture(period BusyPeriod, dates
 // Component is one component block's parsed content lines, of whatever type the
 // BEGIN named.
 type Component struct {
+	// name is the component's name, upper-cased.
+	name                string
 	properties          []PropertyValue
 	malformedProperties []string
 }
@@ -3624,7 +3626,7 @@ func topLevelComponentsFromLines(lines []string, accept func(string) bool) []Com
 				return nil, nil
 			}
 			index := len(components)
-			components = append(components, Component{})
+			components = append(components, Component{name: name})
 			return &index, nil
 		},
 		func(component *int, line string) error {
@@ -3667,6 +3669,19 @@ func ComponentProperty(component *Component, name string) (PropertyValue, bool) 
 		}
 	}
 	return PropertyValue{}, false
+}
+
+// seriesStartProperty is the property that places component and that its
+// recurrence set is generated from: its DTSTART, or the DUE of a VTODO without
+// one. RFC 5545 §3.8.5.3 has a set start at its DTSTART, which §3.6.2 does not
+// require of a VTODO, and task applications write recurring tasks with a DUE
+// alone.
+func seriesStartProperty(component *Component) (PropertyValue, bool) {
+	start, ok := ComponentProperty(component, "DTSTART")
+	if !ok && component != nil && component.name == "VTODO" {
+		return ComponentProperty(component, "DUE")
+	}
+	return start, ok
 }
 
 func componentPropertyValue(component *Component, name string) string {

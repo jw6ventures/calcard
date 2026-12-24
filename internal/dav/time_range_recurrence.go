@@ -8,13 +8,14 @@ import (
 )
 
 // recurrenceInstance is one generated occurrence expressed as offsets from the
-// master's DTSTART: where the occurrence falls, and which slot of the pattern it
-// belongs to. The two differ only when a RANGE=THISANDFUTURE override moved it,
-// and a caller writing a RECURRENCE-ID out needs the slot rather than the
-// occurrence (RFC 5545 §3.8.4.4). Where either starts on a DATE, it is named
-// by its date instead, as ical.RecurrenceInstance has it: slotDate is the date
-// a slot of a DATE series names, and startDate and days the date an
-// occurrence of DATE content starts on and the days it spans.
+// master's series start (seriesStartName): where the occurrence falls, and
+// which slot of the pattern it belongs to. The two differ only when a
+// RANGE=THISANDFUTURE override moved it, and a caller writing a RECURRENCE-ID
+// out needs the slot rather than the occurrence (RFC 5545 §3.8.4.4). Where
+// either starts on a DATE, it is named by its date instead, as
+// ical.RecurrenceInstance has it: slotDate is the date a slot of a DATE series
+// names, and startDate and days the date an occurrence of DATE content starts
+// on and the days it spans.
 type recurrenceInstance struct {
 	shift     instantShift
 	slotShift instantShift
@@ -193,14 +194,14 @@ func (m calendarTimeRangeMatcher) visitRecurrenceInstances(node, master *icalNod
 // ical.VisitRecurrenceInstancesAndSlots, whether master's recurrence set
 // generates the slot each of ids names, looking up one its walk does not pass
 // only when needed has it. A set this server cannot enumerate is read as the
-// expansion reads one, as its DTSTART and RDATEs alone, and one without a
-// start answers nothing, leaving answers short of ids.
+// expansion reads one, as its start and RDATEs alone, and one without a
+// start (seriesStartName) answers nothing, leaving answers short of ids.
 func (m calendarTimeRangeMatcher) visitRecurrenceSet(node, master *icalNode, start, end time.Time, ids []ical.RecurrenceSlotID, needed func(int) bool, visit func(recurrenceInstance) bool) (answers []ical.RecurrenceSlotAnswer, expandable, settled bool) {
 	if master == nil {
 		visit(recurrenceInstance{})
 		return nil, true, true
 	}
-	dtstart, ok := m.dateValue(master, "DTSTART", noShift)
+	dtstart, ok := m.seriesStart(master, noShift)
 	if !ical.SupportedRecurrenceRule(master.value("RRULE")) {
 		if ok && len(ids) > 0 {
 			answers, _ = ical.VisitRecurrenceInstancesAndSlots(m.raw, master.name, dtstart.instant, m.occurrenceWindow(master, dtstart),

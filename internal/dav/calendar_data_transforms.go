@@ -355,7 +355,8 @@ func instanceContent(m calendarTimeRangeMatcher, root, master *icalNode, instanc
 // expandedInstance writes it: its own dates moved by contentShift.
 func placedInstance(m calendarTimeRangeMatcher, master, content *icalNode, contentShift instantShift, instance recurrenceInstance) *icalNode {
 	expanded := utcComponent(m, content, contentShift)
-	start, ok := m.dateValue(content, "DTSTART", noShift)
+	startName := seriesStartName(content)
+	start, ok := m.dateValue(content, startName, noShift)
 	if ok && start.isDate {
 		date, days := instance.startDate, instance.days
 		if date.IsZero() {
@@ -363,12 +364,14 @@ func placedInstance(m calendarTimeRangeMatcher, master, content *icalNode, conte
 			date, days = m.LocalDate(start.tzid, occurrenceStart), ical.DurationDays(instance.duration)
 		}
 		for i, property := range expanded.properties {
-			if property.name == "DTSTART" {
+			if property.name == startName {
 				expanded.properties[i].value = date.Format(ical.DateLayout)
 			}
 		}
 		spanExpandedDays(expanded, master.name, days, instance.duration <= 0)
-	} else if ok {
+	} else if ok && startName == "DTSTART" {
+		// A task placed by its DUE alone has no length to write out: the
+		// DUE is where the instance falls, already moved onto its slot.
 		delta := instance.duration - writtenOccurrenceLength(m, content, start)
 		// An override taking its series' length writes no end of its own, so
 		// the instance is given one, which a client would otherwise read as
@@ -542,32 +545,33 @@ func writtenOccurrenceLength(m calendarTimeRangeMatcher, node *icalNode, dtstart
 // own dates rather than the master's. The override describes the slot it names;
 // a later slot is that description moved by the distance between the two.
 func instanceShiftFrom(m calendarTimeRangeMatcher, master, override *icalNode, shift instantShift) instantShift {
-	masterStart, ok := m.dateValue(m.timingComponent(master), "DTSTART", shift)
+	masterStart, ok := m.seriesStart(m.timingComponent(master), shift)
 	if !ok {
 		return noShift
 	}
-	overrideStart, ok := m.dateValue(m.timingComponent(override), "DTSTART", noShift)
+	overrideStart, ok := m.seriesStart(m.timingComponent(override), noShift)
 	if !ok {
 		return noShift
 	}
 	return shiftBetween(overrideStart.instant, masterStart.instant)
 }
 
-// recurrenceIDProperty is the master's DTSTART moved to the slot and renamed,
-// which is exactly what RFC 5545 §3.8.4.4 makes a RECURRENCE-ID: the identifier
-// of a slot in the master's pattern, not the time the occurrence was moved to.
-// Deriving it from the master's own property also keeps its DATE, floating or
-// UTC spelling, whatever the instance's dates ended up written as. A DATE
-// slot is named by its date, which a zone skipping one would resolve to the
-// next date's midnight.
+// recurrenceIDProperty is the master's series start, its DTSTART or the DUE of
+// a task without one, moved to the slot and renamed, which is exactly what RFC
+// 5545 §3.8.4.4 makes a RECURRENCE-ID: the identifier of a slot in the
+// master's pattern, not the time the occurrence was moved to. Deriving it from
+// the master's own property also keeps its DATE, floating or UTC spelling,
+// whatever the instance's dates ended up written as. A DATE slot is named by
+// its date, which a zone skipping one would resolve to the next date's
+// midnight.
 func recurrenceIDProperty(m calendarTimeRangeMatcher, master *icalNode, instance recurrenceInstance) (icalProperty, bool) {
-	dtstart, ok := master.first("DTSTART")
+	start, ok := master.first(seriesStartName(master))
 	if !ok {
 		// Nothing to expand around, so there is one instance and no identifier
 		// that would distinguish it from another.
 		return icalProperty{}, false
 	}
-	moved, ok := utcProperty(m, dtstart, instance.slotShift)
+	moved, ok := utcProperty(m, start, instance.slotShift)
 	if !ok {
 		return icalProperty{}, false
 	}
@@ -584,7 +588,7 @@ func recurrenceIDProperty(m calendarTimeRangeMatcher, master *icalNode, instance
 // 5545 §3.8.4.4 makes a RANGE=THISANDFUTURE override apply to the instance it
 // names and every later one, so the nearest preceding override wins.
 func governingThisAndFutureOverride(m calendarTimeRangeMatcher, root, master *icalNode, instance recurrenceInstance) *icalNode {
-	slot, ok := m.dateValue(m.timingComponent(master), "DTSTART", instance.slotShift)
+	slot, ok := m.seriesStart(m.timingComponent(master), instance.slotShift)
 	if !ok {
 		return nil
 	}
@@ -644,7 +648,7 @@ func (m calendarTimeRangeMatcher) overrideIndex(root, master *icalNode) recurren
 }
 
 func newRecurrenceOverrideIndex(m calendarTimeRangeMatcher, root, master *icalNode) recurrenceOverrideIndex {
-	masterStart, _ := master.first("DTSTART")
+	masterStart, _ := master.first(seriesStartName(master))
 	seriesStart := ical.PropertyValue{KeyPart: masterStart.keyPart, Value: masterStart.value}
 	index := recurrenceOverrideIndex{
 		byDate:     true,
@@ -1001,7 +1005,7 @@ func (s *rangeSlots) of(master *icalNode) ([]ical.RecurrenceSlot, bool) {
 	if *s.m.expansionError != nil {
 		return nil, false
 	}
-	dtstart, ok := s.m.dateValue(master, "DTSTART", noShift)
+	dtstart, ok := s.m.seriesStart(master, noShift)
 	if !ok {
 		return nil, false
 	}
@@ -1037,7 +1041,7 @@ func overrideImpactsRange(m calendarTimeRangeMatcher, root, override *icalNode, 
 	master := m.recurrenceSetMaster(root, override)
 	originalEnd := original.instant
 	if master != nil {
-		if dtstart, ok := m.dateValue(master, "DTSTART", noShift); ok {
+		if dtstart, ok := m.seriesStart(master, noShift); ok {
 			window := m.occurrenceWindow(master, dtstart)
 			originalEnd = original.instant.Add(window)
 			if dtstart.isDate && original.isDate {
