@@ -126,7 +126,9 @@ func TestInstanceReadingsDoNotScanTheComponent(t *testing.T) {
 // A single resource of twenty thousand alarms cannot carry a REPORT past its
 // deadline: the work stops inside the resource, not only between resources.
 func TestManyAlarmsCannotOverrunTheReportDeadline(t *testing.T) {
-	const timeout = time.Second
+	// Well under the second the whole work takes on a fast machine, so the
+	// deadline is what stops it.
+	const timeout = 250 * time.Millisecond
 	raw := manyAlarmSeries(20_000)
 	alarmRange := `<C:time-range start="` + betweenAlarms.Start + `" end="` + betweenAlarms.End + `"/>`
 	for _, test := range []struct{ name, body string }{
@@ -144,7 +146,7 @@ func TestManyAlarmsCannotOverrunTheReportDeadline(t *testing.T) {
 				t.Errorf("answered %d %.200s, want the 403 of a report stopped by its deadline", rr.Code, rr.Body.String())
 			}
 			if !raceDetectorEnabled {
-				if limit := worktime.Limit(t, 2*timeout); elapsed > limit {
+				if limit := worktime.Limit(t, 2*time.Second); elapsed > limit {
 					t.Errorf("took %v with a %v deadline, want it within %v", elapsed, timeout, limit)
 				}
 			}
