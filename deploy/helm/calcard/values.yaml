@@ -57,9 +57,9 @@ app:
     user: "postgres" # Database user.
     password: "" # Database password. Stored in a generated Secret. Ignored if existingSecret.name is set.
     sslmode: "disable" # Postgres sslmode (disable, require, verify-ca, verify-full). Use a stronger mode for external databases.
-    maxOpenConns: 25 # Maximum number of open database connections, per pod; 0 means unlimited, and 1 is refused because DAV reads need at least one connection kept free for other work. Every pod opens its own pool, so maxOpenConns x pods, plus room for migrations and any other clients, must stay below PostgreSQL max_connections (100 by default), or put a pooler such as PgBouncer in front.
-    # maxReadSnapshotConns: 20 # How many of those connections DAV reads (GET, PROPFIND, REPORT, ...) may hold at once, per pod. Must be below maxOpenConns so sign-in, writes, the web UI and readiness checks always find one. Unset: maxOpenConns less a fifth of it (20 of 25; 20 when maxOpenConns is 0).
-    maxIdleConns: 10 # Maximum number of idle database connections, per pod.
+    maxOpenConns: 25 # Maximum number of open database connections; 0 means unlimited, and 1 is refused because DAV reads need at least one connection kept free for other work. maxOpenConns, plus room for migrations, maintenance and any other clients, must stay below PostgreSQL max_connections (100 by default), or put a pooler such as PgBouncer in front.
+    # maxReadSnapshotConns: 20 # How many of those connections DAV reads (GET, PROPFIND, REPORT, ...) may hold at once. Must be below maxOpenConns so sign-in, writes, the web UI and readiness checks always find one. Unset: maxOpenConns less a fifth of it (20 of 25; 20 when maxOpenConns is 0).
+    maxIdleConns: 10 # Maximum number of idle database connections.
     connMaxLifetime: "30m" # Maximum lifetime for a database connection.
     connectTimeout: "5s" # How long opening a database connection may take (rounded up to whole seconds). Added to the DSN as connect_timeout unless the DSN already sets one. "0" turns it off.
     existingSecret: # Reference an existing Secret holding the DB credentials instead of generating one from the values above.
@@ -84,7 +84,7 @@ app:
     # insecureBasicEnabled: false # Accept HTTP Basic on /dav and /api over plain HTTP, and offer the Basic challenge there. Off by default: RFC 4791 Section 11 forbids Basic without TLS, so the app password and all calendar and contact data cross the network in cleartext. The server logs it at Warn level on every start while this is on (app.logLevel Error or Fatal hides it). Prefer terminating TLS at the ingress.
     # maxMultistatusResponses: 10000 # DAV:response elements one multistatus may carry.
     # maxMultistatusBytes: 67108864 # Encoded size of one multistatus response.
-    # maxBufferedBodyBytes: 67108864 # Request-body bytes authenticated DAV requests with a body, reads and writes alike (PROPFIND, REPORT, PUT, PROPPATCH, MKCOL, LOCK, ACL, ...), may hold in memory at once, per pod; each request keeps its body's room until it is handled. Must be at least 10485760 (one maximum-size body); 0 is refused rather than meaning unlimited. A request that cannot get room before its deadline answers 503 with Retry-After.
+    # maxBufferedBodyBytes: 67108864 # Request-body bytes authenticated DAV requests with a body, reads and writes alike (PROPFIND, REPORT, PUT, PROPPATCH, MKCOL, LOCK, ACL, ...), may hold in memory at once; each request keeps its body's room until it is handled. Must be at least 10485760 (one maximum-size body); 0 is refused rather than meaning unlimited. A request that cannot get room before its deadline answers 503 with Retry-After.
     # maxFilterElements: 100 # Elements one CALDAV:filter or CARDDAV:filter may carry; each is evaluated against every candidate resource.
     # maxCardDAVQueryBytes: 65536 # Combined serialized CARDDAV:filter and CARDDAV:address-data bytes per REPORT. Set 0 to disable.
     # maxAddressDataProperties: 100 # CARDDAV:address-data property selectors per REPORT. Set 0 to disable.
@@ -98,11 +98,9 @@ app:
 
   # Rate limits per client IP: a token bucket that refills at the rate (requests
   # per second, fractions allowed) and holds up to the burst; a request over it
-  # gets 429. Each pod keeps its own buckets, so a load balancer spreading a
-  # client over N pods admits up to N times these; divide by N to hold a
-  # fleet-wide rate. Leave a key unset to use the server default, shown in the
-  # comment. A rate of 0 turns that limiter off, for a fleet that limits at the
-  # load balancer. Bursts must be at least 1.
+  # gets 429. Leave a key unset to use the server default, shown in the comment.
+  # A rate of 0 turns that limiter off, for a deployment that limits at its
+  # ingress or load balancer instead. Bursts must be at least 1.
   rateLimit: {}
     # authRps: 5 # Requests per second to /auth/login and the OAuth callback.
     # authBurst: 10 # Requests at once to /auth/login and the OAuth callback.
