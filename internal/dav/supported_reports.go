@@ -76,8 +76,19 @@ func aclCollectionSupportedReports() []supportedReport {
 	}
 }
 
-func aclPrincipalCollectionSupportedReports() []supportedReport {
-	return append(aclCollectionSupportedReports(),
-		supportedReport{Report: reportType{PrincipalSearchPropertySet: &struct{}{}}},
-	)
+func principalCollectionSupportedReports() *supportedReportSet {
+	return &supportedReportSet{
+		Reports: append([]supportedReport{
+			{Report: reportType{ExpandProperty: &struct{}{}}},
+			{Report: reportType{PrincipalSearchPropertySet: &struct{}{}}},
+		}, aclCollectionSupportedReports()...),
+	}
+}
+
+func principalSupportedReports() *supportedReportSet {
+	return &supportedReportSet{
+		Reports: append([]supportedReport{
+			{Report: reportType{ExpandProperty: &struct{}{}}},
+		}, aclResourceSupportedReports()...),
+	}
 }

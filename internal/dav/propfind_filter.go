@@ -18,7 +18,7 @@ func propfindKindOf(resp response) propfindResourceKind {
 		rtype = &resourceType{}
 	}
 	href := normalizeDAVHref(resp.Href)
-	target := parseDAVTarget(href)
+	target := parseHrefDAVTarget(resp.Href)
 	member := target.Valid && target.Resource
 	switch {
 	case rtype.Principal != nil:
@@ -84,10 +84,16 @@ func newPropfindSelection(q *propfindPropQuery) *propfindSelection {
 	return selection
 }
 
-// selected returns the request's propfindSelection, deriving it on first use.
+// selected returns the propfindSelection of the names in the request's
+// DAV:prop, or in the DAV:include beside its DAV:allprop, deriving it on first
+// use.
 func (r *propfindRequest) selected() *propfindSelection {
 	if r.selection == nil {
-		r.selection = newPropfindSelection(r.Prop)
+		names := r.Prop
+		if names == nil {
+			names = r.Include
+		}
+		r.selection = newPropfindSelection(names)
 	}
 	return r.selection
 }
@@ -119,6 +125,61 @@ func (s *propfindSelection) customAnswers(src *prop) []customAnswer {
 	return slices.CompactFunc(answers, func(a, b customAnswer) bool { return a.requested == b.requested })
 }
 
+// unanswered lists the requested custom names answers leaves out, for the 404
+// propstat.
+func (s *propfindSelection) unanswered(answers []customAnswer) *requestedNames {
+	if len(answers) == 0 {
+		return &s.noneAnswered
+	}
+	names := &requestedNames{all: s.custom, skip: make([]int, len(answers))}
+	for i, answer := range answers {
+		names.skip[i] = answer.requested
+	}
+	return names
+}
+
+// appendUnansweredPropstats appends to propstats the 404 one naming notFound
+// and unanswered and the 403 one naming forbidden, each only where it names
+// something.
+func appendUnansweredPropstats(propstats []propstat, notFound []xml.Name, unanswered *requestedNames, forbidden []xml.Name) []propstat {
+	if len(notFound) > 0 || unanswered.len() > 0 {
+		propstats = append(propstats, propstat{PropNames: notFound, requested: unanswered, Status: httpStatusNotFound})
+	}
+	if len(forbidden) > 0 {
+		propstats = append(propstats, propstat{PropNames: forbidden, Status: httpStatusForbidden})
+	}
+	return propstats
+}
+
+// includePropfindProperties adds to resp, a DAV:allprop answer, the
+// properties the request's DAV:include names (RFC 4918 §9.1), read from src,
+// the resource as built before DAV:allprop left any of them out. Each is
+// answered once: with its value beside the DAV:allprop ones, or in the 404 or
+// 403 propstat a DAV:prop naming it would answer.
+func includePropfindProperties(resp response, src prop, req *propfindRequest) response {
+	if len(resp.Propstat) == 0 {
+		return resp
+	}
+	selection := req.selected()
+	kind := propfindKindOf(resp)
+	answer := &resp.Propstat[0].Prop
+	var notFound, forbidden []xml.Name
+	for _, spec := range selection.specs {
+		switch spec.standing(&src, kind, req.suppressData) {
+		case httpStatusForbidden:
+			forbidden = append(forbidden, spec.emptyName)
+		case httpStatusNotFound:
+			notFound = append(notFound, spec.emptyName)
+		default:
+			spec.copyValue(answer, &src, req.Include)
+		}
+	}
+	// DAV:allprop already answers every dead property the resource stores.
+	unanswered := selection.unanswered(selection.customAnswers(&src))
+	resp.Propstat = appendUnansweredPropstats(resp.Propstat, notFound, unanswered, forbidden)
+	return resp
+}
+
 // filterPropfindResponseForKind rebuilds the response's propstats from the
 // property table: requested properties the kind defines land in the 200
 // propstat, requested properties it lacks land in a 404 propstat rendered as
@@ -134,14 +195,11 @@ func filterPropfindResponseForKind(resp response, req *propfindRequest, kind pro
 	var notFoundNames []xml.Name
 	var forbiddenNames []xml.Name
 	for _, spec := range selection.specs {
-		if spec.forbidden != nil && spec.forbidden(&src) {
+		switch spec.standing(&src, kind, req.suppressData) {
+		case httpStatusForbidden:
 			forbiddenNames = append(forbiddenNames, spec.emptyName)
 			continue
-		}
-		dataSuppressed := req.suppressData && spec.dataSelector
-		if dataSuppressed || spec.ok&kind == 0 || (spec.present != nil && !spec.present(&src)) {
-			// Absent: the resource kind does not define the property, or the
-			// source carries no value for it.
+		case httpStatusNotFound:
 			notFoundNames = append(notFoundNames, spec.emptyName)
 			continue
 		}
@@ -161,29 +219,19 @@ func filterPropfindResponseForKind(resp response, req *propfindRequest, kind pro
 		spec.copyValue(&okProp, &src, req.Prop)
 	}
 	answers := selection.customAnswers(&src)
-	unanswered := &selection.noneAnswered
-	if len(answers) > 0 {
-		unanswered = &requestedNames{all: selection.custom, skip: make([]int, len(answers))}
-	}
-	for i, answer := range answers {
+	for _, answer := range answers {
 		property := src.CustomXML[answer.source]
 		if expanded, ok := req.expandCustomXMLProperty(property); ok {
 			property = expanded
 		}
 		okProp.setCustomXMLProperty(property)
 		okSet = true
-		unanswered.skip[i] = answer.requested
 	}
 	resp.Propstat = nil
 	if okSet {
 		resp.Propstat = append(resp.Propstat, propstat{Prop: okProp, Status: httpStatusOK})
 	}
-	if len(notFoundNames) > 0 || unanswered.len() > 0 {
-		resp.Propstat = append(resp.Propstat, propstat{PropNames: notFoundNames, requested: unanswered, Status: httpStatusNotFound})
-	}
-	if len(forbiddenNames) > 0 {
-		resp.Propstat = append(resp.Propstat, propstat{PropNames: forbiddenNames, Status: httpStatusForbidden})
-	}
+	resp.Propstat = appendUnansweredPropstats(resp.Propstat, notFoundNames, selection.unanswered(answers), forbiddenNames)
 	if len(resp.Propstat) == 0 {
 		resp.Propstat = []propstat{{Prop: prop{}, Status: httpStatusOK}}
 	}

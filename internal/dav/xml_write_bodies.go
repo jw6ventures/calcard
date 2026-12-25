@@ -200,8 +200,9 @@ func decodeProppatchProperty(dec *xml.Decoder, start xml.StartElement, inherited
 	}
 }
 
-// writePropertyBodyError answers a PROPPATCH or MKCALENDAR whose body did not
-// decode: 507 for values past the server's limits, otherwise 400 with message.
+// writePropertyBodyError answers a PROPPATCH, MKCALENDAR or extended MKCOL whose
+// body did not decode: 507 for values past the server's limits, otherwise 400
+// with message.
 func (h *DavServer) writePropertyBodyError(w http.ResponseWriter, r *http.Request, err error, message string) {
 	switch {
 	case errors.Is(err, errXMLValueTooLarge):
@@ -214,17 +215,6 @@ func (h *DavServer) writePropertyBodyError(w http.ResponseWriter, r *http.Reques
 	default:
 		http.Error(w, message, http.StatusBadRequest)
 	}
-}
-
-// mkcolRequest is the extended MKCOL body (RFC 5689). MKCALENDAR has its own
-// stricter grammar; see mkcalendarRequest.
-type mkcolRequest struct {
-	XMLName xml.Name
-	Set     *mkcolSet `xml:"DAV: set"`
-}
-
-type mkcolSet struct {
-	Prop proppatchProp `xml:"DAV: prop"`
 }
 
 // mkcalendarRequest is the CALDAV:mkcalendar request body (RFC 4791 §9.2). The
@@ -294,17 +284,4 @@ type mkcalendarResponse struct {
 	XmlnsCS   string     `xml:"xmlns:cs,attr"`
 	XmlnsICAL string     `xml:"xmlns:ical,attr"`
 	Propstat  []propstat `xml:"d:propstat,omitempty"`
-}
-
-type proppatchProp struct {
-	DisplayName                *string                `xml:"DAV: displayname"`
-	ResourceType               *resourceType          `xml:"DAV: resourcetype"`
-	CalendarDescription        *string                `xml:"urn:ietf:params:xml:ns:caldav calendar-description"`
-	CalendarTimezone           *string                `xml:"urn:ietf:params:xml:ns:caldav calendar-timezone"`
-	CalendarColor              *string                `xml:"http://apple.com/ns/ical/ calendar-color"`
-	AddressBookDesc            *string                `xml:"urn:ietf:params:xml:ns:carddav addressbook-description"`
-	SupportedAddressData       *supportedAddressData  `xml:"urn:ietf:params:xml:ns:carddav supported-address-data"`
-	AddressBookMaxResourceSize *string                `xml:"urn:ietf:params:xml:ns:carddav max-resource-size"`
-	SupportedCollationSet      *supportedCollationSet `xml:"urn:ietf:params:xml:ns:carddav supported-collation-set"`
-	CustomXML                  []xml.Name             `xml:",any"`
 }

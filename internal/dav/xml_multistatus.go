@@ -45,6 +45,7 @@ type responseError struct {
 // top-level error to put it in.
 type propstatError struct {
 	CannotModifyProtectedProperty *struct{} `xml:"d:cannot-modify-protected-property,omitempty"`
+	ValidResourceType             *struct{} `xml:"d:valid-resourcetype,omitempty"`
 }
 
 // propstat follows the RFC 4918 §14.22 content model
@@ -166,6 +167,7 @@ type prop struct {
 	ResourceType                   *resourceType                  `xml:"d:resourcetype,omitempty"`
 	GetETag                        string                         `xml:"d:getetag,omitempty"`
 	GetContentType                 string                         `xml:"d:getcontenttype,omitempty"`
+	GetLastModified                string                         `xml:"d:getlastmodified,omitempty"`
 	CalendarData                   cdataString                    `xml:"cal:calendar-data,omitempty"`
 	AddressData                    cdataString                    `xml:"card:address-data,omitempty"`
 	CalendarDescription            *langString                    `xml:"cal:calendar-description,omitempty"`

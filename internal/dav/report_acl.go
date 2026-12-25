@@ -312,7 +312,7 @@ func (h *DavServer) aclPrincipalResponses(ctx context.Context, current *store.Us
 			responses = append(responses, response{Href: ensureCollectionHref(href), Status: httpStatusNotFound})
 			continue
 		}
-		responses = append(responses, principalResponse(ensureCollectionHref(href), &principal))
+		responses = append(responses, principalResponse(ensureCollectionHref(href), &principal, current))
 	}
 	return responses, nil
 }
@@ -667,7 +667,7 @@ func (h *DavServer) searchPrincipals(ctx context.Context, user *store.User, requ
 		if request.Prop == nil {
 			responses = append(responses, response{Href: href, Status: httpStatusOK})
 		} else {
-			responses = append(responses, principalResponse(href, principal))
+			responses = append(responses, principalResponse(href, principal, user))
 		}
 	}
 	return responses, nil

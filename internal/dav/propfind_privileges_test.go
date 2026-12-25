@@ -252,8 +252,8 @@ func TestPropfindObjectPrivilegeSetRequiresReadCurrentUserPrivilegeSet(t *testin
 		href     string
 		propstat propstat
 	}{
-		{"calendar object", "/dav/calendars/5/event.ics", etagProp("etag-event", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", true)},
-		{"address object", "/dav/addressbooks/6/alice.vcf", addressBookResourcePropstat("etag-alice", buildVCard("3.0", "UID:alice", "FN:Alice Example"))},
+		{"calendar object", "/dav/calendars/5/event.ics", etagProp("etag-event", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", time.Time{}, true)},
+		{"address object", "/dav/addressbooks/6/alice.vcf", etagProp("etag-alice", buildVCard("3.0", "UID:alice", "FN:Alice Example"), time.Time{}, false)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

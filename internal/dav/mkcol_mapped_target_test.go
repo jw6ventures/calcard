@@ -215,8 +215,9 @@ func assertAddressBookDisplayNameLifecycle(t *testing.T, h *DavServer, user *sto
 
 // A DAV:displayname that is empty or white space names nothing a client can
 // show, as a PROPPATCH of one is refused: the extended MKCOL is refused 403
-// with a DAV:mkcol-response giving the display name 403 and every other
-// property it sets 424 (RFC 5689 §3), and nothing is created.
+// with a DAV:mkcol-response giving the display name 403, as the dead property
+// the server does not set there, and the properties it would have set 424 (RFC
+// 5689 §3), and nothing is created.
 func TestMkcolRefusesABlankDisplayName(t *testing.T) {
 	user := &store.User{ID: 1}
 	books := &fakeAddressBookRepo{books: map[int64]*store.AddressBook{}}
@@ -230,7 +231,7 @@ func TestMkcolRefusesABlankDisplayName(t *testing.T) {
 			{Space: "DAV:", Local: "displayname"}:                                       "HTTP/1.1 403 Forbidden",
 			{Space: "DAV:", Local: "resourcetype"}:                                      "HTTP/1.1 424 Failed Dependency",
 			{Space: "urn:ietf:params:xml:ns:carddav", Local: "addressbook-description"}: "HTTP/1.1 424 Failed Dependency",
-			{Space: "urn:example:custom", Local: "note"}:                                "HTTP/1.1 424 Failed Dependency",
+			{Space: "urn:example:custom", Local: "note"}:                                "HTTP/1.1 403 Forbidden",
 		}
 		if statuses := mkcolResponseStatuses(t, rr); !maps.Equal(statuses, want) {
 			t.Fatalf("property statuses with %s = %v, want %v", displayName, statuses, want)

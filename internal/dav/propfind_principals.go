@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,26 +10,40 @@ import (
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
-func (h *DavServer) principalResponses(cleanPath, depth string, user *store.User) ([]response, error) {
+// principalResponses answers the principal collection or a principal below it.
+// The collection lists the requester alone, so that a shared server does not
+// enumerate its users; another principal is answered at its own path to a
+// requester who may read it, by the decision the principal reports list it by
+// (aclPrincipalResponses), and otherwise as one that does not exist.
+func (h *DavServer) principalResponses(ctx context.Context, cleanPath, depth string, user *store.User) ([]response, error) {
 	relPath := strings.Trim(strings.TrimPrefix(cleanPath, principalPrefix), "/")
 	principalHref := ensureCollectionHref(aclutil.PrincipalHref(user.ID))
 
-	// Only the authenticated user's principal is exposed.
 	if relPath == "" {
 		collection := collectionResponse(ensureCollectionHref(principalPrefix), "Principals")
-		collection.Propstat[0].Prop.SupportedReportSet = &supportedReportSet{Reports: aclPrincipalCollectionSupportedReports()}
+		collection.Propstat[0].Prop.SupportedReportSet = principalCollectionSupportedReports()
 		res := []response{collection}
 		if depthIncludesChildren(depth) {
-			res = append(res, principalResponse(principalHref, user))
+			res = append(res, principalResponse(principalHref, user, user))
 		}
 		return res, nil
 	}
 
-	if relPath != strconv.FormatInt(user.ID, 10) && relPath != strconv.FormatInt(user.ID, 10)+"/" {
+	id, ok := parsePrincipalPath(cleanDAVPath(cleanPath))
+	if !ok || relPath != strconv.FormatInt(id, 10) {
 		return nil, store.ErrNotFound
 	}
-
-	return []response{principalResponse(principalHref, user)}, nil
+	if id == user.ID {
+		return []response{principalResponse(principalHref, user, user)}, nil
+	}
+	principals, err := h.aclPrincipalResponses(ctx, user, []string{aclutil.PrincipalHref(id)})
+	if err != nil {
+		return nil, err
+	}
+	if len(principals) != 1 || len(principals[0].Propstat) == 0 {
+		return nil, store.ErrNotFound
+	}
+	return principals, nil
 }
 
 // principalDisplayName returns a guaranteed non-empty display name for a
@@ -42,16 +57,19 @@ func principalDisplayName(user *store.User) string {
 	return fmt.Sprintf("Principal %d", user.ID)
 }
 
-func principalResponse(href string, user *store.User) response {
+// principalResponse describes principal, at href, to the requester current,
+// whose own principal DAV:current-user-principal names (RFC 5397 §3).
+func principalResponse(href string, principal, current *store.User) response {
+	currentHref := ensureCollectionHref(aclutil.PrincipalHref(current.ID))
 	p := prop{
-		DisplayName:             stringPtr(principalDisplayName(user)),
+		DisplayName:             stringPtr(principalDisplayName(principal)),
 		ResourceType:            &resourceType{Principal: &struct{}{}},
 		PrincipalURL:            &hrefProp{Href: href},
-		CurrentUserPrincipal:    &hrefProp{Href: href},
-		CurrentUserPrincipalURL: &hrefProp{Href: href},
+		CurrentUserPrincipal:    &hrefProp{Href: currentHref},
+		CurrentUserPrincipalURL: &hrefProp{Href: currentHref},
 		CalendarHomeSet:         &hrefListProp{Href: []string{calendarPrefix + "/"}},
 		AddressbookHomeSet:      &hrefListProp{Href: []string{addressBookPrefix + "/"}},
-		SupportedReportSet:      &supportedReportSet{Reports: aclResourceSupportedReports()},
+		SupportedReportSet:      principalSupportedReports(),
 	}
 	return response{Href: href, Propstat: []propstat{{Prop: p, Status: httpStatusOK}}}
 }

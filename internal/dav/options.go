@@ -38,6 +38,9 @@ const (
 	allowKindAddressBookHome
 	allowKindAddressBook
 	allowKindAddressObject
+	// allowKindSlashMember is a member of either whose name holds a slash,
+	// written %2F, which is served for reading only (unservableTargetStatus).
+	allowKindSlashMember
 	// The generated birthday calendar is read-only.
 	allowKindBirthdayCalendar
 	allowKindBirthdayObject
@@ -63,11 +66,14 @@ var unsupportedMethods = map[allowResourceKind][]string{
 	allowKindAddressBookHome:  {http.MethodGet, http.MethodHead, methodProppatch, methodMkcol, methodMkcalendar, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
 	allowKindAddressBook:      {http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, methodCopy, methodMove},
 	allowKindAddressObject:    {methodMkcol, methodMkcalendar},
+	allowKindSlashMember:      slices.DeleteFunc(slices.Clone(davAllowMethods), readSnapshotMethod),
 	allowKindBirthdayCalendar: append([]string{http.MethodGet, http.MethodHead}, birthdayWriteMethods...),
 	allowKindBirthdayObject:   birthdayWriteMethods,
 }
 
-func classifyAllowResource(cleanPath string) allowResourceKind {
+// classifyAllowResource classifies the resource at cleanPath by its parsed
+// target (parsedDAVTarget), which keeps a member segment's escaped slash.
+func classifyAllowResource(ctx context.Context, cleanPath string) allowResourceKind {
 	switch {
 	case cleanPath == davRootPath || cleanPath == principalPrefix || strings.HasPrefix(cleanPath, principalPrefix+"/"):
 		return allowKindStructure
@@ -76,10 +82,12 @@ func classifyAllowResource(cleanPath string) allowResourceKind {
 	case cleanPath == addressBookPrefix:
 		return allowKindAddressBookHome
 	}
-	target := parseDAVTarget(cleanPath)
+	target := parsedDAVTarget(ctx, cleanPath)
 	switch {
 	case !target.Valid || target.CollectionSegment == "":
 		return allowKindOther
+	case target.Resource && strings.Contains(target.MemberSegment, "/"):
+		return allowKindSlashMember
 	case isBirthdayCalendarTarget(target) && target.Resource:
 		return allowKindBirthdayObject
 	case isBirthdayCalendarTarget(target):
@@ -127,19 +135,19 @@ func (h *DavServer) resourceAllowHeader(ctx context.Context, cleanPath string) s
 // answer it leaves the path's own methods rather than fail an OPTIONS or a
 // 405 that needs nothing else from the store.
 func (h *DavServer) resourceAllowedMethods(ctx context.Context, cleanPath string) []string {
-	if classifyAllowResource(cleanPath) != allowKindAddressBook {
-		return h.allowedMethods(cleanPath)
+	if classifyAllowResource(ctx, cleanPath) != allowKindAddressBook {
+		return h.allowedMethods(ctx, cleanPath)
 	}
 	user, _ := auth.UserFromContext(ctx)
 	mapped, err := h.addressBookPathMapped(ctx, user, cleanPath)
 	if err != nil {
 		h.logger().Warn("Options", "Allow for %s left unresolved, listing the path's own methods: %v", cleanPath, err)
-		return h.allowedMethods(cleanPath)
+		return h.allowedMethods(ctx, cleanPath)
 	}
 	if mapped {
-		return h.mappedAddressBookAllowedMethods(cleanPath)
+		return h.mappedAddressBookAllowedMethods(ctx, cleanPath)
 	}
-	return h.allowedMethods(cleanPath)
+	return h.allowedMethods(ctx, cleanPath)
 }
 
 // addressBookPathMapped reports whether the address book path cleanPath names
@@ -177,14 +185,16 @@ func (h *DavServer) addressBookPathMapped(ctx context.Context, user *store.User,
 
 // mappedAddressBookAllowedMethods are the methods an existing address book at
 // cleanPath serves: its kind's, without MKCOL.
-func (h *DavServer) mappedAddressBookAllowedMethods(cleanPath string) []string {
-	return slices.DeleteFunc(h.allowedMethods(cleanPath), func(method string) bool { return method == methodMkcol })
+func (h *DavServer) mappedAddressBookAllowedMethods(ctx context.Context, cleanPath string) []string {
+	return slices.DeleteFunc(h.allowedMethods(ctx, cleanPath), func(method string) bool { return method == methodMkcol })
 }
 
 // allowedMethods lists the methods the resource at cleanPath serves: those its
-// kind supports, then the methods extensions register for the path.
-func (h *DavServer) allowedMethods(cleanPath string) []string {
-	unsupported := unsupportedMethods[classifyAllowResource(cleanPath)]
+// kind supports, then the methods extensions register for the path, of which
+// a member served for reading only keeps those that read.
+func (h *DavServer) allowedMethods(ctx context.Context, cleanPath string) []string {
+	kind := classifyAllowResource(ctx, cleanPath)
+	unsupported := unsupportedMethods[kind]
 	copyMove := supportsCopyMove(cleanPath)
 	allow := make([]string, 0, len(davAllowMethods))
 	for _, method := range davAllowMethods {
@@ -196,7 +206,7 @@ func (h *DavServer) allowedMethods(cleanPath string) []string {
 	extensionMethods := h.davRegistry().registeredMethodsForPath(cleanPath)
 	slices.Sort(extensionMethods)
 	for _, method := range extensionMethods {
-		if slices.Contains(allow, method) {
+		if slices.Contains(allow, method) || (kind == allowKindSlashMember && !readSnapshotMethod(method)) {
 			continue
 		}
 		allow = append(allow, method)

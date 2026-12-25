@@ -55,7 +55,7 @@ func TestAddressBookQueryAppliesAuthoritativeFilterAcrossPages(t *testing.T) {
 	}
 	h := &DavServer{store: &store.Store{Contacts: repo}}
 	book := &store.AddressBook{ID: 5, UserID: 1, Name: "Contacts"}
-	filter := &cardFilter{PropFilter: []cardPropFilter{{Name: "FN", TextMatch: &textMatch{Text: "Target Person", MatchType: "equals"}}}}
+	filter := &cardFilter{PropFilter: []cardPropFilter{{Name: "FN", TextMatch: []textMatch{{Text: "Target Person", MatchType: "equals"}}}}}
 
 	responses, err := h.addressBookQuery(context.Background(), &store.User{ID: 1}, book, "/dav/addressbooks/5/", filter, nil, nil, nil)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestAddressBookQuerySkipsDeniedMatchesAcrossPages(t *testing.T) {
 	}}
 	h := &DavServer{store: &store.Store{Contacts: repo, ACLEntries: acls}}
 	book := &store.AddressBook{ID: 5, UserID: 9, Name: "Shared Contacts"}
-	filter := &cardFilter{PropFilter: []cardPropFilter{{Name: "FN", TextMatch: &textMatch{Text: "Target Person", MatchType: "equals"}}}}
+	filter := &cardFilter{PropFilter: []cardPropFilter{{Name: "FN", TextMatch: []textMatch{{Text: "Target Person", MatchType: "equals"}}}}}
 
 	responses, err := h.addressBookQuery(context.Background(), &store.User{ID: 1}, book, "/dav/addressbooks/5/", filter, nil, nil, nil)
 	if err != nil {

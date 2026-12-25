@@ -103,6 +103,7 @@ func decorationMaskFor(req *propfindRequest) propDecorationMask {
 var reportUndecoratedProperties = map[string]bool{
 	"d:getetag":                   true,
 	"d:getcontenttype":            true,
+	"d:getlastmodified":           true,
 	"d:resourcetype":              true,
 	"d:supported-report-set":      true,
 	"cal:calendar-data":           true,

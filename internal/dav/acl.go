@@ -709,7 +709,7 @@ func (p *aclPrincipalResolver) resolveHref(raw string) (string, *aclFault) {
 // principalID is the ID of the principal URL raw, a DAV:href of the request
 // body, names on this server.
 func (p *aclPrincipalResolver) principalID(raw string) (int64, bool) {
-	u, ok := p.h.resolveLocalReference(raw, davHrefReferenceBase(p.r.URL.Path), p.r)
+	u, ok := p.h.resolveLocalReference(raw, davHrefReferenceBase(p.r.Context(), p.r.URL.Path), p.r)
 	if !ok || u.RawQuery != "" || u.ForceQuery {
 		return 0, false
 	}

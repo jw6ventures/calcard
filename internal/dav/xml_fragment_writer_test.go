@@ -86,6 +86,11 @@ func TestPropertyBodiesRefuseXMLAConformingParserRejects(t *testing.T) {
 			if rr := serveDirectAs(h, user, "MKCALENDAR", "/dav/calendars/team/", "", mkcalendar); rr.Code != http.StatusBadRequest {
 				t.Errorf("MKCALENDAR = %d, want 400: %s", rr.Code, rr.Body.String())
 			}
+
+			mkcol := strings.ReplaceAll(body, "D:propertyupdate", "D:mkcol")
+			if books, status, _ := serveMkcol(mkcol); status != http.StatusBadRequest || len(books.books) != 0 {
+				t.Errorf("MKCOL = %d with %d books created, want 400 and none", status, len(books.books))
+			}
 		})
 	}
 }

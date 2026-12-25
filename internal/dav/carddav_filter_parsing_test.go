@@ -123,14 +123,17 @@ func TestContactMatchesCardFilterReportsAnEndedContextRatherThanNoMatch(t *testi
 
 func TestCardMatchingStopsWhenTheContextEnds(t *testing.T) {
 	const count = 4 * cardFilterCheckInterval
-	wanted := &textMatch{Text: "wanted"}
+	wanted := textMatch{Text: "wanted"}
+	manyTexts := append(slices.Repeat([]textMatch{{Text: "absent"}}, count-1), wanted)
 	filter := &cardFilter{PropFilter: []cardPropFilter{
-		{Name: "TEL", TextMatch: wanted},
-		{Name: "TEL", ParamFilter: []cardParamFilter{{Name: "TYPE", TextMatch: wanted}}},
+		{Name: "TEL", TextMatch: []textMatch{wanted}},
+		{Name: "TEL", ParamFilter: []cardParamFilter{{Name: "TYPE", TextMatch: &wanted}}},
+		{Name: "TEL", TextMatch: manyTexts},
 	}}
 	prepareCardFilter(filter)
 
-	// Only the last property, or the last value of one, matches.
+	// Only the last property, the last value of one, or the last text-match of
+	// the filter matches.
 	manyProps := slices.Repeat([]vcardProperty{{Name: "TEL", Value: "other"}}, count)
 	manyProps[count-1].Value = "wanted"
 	values := slices.Repeat([]string{"other"}, count)
@@ -144,6 +147,7 @@ func TestCardMatchingStopsWhenTheContextEnds(t *testing.T) {
 	}{
 		{"among properties", manyProps, &filter.PropFilter[0]},
 		{"among parameter values", manyValues, &filter.PropFilter[1]},
+		{"among text-matches", []vcardProperty{{Name: "TEL", Value: "wanted"}}, &filter.PropFilter[2]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !matchesCardPropFilter(t.Context(), tc.props, tc.filter) {

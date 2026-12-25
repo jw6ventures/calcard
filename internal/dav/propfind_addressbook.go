@@ -116,7 +116,7 @@ func (b *propfindBuild) addressBookMemberResponses(ctx context.Context, cleanPat
 		if contact == nil {
 			return append(res, response{Href: href, Status: httpStatusNotFound}), nil
 		}
-		return append(res, resourceResponse(href, addressBookResourcePropstat(contact.ETag, contact.RawVCard))), nil
+		return append(res, resourceResponse(href, etagProp(contact.ETag, contact.RawVCard, contact.LastModified, false))), nil
 	}
 	href := collectionHref
 	ctag := strconv.FormatInt(book.CTag, 10)

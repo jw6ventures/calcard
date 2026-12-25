@@ -471,7 +471,7 @@ func TestCalendarMultiGetReturnsErrorWhenRepoFails(t *testing.T) {
 }
 
 func TestCalendarDataUseCDATA(t *testing.T) {
-	ps := etagProp("abc123", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", true)
+	ps := etagProp("abc123", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", time.Time{}, true)
 	resp := response{Href: "/test.ics", Propstat: []propstat{ps}}
 	payload := multistatus{
 		XmlnsD:   "DAV:",

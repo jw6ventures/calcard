@@ -28,16 +28,16 @@ func calendarResourceResponsesFilteredLimit(base string, events []store.Event, p
 
 func rawCalendarResourceReportResponse(href string, event store.Event, projection calendarDataProjection) response {
 	rawData, err := filterICalendarData(event.RawICAL, projection)
-	return calendarDataResponse(href, event.ETag, rawData, err == nil)
+	return calendarDataResponse(href, event, rawData, err == nil)
 }
 
-// calendarDataResponse is the response carrying a calendar object's projected
+// calendarDataResponse is the response carrying event with its projected
 // data, or the 500 a projection that failed answers for that resource alone.
-func calendarDataResponse(href, etag, data string, projected bool) response {
+func calendarDataResponse(href string, event store.Event, data string, projected bool) response {
 	if !projected {
 		return response{Href: href, Status: httpStatusInternalServerError}
 	}
-	return resourceResponse(href, etagProp(etag, data, true))
+	return resourceResponse(href, etagProp(event.ETag, data, event.LastModified, true))
 }
 
 // calendarReportResourceResponse builds the response a calendar REPORT gives
@@ -52,13 +52,13 @@ func calendarDataResponse(href, etag, data string, projected bool) response {
 // (errMultistatusTooLarge).
 func calendarReportResourceResponse(out *reportResponseBuilder, href string, event store.Event, projection calendarDataProjection, dataSent bool) (response, error) {
 	if !dataSent {
-		return resourceResponse(href, etagProp(event.ETag, "", true)), nil
+		return resourceResponse(href, etagProp(event.ETag, "", event.LastModified, true)), nil
 	}
 	data, err := filterICalendarData(event.RawICAL, projection.withOutputLimit(max(out.remaining(), 1)))
 	if errors.Is(err, errMultistatusTooLarge) {
 		return response{}, out.overflow()
 	}
-	return calendarDataResponse(href, event.ETag, data, err == nil), nil
+	return calendarDataResponse(href, event, data, err == nil), nil
 }
 
 // addressDataBuilt reports whether buildAddressObjectReportResponse builds a
@@ -317,7 +317,7 @@ func addressBookResourceResponsesLimit(base string, contacts []store.Contact, li
 			break
 		}
 		href := addressObjectHref(baseHref, contactResourceName(c))
-		responses = append(responses, resourceResponse(href, etagProp(c.ETag, c.RawVCard, false)))
+		responses = append(responses, resourceResponse(href, etagProp(c.ETag, c.RawVCard, c.LastModified, false)))
 	}
 	return responses
 }

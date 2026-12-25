@@ -81,15 +81,25 @@ func (h *DavServer) lockNullResourceResponse(ctx context.Context, user *store.Us
 }
 
 // appendLockNullMembers appends to responses the lock-null resources below
-// the collection at cleanPath that user may list there, at depth.
+// the collection at cleanPath that user may list there, at depth. Locks are
+// stored at canonical paths, so they are looked up below the collection
+// cleanPath resolves to, and named below cleanPath as the request spelled it,
+// like the collection's other members.
 func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User, cleanPath, depth string, responses []response) ([]response, error) {
 	if !depthIncludesChildren(depth) || h.store == nil || h.store.Locks == nil || user == nil {
 		return responses, nil
 	}
-	parentPath := cleanDAVPath(cleanPath)
+	requestPath := cleanDAVPath(cleanPath)
+	parentPath, err := h.canonicalDAVPath(ctx, user, requestPath)
+	if err != nil {
+		return nil, err
+	}
 	locks, err := h.locksBelow(ctx, user, parentPath, depth)
 	if err != nil {
 		return nil, err
+	}
+	memberPath := func(candidate string) string {
+		return path.Join(requestPath, strings.TrimPrefix(candidate, parentPath))
 	}
 	seen := make(map[string]struct{}, len(responses))
 	for i := range responses {
@@ -102,7 +112,7 @@ func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User,
 			continue
 		}
 		candidate := cleanDAVPath(publicDAVLockRoot(locks[i].ResourcePath))
-		if _, ok := seen[candidate]; ok {
+		if _, ok := seen[memberPath(candidate)]; ok {
 			continue
 		}
 		parent := path.Dir(candidate)
@@ -118,7 +128,7 @@ func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User,
 		}
 		if allowed {
 			candidates = append(candidates, candidate)
-			seen[candidate] = struct{}{}
+			seen[memberPath(candidate)] = struct{}{}
 		}
 	}
 	mapped, err := h.mappedPaths(ctx, user, candidates)
@@ -128,7 +138,7 @@ func (h *DavServer) appendLockNullMembers(ctx context.Context, user *store.User,
 	for _, candidate := range candidates {
 		if !mapped[candidate] {
 			responses = h.appendMultistatusResponses(responses, []response{
-				resourceResponse(escapeDAVPath(candidate), statusOKProp(path.Base(candidate), resourceType{})),
+				resourceResponse(escapeDAVPath(memberPath(candidate)), statusOKProp(path.Base(candidate), resourceType{})),
 			})
 		}
 	}

@@ -2,6 +2,7 @@ package dav
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
@@ -118,16 +119,17 @@ func statusOKPropWithExtras(name string, rtype resourceType, principalHref strin
 	return propstat{Prop: p, Status: httpStatusOK}
 }
 
-func etagProp(etag, data string, calendar bool) propstat {
+func etagProp(etag, data string, lastModified time.Time, calendar bool) propstat {
 	// Object resources carry an explicit empty resourcetype so allprop
 	// responses keep advertising it (RFC 4918 §15.9).
-	propVal := prop{GetETag: "\"" + etag + "\"", ResourceType: &resourceType{}}
+	propVal := prop{GetETag: "\"" + etag + "\"", GetLastModified: lastModifiedValue(lastModified), ResourceType: &resourceType{}}
 	if calendar {
 		propVal.CalendarData = cdataString(data)
 		propVal.GetContentType = "text/calendar; charset=utf-8"
 		// RFC 4791 §7 requires the advertisement on every calendar object
-		// resource, however the client reached it, so it is set here rather than
-		// only on the Depth: 0 response for the object itself.
+		// resource, however the client reached it, so it is set here, as it is
+		// for an address object below, rather than only on the Depth: 0
+		// response for the object itself.
 		propVal.SupportedReportSet = calendarObjectSupportedReports()
 		// §7.5.1: the collations the calendar-query advertised just above
 		// honours, which the client needs on the resource it will run it against.
@@ -135,14 +137,9 @@ func etagProp(etag, data string, calendar bool) propstat {
 	} else {
 		propVal.AddressData = cdataString(data)
 		propVal.GetContentType = "text/vcard; charset=utf-8"
+		propVal.SupportedReportSet = addressbookObjectSupportedReports()
 	}
 	return propstat{Prop: propVal, Status: httpStatusOK}
-}
-
-func addressBookResourcePropstat(etag, data string) propstat {
-	ps := etagProp(etag, data, false)
-	ps.Prop.SupportedReportSet = addressbookObjectSupportedReports()
-	return ps
 }
 
 func resourceResponse(href string, ps propstat) response {

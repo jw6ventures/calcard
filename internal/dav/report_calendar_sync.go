@@ -103,7 +103,7 @@ func (h *DavServer) addCalendarSyncMembers(ctx context.Context, req calendarRepo
 	putMetadata := func(batch []store.Event) error {
 		built := make([]response, len(batch))
 		for i, member := range batch {
-			built[i] = resourceResponse(href(member), etagProp(member.ETag, "", true))
+			built[i] = resourceResponse(href(member), etagProp(member.ETag, "", member.LastModified, true))
 		}
 		if err := out.add(ctx, built); err != nil && !errors.Is(err, errMultistatusTooLarge) {
 			return err

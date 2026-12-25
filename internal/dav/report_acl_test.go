@@ -157,6 +157,7 @@ func TestPrincipalPropertySearchAndSearchPropertySet(t *testing.T) {
 	h.ServeHTTP(propfindRR, propfindReq)
 	decodeMultistatus(t, propfindRR).responseForHref(t, "/dav/principals/").assertSupportedReports(t,
 		davQN("acl-principal-prop-set"),
+		davQN("expand-property"),
 		davQN("principal-match"),
 		davQN("principal-property-search"),
 		davQN("principal-search-property-set"),

@@ -97,6 +97,22 @@ var prefilterFilters = func() []string {
 		`<C:prop-filter name="EMAIL" test="allof"><C:text-match>example</C:text-match><C:param-filter name="TYPE"><C:is-not-defined/></C:param-filter></C:prop-filter>`,
 		`<C:prop-filter name="FN" test="allof"><C:text-match negate-condition="yes">jones</C:text-match><C:param-filter name="LANGUAGE"><C:text-match>en</C:text-match></C:param-filter></C:prop-filter>`,
 	)
+	// Several text-matches in one prop-filter, in both orders under each test.
+	for _, pair := range [][2]string{
+		{`<C:text-match>smith</C:text-match>`, `<C:text-match>zebulon</C:text-match>`},
+		{`<C:text-match>john</C:text-match>`, `<C:text-match>smith</C:text-match>`},
+		{`<C:text-match>smith</C:text-match>`, `<C:text-match negate-condition="yes">john</C:text-match>`},
+		{`<C:text-match>smith</C:text-match>`, `<C:text-match>josé</C:text-match>`},
+		{`<C:text-match>zebulon</C:text-match>`, `<C:text-match></C:text-match>`},
+		{`<C:text-match>zebulon</C:text-match>`, `<C:param-filter name="LANGUAGE"><C:is-not-defined/></C:param-filter>`},
+	} {
+		for _, test := range []string{"", ` test="anyof"`, ` test="allof"`} {
+			filters = append(filters,
+				`<C:prop-filter name="FN"`+test+`>`+pair[0]+pair[1]+`</C:prop-filter>`,
+				`<C:prop-filter name="FN"`+test+`>`+pair[1]+pair[0]+`</C:prop-filter>`,
+			)
+		}
+	}
 	anyOf := func(prop ...string) string { return `<C:filter test="anyof">` + strings.Join(prop, "") + `</C:filter>` }
 	allOf := func(prop ...string) string { return `<C:filter test="allof">` + strings.Join(prop, "") + `</C:filter>` }
 	wrapped := make([]string, 0, len(filters)+16)
@@ -216,6 +232,39 @@ func TestAddressBookQueryPrefilterAnswersTheExactFilter(t *testing.T) {
 	pushed := checkPrefilterAgainstExactFilter(t, h, roundTripOwner, syncRemovalBookMembers, cards)
 	if pushed == 0 || contacts.termPageLookupCount == 0 {
 		t.Fatalf("no query was pre-filtered (pushed=%d, term pages=%d); the corpus checks nothing", pushed, contacts.termPageLookupCount)
+	}
+}
+
+// RFC 6352 §10.5.1: a prop-filter's test combines every text-match it holds,
+// whatever their order, and the terms its pre-filter sends the store
+// constrain no more than that: any one text-match of allof does, and all of
+// anyof's together, unless one can match a card holding no term.
+func TestPropFilterCombinesEveryTextMatch(t *testing.T) {
+	const alice, zed, notAlice, notZed = `<C:text-match>alice</C:text-match>`, `<C:text-match>zed</C:text-match>`,
+		`<C:text-match negate-condition="yes">alice</C:text-match>`, `<C:text-match negate-condition="yes">zed</C:text-match>`
+	card := store.Contact{RawVCard: buildVCard("3.0", "UID:alice", "FN:Alice Smith")}
+	for _, tc := range []struct {
+		test, first, second string
+		matches, prefilters bool
+	}{
+		{"allof", alice, zed, false, true},
+		{"anyof", alice, zed, true, true},
+		{"allof", alice, `<C:text-match>smith</C:text-match>`, true, true},
+		{"allof", alice, notZed, true, true},
+		{"allof", alice, notAlice, false, true},
+		{"anyof", zed, notAlice, false, false},
+		{"anyof", zed, notZed, true, false},
+	} {
+		for _, matches := range []string{tc.first + tc.second, tc.second + tc.first} {
+			filterXML := `<C:filter><C:prop-filter name="FN" test="` + tc.test + `">` + matches + `</C:prop-filter></C:filter>`
+			filter := decodePrefilterFilter(t, filterXML)
+			if got, err := contactMatchesCardFilter(t.Context(), card, filter); err != nil || got != tc.matches {
+				t.Errorf("%s matches = %t, %v, want %t", filterXML, got, err, tc.matches)
+			}
+			if terms, ok := cardFilterBodyTerms(filter); ok != tc.prefilters {
+				t.Errorf("%s pre-filters by %q, %t, want %t", filterXML, terms, ok, tc.prefilters)
+			}
+		}
 	}
 }
 
