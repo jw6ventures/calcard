@@ -19,7 +19,10 @@ import (
 type recurrenceInstance struct {
 	shift     instantShift
 	slotShift instantShift
+	// duration is how long the occurrence lasts, and length what ends one
+	// starting at a DATE-TIME, as ical.RecurrenceInstance has it.
 	duration  time.Duration
+	length    ical.Duration
 	slotDate  time.Time
 	startDate time.Time
 	days      int
@@ -215,7 +218,7 @@ func (m calendarTimeRangeMatcher) visitRecurrenceSet(node, master *icalNode, sta
 	}
 	window := m.occurrenceWindow(master, dtstart)
 	scanStart, scanEnd := start, end
-	if lead := m.alarmScanLead(node, window); lead > 0 {
+	if lead := m.alarmScanLead(node, window.LongestOn(m.clock(dtstart))); lead > 0 {
 		scanStart, scanEnd = start.Add(-lead), end.Add(lead)
 	}
 	// Inclusive candidate bounds can add an instance at each endpoint that the
@@ -227,6 +230,7 @@ func (m calendarTimeRangeMatcher) visitRecurrenceSet(node, master *icalNode, sta
 				shift:     shiftBetween(dtstart.instant, instance.Start),
 				slotShift: shiftBetween(dtstart.instant, instance.RecurrenceID),
 				duration:  instance.End.Sub(instance.Start),
+				length:    instance.Length,
 				slotDate:  instance.RecurrenceDate,
 				startDate: instance.StartDate,
 				days:      instance.Days,
@@ -258,17 +262,19 @@ func (m calendarTimeRangeMatcher) hasRecurrenceSet(node *icalNode) bool {
 		(node.count("RRULE") > 0 || node.count("RDATE") > 0)
 }
 
-// occurrenceWindow is how long one occurrence of node lasts, used to bound the
-// recurrence scan. It is deliberately the widest reading each component admits,
+// occurrenceWindow is what ends one occurrence of node, counted from its start:
+// the length each instance of a recurrence set lasts, and that bounds the scan
+// for them. It is deliberately the widest reading each component admits,
 // because the exact §9.9 condition is applied to every candidate afterwards.
-// A VEVENT's is the extent eventOccurrenceEnd gives it.
+// A VEVENT's is the extent eventOccurrenceEnd gives it. The nominal days of a
+// DURATION stay days, for each instance to count from its own start.
 //
 // An occurrence starting on a DATE spans whole days, and its window is those
-// days at 24 hours each: ical's recurrence expansion reads the count from it
-// and spans each instance of a DATE series that many dates from its own. A
+// days: ical's recurrence expansion reads the count from it and spans each
+// instance of a DATE series that many dates from its own. A
 // VTODO counts them to the date of its DUE, else in the days its DURATION
 // reaches into, as an event does.
-func (m calendarTimeRangeMatcher) occurrenceWindow(node *icalNode, dtstart icalTimeValue) time.Duration {
+func (m calendarTimeRangeMatcher) occurrenceWindow(node *icalNode, dtstart icalTimeValue) ical.Duration {
 	if dtstart.isDate {
 		days := 1
 		switch node.name {
@@ -277,24 +283,24 @@ func (m calendarTimeRangeMatcher) occurrenceWindow(node *icalNode, dtstart icalT
 		case "VTODO":
 			if due, ok := m.dateValue(node, "DUE", noShift); ok && due.isDate && !due.date.Before(dtstart.date) {
 				days = ical.CivilDaysBetween(dtstart.date, due.date)
-			} else if d, ok := componentDuration(node, "DURATION"); ok && d >= 0 {
+			} else if d, ok := componentDuration(node, "DURATION"); ok && d.Sign() >= 0 {
 				days = ical.DurationDays(d)
 			}
 		}
-		return time.Duration(days) * 24 * time.Hour
+		return ical.Duration{Days: days}
 	}
 	switch node.name {
 	case "VEVENT":
-		return m.eventOccurrenceEnd(node, dtstart, noShift).Sub(dtstart.instant)
+		return m.eventEnd(node, dtstart, noShift).Length()
 	case "VTODO":
 		if due, ok := m.dateValue(node, "DUE", noShift); ok {
 			if d := due.instant.Sub(dtstart.instant); d >= 0 {
-				return d
+				return ical.ExactDuration(d)
 			}
 		}
 	}
-	if d, ok := componentDuration(node, "DURATION"); ok && d >= 0 {
+	if d, ok := componentDuration(node, "DURATION"); ok && d.Sign() >= 0 {
 		return d
 	}
-	return 0
+	return ical.Duration{}
 }

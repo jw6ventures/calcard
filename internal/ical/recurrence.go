@@ -40,10 +40,15 @@ type BusyPeriod struct {
 // instant: RecurrenceDate is the date its slot names when the series starts
 // on a DATE, and StartDate and Days the date the occurrence starts on and the
 // days it spans when what it carries starts on one. Each is zero otherwise.
+//
+// Length is what ends an occurrence that starts at a DATE-TIME, counted from
+// Start as it is written: the DURATION of what it carries, or the time to its
+// DTEND.
 type RecurrenceInstance struct {
 	RecurrenceID   time.Time
 	Start          time.Time
 	End            time.Time
+	Length         Duration
 	RecurrenceDate time.Time
 	StartDate      time.Time
 	Days           int
@@ -78,11 +83,13 @@ type recurrenceOccurrence struct {
 // occurrenceDays is where an occurrence falls in dates: slot, the date its
 // slot names -- a DATE's own, or a DATE-TIME's on the clock it is written in
 // -- and, when what it carries starts on a DATE, start, the date it starts
-// on, and days, the days it spans.
+// on, and days, the days it spans. length is what ends one starting at a
+// DATE-TIME, as RecurrenceInstance has it.
 type occurrenceDays struct {
-	slot  time.Time
-	start time.Time
-	days  int
+	slot   time.Time
+	start  time.Time
+	days   int
+	length Duration
 }
 
 // recurrenceDate is the date an occurrence's slot is identified by: its date
@@ -170,59 +177,62 @@ type LocalTimeGapLister interface {
 	LocalTimeGaps(tzid string, after, through time.Time) (gaps []LocalTimeGap, ok bool)
 }
 
-// LocalDateReader is implemented by a RecurrenceTimeResolver that can read
-// the date an instant falls on in a zone: the one the TZID tzid names, as
-// ResolvePropertyTime reads it, or, for an empty tzid, the one a DATE and a
-// floating value resolve in. A series starting on a DATE identifies each
-// instance by its date, which a DATE-TIME RDATE of it has only on that zone's
-// clock, and a timed series' slot falls on a date of its DTSTART's zone.
-type LocalDateReader interface {
-	LocalDate(tzid string, instant time.Time) time.Time
+// LocalClockResolver is implemented by a RecurrenceTimeResolver that can read
+// instants on the clocks its dates resolve in. LocalClock is the clock of the
+// zone the TZID tzid names, as ResolvePropertyTime reads it, or, for an empty
+// tzid, of the one a DATE and a floating value resolve in. An expansion needs
+// it for the date of a slot, which identifies an instance of a series starting
+// on a DATE, for the midnights of its days, and for the nominal days of a
+// DURATION.
+type LocalClockResolver interface {
+	LocalClock(tzid string) LocalClock
 }
 
-// localDateOf is the date instant falls on through resolver in the zone tzid
-// names, as its UTC midnight; for a resolver that cannot say, in the host's
-// zone of that name, else in UTC.
-func localDateOf(resolver RecurrenceTimeResolver, tzid string, instant time.Time) time.Time {
-	if reader, ok := resolver.(LocalDateReader); ok {
-		return reader.LocalDate(tzid, instant)
+// localClock is the clock of the zone tzid names through resolver; for a
+// resolver that cannot say, of the host's zone of that name, else of UTC.
+func localClock(resolver RecurrenceTimeResolver, tzid string) LocalClock {
+	tzid = strings.TrimSpace(tzid)
+	if clocks, ok := resolver.(LocalClockResolver); ok {
+		return clocks.LocalClock(tzid)
 	}
 	if tzid != "" {
 		if loc, ok := HostLocation(tzid); ok {
-			return CivilDate(instant.In(loc))
+			return hostClock{loc: loc}
 		}
 	}
-	return CivilDate(instant.UTC())
+	return UTCClock
 }
 
-// DateMidnightResolver is implemented by a RecurrenceTimeResolver that can
-// place a date's midnight from the date itself. DateMidnight is the instant
-// ResolvePropertyTime reads a DATE naming date as when its property carries
-// the TZID tzid, empty for none, or date itself when it cannot be read; an
-// expansion asks it for every date it places an all-day instance on.
-type DateMidnightResolver interface {
-	DateMidnight(tzid string, date time.Time) time.Time
+// propertyClock is the clock a DATE-TIME value of the property with key part
+// keyPart is written on.
+func propertyClock(resolver RecurrenceTimeResolver, keyPart, value string) LocalClock {
+	if hasZoneSuffix(strings.TrimSpace(value)) {
+		return UTCClock
+	}
+	tzid, _ := PropertyParam(keyPart, "TZID")
+	return localClock(resolver, tzid)
 }
 
 // dateMidnights resolves dates to the instants their midnights fall on, each
 // date once per key part: an expansion asks for the same dates over and over,
-// one instance's end being the next one's start. direct places them when the
-// resolver can.
+// one instance's end being the next one's start. clocks places them when the
+// resolver has them.
 type dateMidnights struct {
 	resolve PropertyTimeResolver
-	direct  DateMidnightResolver
+	clocks  LocalClockResolver
 	byKey   map[string]*keyMidnights
 }
 
-// keyMidnights are the midnights placed for one key part, whose TZID tzid is.
+// keyMidnights are the midnights placed for one key part, on clock when the
+// resolver has clocks.
 type keyMidnights struct {
-	tzid  string
+	clock LocalClock
 	dates map[int64]time.Time
 }
 
 func newDateMidnights(resolver RecurrenceTimeResolver) *dateMidnights {
 	midnights := &dateMidnights{resolve: propertyTimeResolver(resolver)}
-	midnights.direct, _ = resolver.(DateMidnightResolver)
+	midnights.clocks, _ = resolver.(LocalClockResolver)
 	return midnights
 }
 
@@ -232,7 +242,10 @@ func (d *dateMidnights) at(keyPart string, date time.Time) time.Time {
 	placed, ok := d.byKey[keyPart]
 	if !ok {
 		placed = &keyMidnights{dates: make(map[int64]time.Time)}
-		placed.tzid, _ = PropertyParam(keyPart, "TZID")
+		if d.clocks != nil {
+			tzid, _ := PropertyParam(keyPart, "TZID")
+			placed.clock = d.clocks.LocalClock(strings.TrimSpace(tzid))
+		}
 		if d.byKey == nil {
 			d.byKey = make(map[string]*keyMidnights, 1)
 		}
@@ -243,8 +256,8 @@ func (d *dateMidnights) at(keyPart string, date time.Time) time.Time {
 		return instant
 	}
 	var instant time.Time
-	if d.direct != nil {
-		instant = d.direct.DateMidnight(placed.tzid, date)
+	if placed.clock != nil {
+		instant = placed.clock.Instant(date)
 	} else if resolved, ok := d.resolve.or(keyPart, date.Format(DateLayout)); ok {
 		instant = resolved
 	} else {
@@ -310,9 +323,11 @@ type recurrenceExpansion struct {
 // busy periods that overlap [rangeStart, rangeEnd). dtstart and duration are
 // the event's resolved start and occurrence length; maxInstances caps the
 // expansion and resolve reads the recurrence dates, per RecurrenceTimeResolver.
-// A series starting on a DATE gives its length as whole days of 24 hours, and
-// each instance spans that many local days from its own date (seriesLength);
-// the same holds for VisitRecurrenceInstances and RecurrenceSlots.
+// The nominal days of duration are counted from each instance's own start, on
+// the clock of the series' DTSTART. A series starting on a DATE gives its
+// length as whole days, and each instance spans that many local days from its
+// own date (seriesLength); the same holds for VisitRecurrenceInstances and
+// RecurrenceSlots.
 //
 // Exhausting maxInstances returns ErrRecurrenceExpansionLimit, and exhausting
 // the rule's scan work returns ErrRecurrenceScanLimit, which wraps it. Either
@@ -328,7 +343,7 @@ type recurrenceExpansion struct {
 // Every evaluation the expansion does draws on pool as well, besides its own
 // recurrenceWorkLimit, so a report over many resources bounds them together; a
 // nil pool leaves each evaluation its own limit alone.
-func RecurringBusyPeriods(raw string, dtstart time.Time, duration time.Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, pool *RequestWork) ([]BusyPeriod, error) {
+func RecurringBusyPeriods(raw string, dtstart time.Time, duration Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, pool *RequestWork) ([]BusyPeriod, error) {
 	occurrences, err := expandRecurrenceSet(raw, dtstart, duration, rangeStart, rangeEnd, recurrenceExpansion{
 		componentName:    "VEVENT",
 		includeOverrides: true,
@@ -374,7 +389,7 @@ func RecurringBusyPeriods(raw string, dtstart time.Time, duration time.Duration,
 // reach the range, so a caller asking only whether the set reaches it can
 // answer from them; one that owes the complete set has to treat the error as
 // fatal.
-func VisitRecurrenceInstances(raw, componentName string, dtstart time.Time, duration time.Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, visit func(RecurrenceInstance) bool) error {
+func VisitRecurrenceInstances(raw, componentName string, dtstart time.Time, duration Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, visit func(RecurrenceInstance) bool) error {
 	_, err := VisitRecurrenceInstancesAndSlots(raw, componentName, dtstart, duration, rangeStart, rangeEnd, maxInstances, resolve, nil, nil, nil, visit)
 	return err
 }
@@ -395,7 +410,7 @@ func VisitRecurrenceInstances(raw, componentName string, dtstart time.Time, dura
 // furthest id looked up, which only that budget bounds. An id not looked up is
 // answered RecurrenceSlotNotLookedUp, and one still unanswered when the budget
 // is spent RecurrenceSlotUnanswered.
-func VisitRecurrenceInstancesAndSlots(raw, componentName string, dtstart time.Time, duration time.Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, ids []RecurrenceSlotID, needed func(int) bool, pool *RequestWork, visit func(RecurrenceInstance) bool) ([]RecurrenceSlotAnswer, error) {
+func VisitRecurrenceInstancesAndSlots(raw, componentName string, dtstart time.Time, duration Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, ids []RecurrenceSlotID, needed func(int) bool, pool *RequestWork, visit func(RecurrenceInstance) bool) ([]RecurrenceSlotAnswer, error) {
 	expansion := recurrenceExpansion{
 		componentName:    componentName,
 		includeOverrides: false,
@@ -410,6 +425,7 @@ func VisitRecurrenceInstancesAndSlots(raw, componentName string, dtstart time.Ti
 				RecurrenceID:   occurrence.recurrenceID,
 				Start:          occurrence.period.Start,
 				End:            occurrence.period.End,
+				Length:         occurrence.dates.length,
 				RecurrenceDate: occurrence.recurrenceDate(),
 				StartDate:      occurrence.dates.start,
 				Days:           occurrence.dates.days,
@@ -437,7 +453,7 @@ func VisitRecurrenceInstancesAndSlots(raw, componentName string, dtstart time.Ti
 // recurrence rules or override precedence. Work budget exhaustion returns
 // ErrRecurrenceExpansionLimit. Its evaluations draw on pool as
 // RecurringBusyPeriods' do.
-func RecurrenceSlots(raw, componentName string, dtstart time.Time, duration time.Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, pool *RequestWork) ([]RecurrenceSlot, error) {
+func RecurrenceSlots(raw, componentName string, dtstart time.Time, duration Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver, pool *RequestWork) ([]RecurrenceSlot, error) {
 	occurrences, err := expandRecurrenceSet(raw, dtstart, duration, rangeStart, rangeEnd, recurrenceExpansion{
 		componentName:     componentName,
 		includeSuppressed: true,
@@ -670,7 +686,7 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 
-func expandRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, rangeStart, rangeEnd time.Time, expansion recurrenceExpansion) ([]recurrenceOccurrence, error) {
+func expandRecurrenceSet(raw string, dtstart time.Time, duration Duration, rangeStart, rangeEnd time.Time, expansion recurrenceExpansion) ([]recurrenceOccurrence, error) {
 	return readRecurrenceSet(raw, dtstart, duration, expansion).expand(rangeStart, rangeEnd, expansion)
 }
 
@@ -680,14 +696,13 @@ func expandRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, 
 // resource again.
 type recurrenceSet struct {
 	dtstart       time.Time
-	duration      time.Duration
 	component     *Component
 	length        seriesLength
 	exdates       exclusions
 	overrides     []recurrenceOverride
 	overrideIndex recurrenceOverrideIndex
 	rdates        []rdatePeriod
-	periodEnds    map[time.Time]time.Time
+	periodEnds    map[time.Time]rdatePeriod
 	startDate     time.Time
 	// shiftSeconds and longerSeconds are how far the RANGE=THISANDFUTURE
 	// overrides move an instance and lengthen it, which widen the scan of
@@ -698,7 +713,7 @@ type recurrenceSet struct {
 
 // readRecurrenceSet reads the recurrence set of expansion's component of
 // raw, whose dates expansion's resolver places.
-func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, expansion recurrenceExpansion) *recurrenceSet {
+func readRecurrenceSet(raw string, dtstart time.Time, duration Duration, expansion recurrenceExpansion) *recurrenceSet {
 	// One unfold serves the master, the overrides and the RDATEs. This runs once
 	// per candidate component of every resource a report considers, so a
 	// per-reader scan of the payload would be paid that many times over.
@@ -706,25 +721,19 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, ex
 	component := primaryOf(components)
 	resolve := propertyTimeResolver(expansion.resolve)
 	midnights := newDateMidnights(expansion.resolve)
-	length := newSeriesLength(component, duration, midnights)
+	length := newSeriesLength(component, duration, expansion.resolve, midnights)
 	exdates := eventExDates(component, resolve, length.onDate)
-	overrides := componentRecurrenceOverrides(components, resolve, midnights, expansion.componentName, length.onDate, duration)
+	overrides := componentRecurrenceOverrides(components, expansion.resolve, midnights, expansion.componentName, length)
 	overrideIndex := newRecurrenceOverrideIndex(overrides, length.onDate, midnights)
-	rdates := componentRDatePeriods(component, resolve)
-	periodEnds := make(map[time.Time]time.Time)
+	rdates := componentRDatePeriods(component, expansion.resolve)
+	periodEnds := make(map[time.Time]rdatePeriod)
 	// A RANGE=THISANDFUTURE override moving a timed series onto dates moves
 	// each slot by the date it falls on in the zone of the series' DTSTART,
 	// which an RDATE written in another form spells differently.
 	var slotDate func(instant time.Time) time.Time
 	if prop, ok := seriesStartProperty(component); ok && !length.onDate && overrideIndex.thisAndFutureOnDate {
-		tzid, _ := PropertyParam(prop.KeyPart, "TZID")
-		utc := hasZoneSuffix(strings.TrimSpace(prop.Value))
-		slotDate = func(instant time.Time) time.Time {
-			if utc {
-				return CivilDate(instant.UTC())
-			}
-			return localDateOf(expansion.resolve, strings.TrimSpace(tzid), instant)
-		}
+		clock := propertyClock(expansion.resolve, prop.KeyPart, prop.Value)
+		slotDate = func(instant time.Time) time.Time { return CivilDate(clock.WallClock(instant)) }
 	}
 	for i, rdate := range rdates {
 		if length.onDate {
@@ -732,10 +741,10 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, ex
 			// DATE-TIME RDATE has on the clock of the zone DATEs resolve in,
 			// and a PERIOD spans the days its hours reach into.
 			if !rdate.onDate {
-				rdates[i].Date = localDateOf(expansion.resolve, "", rdate.Start)
+				rdates[i].Date = CivilDate(localClock(expansion.resolve, "").WallClock(rdate.Start))
 			}
 			if !rdate.End.IsZero() {
-				length.setPeriodDays(rdates[i].Date, DurationDays(rdate.End.Sub(rdate.Start)))
+				length.setPeriodDays(rdates[i].Date, DurationDays(rdate.length))
 			}
 			continue
 		}
@@ -743,7 +752,7 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, ex
 			rdates[i].Date = slotDate(rdate.Start)
 		}
 		if !rdate.End.IsZero() {
-			periodEnds[rdate.Start.UTC()] = rdate.End
+			periodEnds[rdate.Start.UTC()] = rdate
 		}
 	}
 	var startDate time.Time
@@ -751,18 +760,18 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration time.Duration, ex
 		startDate, _ = DateOf(prop.Value)
 	}
 	return &recurrenceSet{
-		dtstart: dtstart, duration: duration, component: component, length: length,
+		dtstart: dtstart, component: component, length: length,
 		exdates: exdates, overrides: overrides, overrideIndex: overrideIndex,
 		rdates: rdates, periodEnds: periodEnds, startDate: startDate,
 		shiftSeconds:  overrideIndex.maxThisAndFutureShiftSeconds(),
-		longerSeconds: overrideIndex.maxThisAndFutureLengthSeconds() - int64(duration/time.Second),
+		longerSeconds: overrideIndex.maxThisAndFutureLengthSeconds() - int64(length.scanLead()/time.Second),
 	}
 }
 
 // expand is the occurrences of the set reaching [rangeStart, rangeEnd] as
 // expansion judges them; its resolver is the one the set was read with.
 func (set *recurrenceSet) expand(rangeStart, rangeEnd time.Time, expansion recurrenceExpansion) ([]recurrenceOccurrence, error) {
-	dtstart, duration, component, length := set.dtstart, set.duration, set.component, set.length
+	dtstart, component, length := set.dtstart, set.component, set.length
 	exdates, overrides, overrideIndex := set.exdates, set.overrides, set.overrideIndex
 	rdates, periodEnds, startDate := set.rdates, set.periodEnds, set.startDate
 	seen := make(map[occurrenceKey]struct{})
@@ -798,8 +807,8 @@ func (set *recurrenceSet) expand(rangeStart, rangeEnd time.Time, expansion recur
 			timedSlots.add(recurrenceID)
 		}
 		if generated && !length.onDate {
-			if end, ok := periodEnds[recurrenceID.UTC()]; ok {
-				original.End = end
+			if period, ok := periodEnds[recurrenceID.UTC()]; ok {
+				original.End, dates.length = period.End, period.length
 			}
 		}
 		effective, effectiveDates := original, dates
@@ -899,17 +908,17 @@ func (set *recurrenceSet) expand(rangeStart, rangeEnd time.Time, expansion recur
 		if length.onDate {
 			days := length.days
 			if !rdate.End.IsZero() {
-				days = DurationDays(rdate.End.Sub(rdate.Start))
+				days = DurationDays(rdate.length)
 			}
 			period := length.span(rdate.Date, days)
 			addPeriod(period.Start, period, occurrenceDays{slot: rdate.Date, start: rdate.Date, days: days}, true, true)
 			continue
 		}
-		end := rdate.End
-		if end.IsZero() {
-			end = rdate.Start.Add(duration)
+		period, dates := length.instance(rdate.Start, rdate.Date)
+		if !rdate.End.IsZero() {
+			period.End, dates.length = rdate.End, rdate.length
 		}
-		addPeriod(rdate.Start, BusyPeriod{Start: rdate.Start, End: end}, occurrenceDays{slot: rdate.Date}, true, true)
+		addPeriod(rdate.Start, period, dates, true, true)
 	}
 
 	if expansion.includeOverrides {
@@ -936,6 +945,9 @@ func (set *recurrenceSet) expand(rangeStart, rangeEnd time.Time, expansion recur
 type rdatePeriod struct {
 	Start time.Time
 	End   time.Time
+	// length is what ends a PERIOD, as it is written: its duration, or the
+	// time to its end.
+	length Duration
 	// Date is the date the RDATE's start names, as DateOf reads it, and onDate
 	// reports a DATE value.
 	Date   time.Time
@@ -2612,7 +2624,7 @@ func (c *recurrenceInstantCounter) duplicate(current, resolved time.Time) bool {
 }
 
 func rruleBusyPeriods(component *Component, dtstart time.Time, length seriesLength, rrule string, exdates exclusions, rangeStart, rangeEnd time.Time, expansion recurrenceExpansion, add func(time.Time, BusyPeriod, occurrenceDays) bool) (bool, error) {
-	duration := length.duration
+	lead := length.scanLead()
 	resolve := propertyTimeResolver(expansion.resolve)
 	recurrenceStart, resolveCandidate, candidateExists, gaps, civil := recurrenceGenerationStart(component, dtstart, expansion.resolve)
 	var startWall wallClockResolver
@@ -2667,8 +2679,7 @@ func rruleBusyPeriods(component *Component, dtstart time.Time, length seriesLeng
 			if !ok {
 				return false
 			}
-			period = BusyPeriod{Start: resolvedCurrent, End: resolvedCurrent.Add(duration)}
-			dates = occurrenceDays{slot: CivilDate(current)}
+			period, dates = length.instance(resolvedCurrent, CivilDate(current))
 		}
 		resolvedCurrent := period.Start
 		// The DTSTART is an instance even past UNTIL (RFC 5545 §3.8.5.3).
@@ -2770,11 +2781,11 @@ func rruleBusyPeriods(component *Component, dtstart time.Time, length seriesLeng
 	// instant it names.
 	periodStart := recurrencePeriodStart(recurrenceStart, rule)
 	if rule.Count == 0 {
-		threshold := scanStart.Add(-duration)
+		threshold := scanStart.Add(-lead)
 		periodStart = rewindToPeriodReaching(fastForwardRecurrencePeriod(periodStart, threshold, rule), periodStart, threshold, rule)
-		walk.fromFirst, walk.from = false, rangeStart.Add(-duration)
-	} else if fastForwardedStart, skipped, ok := fastForwardCountedSubDailyRecurrence(periodStart, scanStart.Add(-duration), recurrenceStart, rule, rule.Count-occurrences, gaps); ok {
-		walk.fromFirst, walk.from = false, rangeStart.Add(-duration)
+		walk.fromFirst, walk.from = false, rangeStart.Add(-lead)
+	} else if fastForwardedStart, skipped, ok := fastForwardCountedSubDailyRecurrence(periodStart, scanStart.Add(-lead), recurrenceStart, rule, rule.Count-occurrences, gaps); ok {
+		walk.fromFirst, walk.from = false, rangeStart.Add(-lead)
 		if occurrences+skipped >= rule.Count {
 			walk.toLast = true
 			return true, nil
@@ -3154,7 +3165,8 @@ func (s recurrenceInstantSet) contains(value time.Time) bool {
 	return ok
 }
 
-func componentRDatePeriods(component *Component, resolve PropertyTimeResolver) []rdatePeriod {
+func componentRDatePeriods(component *Component, resolver RecurrenceTimeResolver) []rdatePeriod {
+	resolve := propertyTimeResolver(resolver)
 	var periods []rdatePeriod
 	for _, prop := range componentProperties(component, "RDATE") {
 		for _, value := range strings.Split(prop.Value, ",") {
@@ -3169,18 +3181,19 @@ func componentRDatePeriods(component *Component, resolve PropertyTimeResolver) [
 					continue
 				}
 				var end time.Time
+				var length Duration
 				periodEnd := strings.TrimSpace(parts[1])
 				if strings.HasPrefix(strings.ToUpper(periodEnd), "P") {
 					if duration, ok := ParseDuration(periodEnd); ok {
-						end = start.Add(duration)
+						end, length = duration.After(start, propertyClock(resolver, prop.KeyPart, parts[0])), duration
 					}
 				} else {
 					if parsedEnd, ok := resolve.or(prop.KeyPart, periodEnd); ok {
-						end = parsedEnd
+						end, length = parsedEnd, ExactDuration(parsedEnd.Sub(start))
 					}
 				}
 				date, _ := DateOf(parts[0])
-				periods = append(periods, rdatePeriod{Start: start, End: end, Date: date})
+				periods = append(periods, rdatePeriod{Start: start, End: end, length: length, Date: date})
 				continue
 			}
 			if start, ok := resolve.or(prop.KeyPart, value); ok {
@@ -3234,8 +3247,13 @@ func eventExDates(component *Component, resolve PropertyTimeResolver, byDate boo
 }
 
 type recurrenceOverride struct {
-	recurrenceID       time.Time
-	period             BusyPeriod
+	recurrenceID time.Time
+	period       BusyPeriod
+	// length is what ends an override starting at a DATE-TIME, and clock the
+	// clock its nominal days are counted on, which a RANGE=THISANDFUTURE
+	// override ends every instance it governs by.
+	length             Duration
+	clock              LocalClock
 	cancelled          bool
 	rangeThisAndFuture bool
 	// recurrenceIDDate is the date its RECURRENCE-ID names, as DateOf reads
@@ -3261,14 +3279,14 @@ func (o recurrenceOverride) onDate() bool {
 // componentRecurrenceOverrides reads each override of a componentName series
 // by the EventEnd rule, its end the one it writes: a VTODO's DUE, any other
 // component's DTEND, or its DURATION. A VEVENT override writing neither takes
-// seriesLength, the length of an occurrence of its series, when
-// EventEnd.InheritSeriesLength gives it that length -- when its DTSTART is a
-// DATE exactly when its series' is, as seriesStartIsDate reports -- and
-// otherwise lasts as its DTSTART alone has it last. Any other override writing
-// neither ends as RFC 4791 §9.9 places a component with a DTSTART alone, at
-// that start. One starting on a DATE spans its Days from that date, each
+// the length of an occurrence of its series when EventEnd.InheritSeriesLength
+// gives it that length -- when its DTSTART is a DATE exactly when its series'
+// is -- and otherwise lasts as its DTSTART alone has it last. Any other
+// override writing neither ends as RFC 4791 §9.9 places a component with a
+// DTSTART alone, at that start. One starting on a DATE spans its Days from that date, each
 // midnight placed through midnights.
-func componentRecurrenceOverrides(components []Component, resolve PropertyTimeResolver, midnights *dateMidnights, componentName string, seriesStartIsDate bool, seriesLength time.Duration) []recurrenceOverride {
+func componentRecurrenceOverrides(components []Component, resolver RecurrenceTimeResolver, midnights *dateMidnights, componentName string, series seriesLength) []recurrenceOverride {
+	resolve := propertyTimeResolver(resolver)
 	endName := "DTEND"
 	if strings.EqualFold(componentName, "VTODO") {
 		endName = "DUE"
@@ -3299,6 +3317,8 @@ func componentRecurrenceOverrides(components []Component, resolve PropertyTimeRe
 		extent := EventEnd{Start: start, StartIsDate: dateOnlyValue(startProp)}
 		if extent.StartIsDate {
 			extent.StartDate, _ = DateOf(startProp.Value)
+		} else {
+			extent.Clock = propertyClock(resolver, startProp.KeyPart, startProp.Value)
 		}
 		endProp, writesEnd := ComponentProperty(&component, endName)
 		if writesEnd {
@@ -3312,18 +3332,20 @@ func componentRecurrenceOverrides(components []Component, resolve PropertyTimeRe
 			extent.Duration, extent.HasDuration = ParseDuration(duration.Value)
 		}
 		if strings.EqualFold(componentName, "VEVENT") && !writesEnd && !writesDuration {
-			extent.InheritSeriesLength(seriesStartIsDate, seriesLength)
+			extent.InheritSeriesLength(series.onDate, series.duration)
 		}
 
 		override := recurrenceOverride{
 			recurrenceID:       recurrenceID,
 			cancelled:          cancelled,
 			rangeThisAndFuture: PropertyParamEquals(recurrenceIDProp.KeyPart, "RANGE", "THISANDFUTURE"),
+			length:             extent.Length(),
+			clock:              extent.Clock,
 		}
 		if extent.StartIsDate && !extent.StartDate.IsZero() {
 			override.startDate, override.days, override.startKeyPart = extent.StartDate, extent.Days(), startProp.KeyPart
 		}
-		override.namesDate = seriesStartIsDate && dateOnlyValue(recurrenceIDProp)
+		override.namesDate = series.onDate && dateOnlyValue(recurrenceIDProp)
 		if override.namesDate || override.onDate() {
 			override.recurrenceIDDate, _ = DateOf(recurrenceIDProp.Value)
 		}
@@ -3342,13 +3364,15 @@ func dateOnlyValue(property PropertyValue) bool {
 }
 
 // seriesLength is how long each instance of a series lasts. One starting at a
-// DATE-TIME lasts duration. One starting on a DATE is identified by its date
-// and spans whole days, duration's NominalDays of them unless a PERIOD RDATE
-// on the same date gives it its own, from that date's midnight to the one
-// that many dates on, each placed in the series' zone through the DTSTART's
+// DATE-TIME lasts duration from its own start, its nominal days counted on
+// clock, the clock of the series' DTSTART. One starting on a DATE is identified
+// by its date and spans whole days, duration's NominalDays of them unless a
+// PERIOD RDATE on the same date gives it its own, from that date's midnight to
+// the one that many dates on, each placed in the series' zone through the DTSTART's
 // key part, however many hours those days hold.
 type seriesLength struct {
-	duration   time.Duration
+	duration   Duration
+	clock      LocalClock
 	onDate     bool
 	days       int
 	keyPart    string
@@ -3356,12 +3380,24 @@ type seriesLength struct {
 	periodDays map[int64]int
 }
 
-func newSeriesLength(component *Component, duration time.Duration, midnights *dateMidnights) seriesLength {
-	length := seriesLength{duration: duration, midnights: midnights}
+func newSeriesLength(component *Component, duration Duration, resolver RecurrenceTimeResolver, midnights *dateMidnights) seriesLength {
+	length := seriesLength{duration: duration, clock: UTCClock, midnights: midnights}
 	if prop, ok := seriesStartProperty(component); ok && dateOnlyValue(prop) {
 		length.onDate, length.days, length.keyPart = true, NominalDays(duration), prop.KeyPart
+	} else if ok {
+		length.clock = propertyClock(resolver, prop.KeyPart, prop.Value)
 	}
 	return length
+}
+
+// scanLead is how far before a range a rule is walked from to reach every
+// instance lasting into it. The days of a series starting on a DATE are counted
+// on the wall clocks it is walked on.
+func (l seriesLength) scanLead() time.Duration {
+	if l.onDate {
+		return l.duration.At24Hours()
+	}
+	return l.duration.LongestOn(l.clock)
 }
 
 // setPeriodDays gives the instance on date the days a PERIOD RDATE naming it
@@ -3382,7 +3418,7 @@ func (l seriesLength) span(date time.Time, days int) BusyPeriod {
 // series starting on a DATE, occupies, and the dates it falls on.
 func (l seriesLength) instance(start, date time.Time) (BusyPeriod, occurrenceDays) {
 	if !l.onDate || date.IsZero() {
-		return BusyPeriod{Start: start, End: start.Add(l.duration)}, occurrenceDays{slot: date}
+		return BusyPeriod{Start: start, End: l.duration.After(start, l.clock)}, occurrenceDays{slot: date, length: l.duration}
 	}
 	days := l.days
 	if periodDays, ok := l.periodDays[date.Unix()]; ok {
@@ -3487,9 +3523,12 @@ func (index recurrenceOverrideIndex) maxThisAndFutureLengthSeconds() int64 {
 		if override.cancelled {
 			continue
 		}
-		if length := override.period.End.Unix() - override.period.Start.Unix() + 1; length > longest {
-			longest = length
+		length := override.period.End.Unix() - override.period.Start.Unix()
+		if !override.onDate() {
+			// Its own occurrence can be shorter than one across a transition.
+			length = max(length, int64(override.length.LongestOn(override.clock)/time.Second))
 		}
+		longest = max(longest, length+1)
 	}
 	return longest
 }
@@ -3529,8 +3568,8 @@ func moveInstant(t, from, to time.Time) time.Time {
 
 // applyThisAndFuture is where the RANGE=THISANDFUTURE override governing the
 // slot that period fills, on the dates dates holds, places it: moved as far
-// from the slot as the override is from the slot it names, and lasting as
-// long as the override. An override starting on a DATE moves it by the dates
+// from the slot as the override is from the slot it names, and ending as the
+// override's length ends it from there. An override starting on a DATE moves it by the dates
 // between its RECURRENCE-ID and its DTSTART as written, and it spans the
 // override's days from the date it lands on; the hours between the two would
 // move it a day too far past a date its zone skips. It reports true for a
@@ -3553,8 +3592,8 @@ func (index recurrenceOverrideIndex) applyThisAndFuture(period BusyPeriod, dates
 		return moved, occurrenceDays{slot: dates.slot, start: date, days: selected.days}, false
 	}
 	shiftedStart := moveInstant(period.Start, selected.recurrenceID, selected.period.Start)
-	duration := selected.period.End.Sub(selected.period.Start)
-	return BusyPeriod{Start: shiftedStart, End: shiftedStart.Add(duration)}, occurrenceDays{slot: dates.slot}, false
+	return BusyPeriod{Start: shiftedStart, End: selected.length.After(shiftedStart, selected.clock)},
+		occurrenceDays{slot: dates.slot, length: selected.length}, false
 }
 
 // Component is one component block's parsed content lines, of whatever type the
@@ -3807,248 +3846,6 @@ func ParsePropertyDateTimeLocal(keyPart, value string) (time.Time, bool) {
 	}
 	parsed, err := ParseDateTime(value)
 	return parsed, err == nil
-}
-
-// ValidDuration reports whether value is an RFC 5545 §3.3.6 DURATION: P
-// followed by days with an optional time, by a time alone, or by weeks alone,
-// where a time is T followed by hours, minutes and seconds in that order, each
-// at most once. Hours followed directly by seconds, which the grammar reaches
-// only through minutes, is accepted too: generators write it and it says one
-// thing. A value whose length time.Duration cannot hold is not. It is the
-// check a submitted object is held to; ParseDuration reads stored values as
-// they were always read.
-func ValidDuration(value string) bool {
-	_, ok := parseStrictDuration(value)
-	return ok
-}
-
-// FormatDuration spells length as an RFC 5545 §3.3.6 DURATION that
-// ValidDuration accepts and ParseDuration reads back as length: whole weeks as
-// weeks, anything else as days followed by a time of hours, minutes and
-// seconds, written from the first non-zero unit to the last. A fraction of a
-// second, which no DURATION can state, is dropped.
-func FormatDuration(length time.Duration) string {
-	var b strings.Builder
-	if length < 0 {
-		b.WriteByte('-')
-		length = -length
-	}
-	length = length.Truncate(time.Second)
-	b.WriteByte('P')
-	const day, week = 24 * time.Hour, 7 * 24 * time.Hour
-	if length >= week && length%week == 0 {
-		fmt.Fprintf(&b, "%dW", length/week)
-		return b.String()
-	}
-	if days := length / day; days > 0 {
-		fmt.Fprintf(&b, "%dD", days)
-		length -= days * day
-		if length == 0 {
-			return b.String()
-		}
-	}
-	b.WriteByte('T')
-	if length == 0 {
-		b.WriteString("0S")
-		return b.String()
-	}
-	parts := []struct {
-		count int64
-		unit  byte
-	}{{int64(length / time.Hour), 'H'}, {int64(length % time.Hour / time.Minute), 'M'}, {int64(length % time.Minute / time.Second), 'S'}}
-	first, last := 0, len(parts)-1
-	for parts[first].count == 0 {
-		first++
-	}
-	for parts[last].count == 0 {
-		last--
-	}
-	for _, part := range parts[first : last+1] {
-		fmt.Fprintf(&b, "%d%c", part.count, part.unit)
-	}
-	return b.String()
-}
-
-func parseStrictDuration(value string) (time.Duration, bool) {
-	value = strings.ToUpper(strings.TrimSpace(value))
-	sign := time.Duration(1)
-	switch {
-	case strings.HasPrefix(value, "-"):
-		sign, value = -1, value[1:]
-	case strings.HasPrefix(value, "+"):
-		value = value[1:]
-	}
-	rest, ok := strings.CutPrefix(value, "P")
-	if !ok || rest == "" {
-		return 0, false
-	}
-	datePart, timePart, hasTime := strings.Cut(rest, "T")
-	var total time.Duration
-	if datePart != "" {
-		n, unit, remainder, ok := durationComponent(datePart)
-		switch {
-		case !ok || remainder != "":
-			return 0, false
-		case unit == 'W' && !hasTime:
-			total, ok = addDurationUnits(0, n, 7*24*time.Hour)
-		case unit == 'D':
-			total, ok = addDurationUnits(0, n, 24*time.Hour)
-		default:
-			return 0, false
-		}
-		if !ok {
-			return 0, false
-		}
-	}
-	if hasTime {
-		var ok bool
-		if total, ok = addDurationTime(total, timePart); !ok {
-			return 0, false
-		}
-	}
-	return sign * total, true
-}
-
-// ParseDuration reads a DURATION value as every reader of stored data reads
-// it. It is more lenient than RFC 5545 §3.3.6 -- units are read in any order
-// and on either side of the T -- because objects were stored under that
-// reading, and the reports, free-busy and the indexed columns must go on
-// placing them where they always have. A submitted value is held to
-// ValidDuration as well.
-func ParseDuration(value string) (time.Duration, bool) {
-	value = strings.TrimSpace(strings.ToUpper(value))
-	if value == "" {
-		return 0, false
-	}
-	sign := time.Duration(1)
-	if strings.HasPrefix(value, "-") {
-		sign = -1
-		value = strings.TrimPrefix(value, "-")
-	} else {
-		value = strings.TrimPrefix(value, "+")
-	}
-	if !strings.HasPrefix(value, "P") {
-		return 0, false
-	}
-	value = strings.TrimPrefix(value, "P")
-	if value == "" {
-		return 0, false
-	}
-
-	var total time.Duration
-	var number strings.Builder
-	inTime := false
-	consume := func(unit byte) bool {
-		if number.Len() == 0 {
-			return false
-		}
-		n, err := strconv.Atoi(number.String())
-		number.Reset()
-		if err != nil {
-			return false
-		}
-		switch unit {
-		case 'W':
-			total += time.Duration(n) * 7 * 24 * time.Hour
-		case 'D':
-			total += time.Duration(n) * 24 * time.Hour
-		case 'H':
-			total += time.Duration(n) * time.Hour
-		case 'M':
-			if !inTime {
-				return false
-			}
-			total += time.Duration(n) * time.Minute
-		case 'S':
-			total += time.Duration(n) * time.Second
-		default:
-			return false
-		}
-		return true
-	}
-
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if ch >= '0' && ch <= '9' {
-			number.WriteByte(ch)
-			continue
-		}
-		if ch == 'T' {
-			if inTime || number.Len() != 0 {
-				return 0, false
-			}
-			inTime = true
-			continue
-		}
-		if !consume(ch) {
-			return 0, false
-		}
-	}
-	if number.Len() != 0 || total < 0 {
-		return 0, false
-	}
-	return sign * total, true
-}
-
-// durationTimeUnits are the units of an RFC 5545 §3.3.6 dur-time, in the
-// order they are written.
-var durationTimeUnits = []struct {
-	unit   byte
-	length time.Duration
-}{{'H', time.Hour}, {'M', time.Minute}, {'S', time.Second}}
-
-// addDurationTime adds to total the dur-time timePart, the text after a
-// duration's T, which holds at least one of hours, minutes and seconds, in
-// that order.
-func addDurationTime(total time.Duration, timePart string) (time.Duration, bool) {
-	if timePart == "" {
-		return 0, false
-	}
-	next := 0
-	for timePart != "" {
-		n, unit, remainder, ok := durationComponent(timePart)
-		if !ok {
-			return 0, false
-		}
-		for next < len(durationTimeUnits) && durationTimeUnits[next].unit != unit {
-			next++
-		}
-		if next == len(durationTimeUnits) {
-			return 0, false
-		}
-		if total, ok = addDurationUnits(total, n, durationTimeUnits[next].length); !ok {
-			return 0, false
-		}
-		next++
-		timePart = remainder
-	}
-	return total, true
-}
-
-// durationComponent splits the digits and the unit letter that start value
-// from what follows them.
-func durationComponent(value string) (n int64, unit byte, remainder string, ok bool) {
-	digits := 0
-	for digits < len(value) && value[digits] >= '0' && value[digits] <= '9' {
-		digits++
-	}
-	if digits == 0 || digits == len(value) {
-		return 0, 0, "", false
-	}
-	n, err := strconv.ParseInt(value[:digits], 10, 64)
-	if err != nil {
-		return 0, 0, "", false
-	}
-	return n, value[digits], value[digits+1:], true
-}
-
-// addDurationUnits adds n units of length to total, or reports false when the
-// sum does not fit a time.Duration.
-func addDurationUnits(total time.Duration, n int64, length time.Duration) (time.Duration, bool) {
-	if n > (math.MaxInt64-int64(total))/int64(length) {
-		return 0, false
-	}
-	return total + time.Duration(n)*length, true
 }
 
 const (

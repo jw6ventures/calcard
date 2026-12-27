@@ -17,19 +17,22 @@ type EventEnd struct {
 	Start       time.Time
 	StartIsDate bool
 	StartDate   time.Time
+	// Clock is the clock a DATE-TIME DTSTART is written on, which the nominal
+	// days of a DURATION are counted on; nil stands for UTCClock.
+	Clock LocalClock
 	// End is its DTEND, when HasEnd reports one that could be read, and
 	// EndDate the date it holds when it is a DATE.
 	End     time.Time
 	EndDate time.Time
 	HasEnd  bool
 	// Duration is its DURATION, when HasDuration reports one that could be read.
-	Duration    time.Duration
+	Duration    Duration
 	HasDuration bool
 	// InheritsLength reports an override that writes neither DTEND nor
 	// DURATION and lasts SeriesLength, the length of an occurrence of its
 	// series. InheritSeriesLength decides both.
 	InheritsLength bool
-	SeriesLength   time.Duration
+	SeriesLength   Duration
 }
 
 // InheritSeriesLength makes e, an override writing neither DTEND nor DURATION,
@@ -38,7 +41,7 @@ type EventEnd struct {
 // left to RFC 5545 §3.6.1's own reading of its DTSTART: the series' length
 // measures an occurrence of a timed event in hours and of an all-day one in
 // days, and neither is a length an occurrence of the other kind has.
-func (e *EventEnd) InheritSeriesLength(seriesStartIsDate bool, seriesLength time.Duration) {
+func (e *EventEnd) InheritSeriesLength(seriesStartIsDate bool, seriesLength Duration) {
 	e.InheritsLength = e.StartIsDate == seriesStartIsDate
 	e.SeriesLength = seriesLength
 }
@@ -62,7 +65,7 @@ func (e EventEnd) Days() int {
 	case e.UsableEnd() && !e.EndDate.IsZero():
 		return CivilDaysBetween(e.StartDate, e.EndDate)
 	case e.UsableEnd():
-		return DurationDays(e.End.Sub(e.Start))
+		return DurationDays(ExactDuration(e.End.Sub(e.Start)))
 	case e.HasDuration:
 		return DurationDays(e.Duration)
 	case e.InheritsLength:
@@ -72,14 +75,31 @@ func (e EventEnd) Days() int {
 	}
 }
 
+// Length is what ends an occurrence starting at a DATE-TIME, counted from its
+// start: the time to its DTEND when UsableEnd, else its DURATION, a negative
+// one read as zero, else, for an override taking its series' length, that
+// length, else none.
+func (e EventEnd) Length() Duration {
+	switch {
+	case e.UsableEnd():
+		return ExactDuration(e.End.Sub(e.Start))
+	case e.HasDuration && e.Duration.Sign() > 0:
+		return e.Duration
+	case !e.HasDuration && e.InheritsLength:
+		return e.SeriesLength
+	default:
+		return Duration{}
+	}
+}
+
 // OccurrenceEnd is where the occurrence ends. One starting on a DATE spans
 // the Days from its own date, ending at the midnight that many dates on,
 // which only the caller's time zone can place: midnight resolves a date to
-// it. Any other ends at its DTEND when UsableEnd, else after its DURATION, a
-// negative one read as zero, else, for an override taking its series' length,
-// after it -- it changes its instance's start and keeps the rest of it --
-// else, as RFC 5545 §3.6.1 has it, at its start. An override whose DTEND or
-// DURATION cannot end it takes that last reading, as any VEVENT does.
+// it. Any other ends at its DTEND when UsableEnd, else after its Length: an
+// override taking its series' length changes its instance's start and keeps the
+// rest of it, and one with no length ends, as RFC 5545 §3.6.1 has it, at its
+// start. An override whose DTEND or DURATION cannot end it takes that last
+// reading, as any VEVENT does.
 func (e EventEnd) OccurrenceEnd(midnight func(date time.Time) time.Time) time.Time {
 	switch {
 	case e.StartIsDate:
@@ -90,35 +110,9 @@ func (e EventEnd) OccurrenceEnd(midnight func(date time.Time) time.Time) time.Ti
 		return midnight(date.AddDate(0, 0, e.Days()))
 	case e.UsableEnd():
 		return e.End
-	case e.HasDuration:
-		return e.Start.Add(max(e.Duration, 0))
-	case e.InheritsLength:
-		return e.Start.Add(e.SeriesLength)
 	default:
-		return e.Start
+		return e.Length().After(e.Start, e.Clock)
 	}
-}
-
-// DurationDays is the number of days a DURATION beside a DATE DTSTART lasts:
-// the whole days it reaches into, so an event written to last into a day
-// occupies that day, and none for a zero or negative one.
-func DurationDays(duration time.Duration) int {
-	const day = 24 * time.Hour
-	if duration <= 0 {
-		return 0
-	}
-	return int((duration + day - 1) / day)
-}
-
-// NominalDays is the number of days in the length of an occurrence of a DATE
-// series, which is given as 24 hours a day however many hours the days it
-// lands on hold.
-func NominalDays(length time.Duration) int {
-	const day = 24 * time.Hour
-	if length <= 0 {
-		return 0
-	}
-	return int((length + day/2) / day)
 }
 
 // DateLayout is the spelling of an iCalendar DATE.

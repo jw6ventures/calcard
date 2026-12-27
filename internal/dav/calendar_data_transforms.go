@@ -249,26 +249,92 @@ func expandedSingleton(m calendarTimeRangeMatcher, root, node *icalNode, r calen
 func writtenSingleton(m calendarTimeRangeMatcher, node *icalNode) *icalNode {
 	expanded := utcComponent(m, node, noShift)
 	expanded.properties = dropRecurrenceRange(expanded.properties)
-	if node.name == "VEVENT" {
-		if start, ok := m.dateValue(node, "DTSTART", noShift); ok {
-			switch extent := m.eventEnd(node, start, noShift); {
-			case start.isDate:
-				spanExpandedDays(expanded, node.name, extent.Days(), !m.eventOccurrenceEnd(node, start, noShift).After(start.instant))
-			case extent.InheritsLength:
-				// An override taking its series' length writes no end of
-				// its own, so it is given the one it occupies, which a
-				// client would otherwise read as RFC 5545 §3.6.1 reads a
-				// VEVENT without one.
-				property, _ := node.first("DTSTART")
-				if end, ok := timedEndProperty(m, property, noShift, extent.SeriesLength); ok {
-					expanded.properties = append(expanded.properties, end)
-				}
-			default:
-				endInstantAsInstant(m, expanded)
+	if start, ok := m.dateValue(node, "DTSTART", noShift); ok {
+		switch {
+		case node.name == "VEVENT":
+			writeSingletonEventEnd(m, node, expanded, start)
+		case node.name == "VTODO" && !start.isDate:
+			if duration, ok := componentDuration(node, "DURATION"); ok && duration.Sign() > 0 {
+				writeNominalDuration(expanded, duration, m.startPlusDuration(start, duration).Sub(start.instant))
 			}
 		}
 	}
+	writeAlarmTriggers(m, expanded)
 	return expanded
+}
+
+// writeSingletonEventEnd writes the end of expanded, node as writtenSingleton
+// writes it, starting at start.
+func writeSingletonEventEnd(m calendarTimeRangeMatcher, node, expanded *icalNode, start icalTimeValue) {
+	extent := m.eventEnd(node, start, noShift)
+	elapsed := m.eventOccurrenceEnd(node, start, noShift).Sub(start.instant)
+	switch {
+	case start.isDate:
+		spanExpandedDays(expanded, node.name, extent.Days(), elapsed <= 0)
+	case extent.InheritsLength:
+		// An override taking its series' length writes no end of its own, so it
+		// is given the one it occupies, which a client would otherwise read as
+		// RFC 5545 §3.6.1 reads a VEVENT without one.
+		property, _ := node.first("DTSTART")
+		if end, ok := timedEndProperty(m, "DTEND", property, noShift, elapsed, extent.SeriesLength); ok {
+			expanded.properties = append(expanded.properties, end)
+		}
+	case !extent.UsableEnd() && extent.HasDuration && extent.Duration.Sign() > 0:
+		writeNominalDuration(expanded, extent.Duration, elapsed)
+	default:
+		endInstantAsInstant(m, expanded)
+	}
+}
+
+// writeNominalDuration rewrites the DURATION of expanded, an expanded component
+// starting at a DATE-TIME, as elapsed, the time it lasts, when it is a nominal
+// one beside a DTSTART that expansion rewrote in UTC. Its days would be read
+// there as UTC's, of 24 hours each, and not as the ones they count on the clock
+// the DTSTART was written on.
+func writeNominalDuration(expanded *icalNode, duration ical.Duration, elapsed time.Duration) {
+	if start, ok := expanded.first("DTSTART"); !ok || start.writtenTZID == "" || duration.Days == 0 {
+		return
+	}
+	for i, property := range expanded.properties {
+		if property.name == "DURATION" {
+			expanded.properties[i].value = exactDurationValue(elapsed)
+		}
+	}
+}
+
+// exactDurationValue is length as a DURATION of elapsed time alone.
+func exactDurationValue(length time.Duration) string {
+	sign := ""
+	if length < 0 {
+		sign, length = "-", -length
+	}
+	return sign + "PT" + strconv.FormatInt(int64(length/time.Second), 10) + "S"
+}
+
+// writeAlarmTriggers rewrites each relative TRIGGER with nominal days in the
+// alarms of expanded, whose dates and end are already written, as the time that
+// elapses between its anchor and its firing, when expansion rewrote the anchor
+// in UTC, for the reason writeNominalDuration rewrites a DURATION. The interval
+// of a repeating alarm stays as it is written: one DURATION states them all,
+// and each may last its own time.
+func writeAlarmTriggers(m calendarTimeRangeMatcher, expanded *icalNode) {
+	for _, alarm := range expanded.children {
+		if alarm.name != "VALARM" {
+			continue
+		}
+		for i, property := range alarm.properties {
+			if property.name != "TRIGGER" {
+				continue
+			}
+			trigger, ok := ical.ParseDuration(property.value)
+			if !ok || trigger.Days == 0 {
+				continue
+			}
+			if anchor, ok := m.alarmAnchor(expanded, property, noShift); ok && anchor.rewritten {
+				alarm.properties[i].value = exactDurationValue(trigger.After(anchor.instant, m.clock(anchor)).Sub(anchor.instant))
+			}
+		}
+	}
 }
 
 // dropRecurrenceRange removes the RANGE parameter from a RECURRENCE-ID. RFC 5545
@@ -302,7 +368,9 @@ func dropRecurrenceRange(properties []icalProperty) []icalProperty {
 // the media type requires.
 func expandedInstance(m calendarTimeRangeMatcher, root, master *icalNode, instance recurrenceInstance) *icalNode {
 	content, contentShift := instanceContent(m, root, master, instance)
-	return placedInstance(m, master, content, contentShift, instance)
+	expanded := placedInstance(m, master, content, contentShift, instance)
+	writeAlarmTriggers(m, expanded)
+	return expanded
 }
 
 // instanceTiming is expandedInstance with only the properties the §9.9 tests
@@ -361,7 +429,7 @@ func placedInstance(m calendarTimeRangeMatcher, master, content *icalNode, conte
 		date, days := instance.startDate, instance.days
 		if date.IsZero() {
 			occurrenceStart := contentShift.apply(start.instant)
-			date, days = m.LocalDate(start.tzid, occurrenceStart), ical.DurationDays(instance.duration)
+			date, days = m.localDate(start.tzid, occurrenceStart), ical.DurationDays(ical.ExactDuration(instance.duration))
 		}
 		for i, property := range expanded.properties {
 			if property.name == startName {
@@ -372,40 +440,7 @@ func placedInstance(m calendarTimeRangeMatcher, master, content *icalNode, conte
 	} else if ok && startName == "DTSTART" {
 		// A task placed by its DUE alone has no length to write out: the
 		// DUE is where the instance falls, already moved onto its slot.
-		delta := instance.duration - writtenOccurrenceLength(m, content, start)
-		// An override taking its series' length writes no end of its own, so
-		// the instance is given one, which a client would otherwise read as
-		// RFC 5545 §3.6.1 reads a VEVENT without one.
-		if delta != 0 || m.eventEnd(content, start, noShift).InheritsLength {
-			adjusted := false
-			for i, property := range expanded.properties {
-				switch property.name {
-				case "DTEND", "DUE":
-					if end, ok := addDurationToRenderedProperty(property, delta); ok {
-						expanded.properties[i] = end
-						adjusted = true
-					}
-				case "DURATION":
-					expanded.properties[i].value = "PT" + strconv.FormatInt(int64(instance.duration/time.Second), 10) + "S"
-					adjusted = true
-				}
-			}
-			if !adjusted && master.name == "VEVENT" {
-				property, _ := content.first("DTSTART")
-				if end, ok := timedEndProperty(m, property, contentShift, instance.duration); ok {
-					expanded.properties = append(expanded.properties, end)
-				}
-			} else if !adjusted && master.name == "VTODO" {
-				property, _ := content.first("DTSTART")
-				if placed, ok := utcProperty(m, property, contentShift); ok {
-					if end, ok := addDurationToRenderedProperty(placed, instance.duration); ok {
-						end.name = "DUE"
-						end.keyPart = end.name + propertyParameterPart(end.keyPart)
-						expanded.properties = append(expanded.properties, end)
-					}
-				}
-			}
-		}
+		writeInstanceEnd(m, content, expanded, start, contentShift, instance)
 		if master.name == "VEVENT" && instance.duration <= 0 {
 			dtendAsZeroDuration(expanded)
 		}
@@ -417,29 +452,76 @@ func placedInstance(m calendarTimeRangeMatcher, master, content *icalNode, conte
 	return expanded
 }
 
+// writeInstanceEnd makes expanded, content moved by contentShift onto instance,
+// state the end of the instance where the one content writes does not: a length
+// the instance has from elsewhere, or nominal days beside a DTSTART rewritten
+// in UTC (writeNominalDuration).
+func writeInstanceEnd(m calendarTimeRangeMatcher, content, expanded *icalNode, start icalTimeValue, contentShift instantShift, instance recurrenceInstance) {
+	written := writtenOccurrenceLength(m, content, start)
+	// An override taking its series' length writes no end of its own, so the
+	// instance is given one, which a client would otherwise read as RFC 5545
+	// §3.6.1 reads a VEVENT without one.
+	if instance.length == written && !m.eventEnd(content, start, noShift).InheritsLength {
+		writeNominalDuration(expanded, written, instance.duration)
+		return
+	}
+	for i, property := range expanded.properties {
+		switch property.name {
+		case "DTEND", "DUE":
+			delta := instance.duration - written.At24Hours()
+			if !strings.HasSuffix(strings.TrimSpace(property.value), "Z") {
+				delta = instance.length.At24Hours() - written.At24Hours()
+			}
+			if end, ok := addDurationToRenderedProperty(property, delta); ok {
+				expanded.properties[i] = end
+				return
+			}
+		case "DURATION":
+			placed, _ := expanded.first("DTSTART")
+			if instance.length.Days != 0 && !strings.HasSuffix(strings.TrimSpace(placed.value), "Z") {
+				expanded.properties[i].value = ical.FormatDuration(instance.length)
+			} else {
+				expanded.properties[i].value = exactDurationValue(instance.duration)
+			}
+			return
+		}
+	}
+	if endName, ok := endProperties[content.name]; ok {
+		property, _ := content.first("DTSTART")
+		if end, ok := timedEndProperty(m, endName, property, contentShift, instance.duration, instance.length); ok {
+			expanded.properties = append(expanded.properties, end)
+		}
+	}
+}
+
 // endProperties name the property that writes where an occurrence of a
 // component ends.
 var endProperties = map[string]string{"VEVENT": "DTEND", "VTODO": "DUE"}
 
-// timedEndProperty is the DTEND an expanded occurrence of a VEVENT starting at
-// the DATE-TIME start, moved by shift, and writing no end of its own is given,
-// so it ends length later. One lasting no time is given none: RFC 5545
-// §3.8.2.2 requires a DTEND to be later than its DTSTART, and §3.6.1 reads a
-// DATE-TIME start alone as that instant. ok is false when there is no end to
-// write, or for a start no zone places.
-func timedEndProperty(m calendarTimeRangeMatcher, start icalProperty, shift instantShift, length time.Duration) (icalProperty, bool) {
-	if length <= 0 {
+// timedEndProperty is the DTEND or DUE, as name has it, that an expanded
+// occurrence starting at the DATE-TIME start, moved by shift, and writing no
+// end of its own is given, so it ends elapsed after it does: at that instant
+// beside a start written in UTC, and at the local time length counts to beside
+// a floating one. One lasting no time is given none: RFC 5545 §3.8.2.2 requires
+// a DTEND to be later than its DTSTART, and §3.6.1 reads a DATE-TIME start
+// alone as that instant. ok is false when there is no end to write, or for a
+// start no zone places.
+func timedEndProperty(m calendarTimeRangeMatcher, name string, start icalProperty, shift instantShift, elapsed time.Duration, length ical.Duration) (icalProperty, bool) {
+	if length.Sign() <= 0 {
 		return icalProperty{}, false
 	}
 	placed, ok := utcProperty(m, start, shift)
 	if !ok {
 		return icalProperty{}, false
 	}
-	end, ok := addDurationToRenderedProperty(placed, length)
+	if !strings.HasSuffix(strings.TrimSpace(placed.value), "Z") {
+		elapsed = length.At24Hours()
+	}
+	end, ok := addDurationToRenderedProperty(placed, elapsed)
 	if !ok {
 		return icalProperty{}, false
 	}
-	end.name = "DTEND"
+	end.name = name
 	end.keyPart = end.name + propertyParameterPart(end.keyPart)
 	return end, true
 }
@@ -528,14 +610,14 @@ func spanExpandedDays(expanded *icalNode, componentName string, days int, zeroLe
 	}
 }
 
-// writtenOccurrenceLength is how long an occurrence of node lasts as its end is
+// writtenOccurrenceLength is what ends an occurrence of node as its end is
 // written. It differs from occurrenceWindow where that end is one the window
 // reads past; an expanded instance then has its end rewritten to the one it
 // occupies.
-func writtenOccurrenceLength(m calendarTimeRangeMatcher, node *icalNode, dtstart icalTimeValue) time.Duration {
+func writtenOccurrenceLength(m calendarTimeRangeMatcher, node *icalNode, dtstart icalTimeValue) ical.Duration {
 	if name, ok := endProperties[node.name]; ok {
 		if end, ok := m.dateValue(node, name, noShift); ok {
-			return end.instant.Sub(dtstart.instant)
+			return ical.ExactDuration(end.instant.Sub(dtstart.instant))
 		}
 	}
 	return m.occurrenceWindow(node, dtstart)
@@ -823,7 +905,10 @@ func relativeShiftedProperty(m calendarTimeRangeMatcher, start, property icalPro
 	if !ok {
 		return icalProperty{}, false
 	}
-	moved.name = property.name
+	moved.name, moved.writtenTZID = property.name, ""
+	if propertyForm != icalUTCDateTime {
+		moved.writtenTZID = strings.TrimSpace(property.parameters["TZID"])
+	}
 	moved.keyPart = moved.name + propertyParameterPart(moved.keyPart)
 	return moved, true
 }
@@ -885,6 +970,9 @@ func utcProperty(m calendarTimeRangeMatcher, property icalProperty, shift instan
 		rewritten.value = m.zone.wallClock(instant).Format(ical.DateLayout)
 	case form == icalUTCDateTime, strings.TrimSpace(property.parameters["TZID"]) != "":
 		rewritten.value = instant.UTC().Format(utcDateTimeLayout)
+		if form != icalUTCDateTime {
+			rewritten.writtenTZID = strings.TrimSpace(property.parameters["TZID"])
+		}
 	default:
 		rewritten.value = m.zone.wallClock(instant).Format(floatingDateTimeLayout)
 	}
@@ -1043,9 +1131,9 @@ func overrideImpactsRange(m calendarTimeRangeMatcher, root, override *icalNode, 
 	if master != nil {
 		if dtstart, ok := m.seriesStart(master, noShift); ok {
 			window := m.occurrenceWindow(master, dtstart)
-			originalEnd = original.instant.Add(window)
+			originalEnd = window.After(original.instant, m.clock(dtstart))
 			if dtstart.isDate && original.isDate {
-				originalEnd = m.dateMidnight(original, original.date.AddDate(0, 0, int(window/(24*time.Hour))))
+				originalEnd = m.dateMidnight(original, original.date.AddDate(0, 0, window.Days))
 			}
 		}
 	}

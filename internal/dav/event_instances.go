@@ -115,7 +115,7 @@ func overrideStart(m calendarTimeRangeMatcher, override recurrenceOverride) (ica
 	startTZID, idTZID := strings.TrimSpace(start.parameters["TZID"]), strings.TrimSpace(id.parameters["TZID"])
 	if value := strings.TrimSpace(start.value); startOK && idOK && value == strings.TrimSpace(id.value) &&
 		startTZID == idTZID {
-		resolved := icalTimeValue{instant: override.recurrenceID, tzid: startTZID}
+		resolved := icalTimeValue{instant: override.recurrenceID, tzid: startTZID, inUTC: strings.HasSuffix(value, "Z")}
 		if date, ok := ical.DateOf(value); ok && len(value) == len(ical.DateLayout) {
 			resolved.isDate, resolved.date = true, date
 		}

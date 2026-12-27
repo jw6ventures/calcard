@@ -297,6 +297,12 @@ var windowCorpusKinds = []windowCorpusKind{
 	corpusEvent("weekly-until-duration", func(d time.Time) []string {
 		return []string{"DTSTART:" + corpusDay(d, -16) + "T220000Z", "DURATION:P2D", "RRULE:FREQ=WEEKLY;UNTIL=" + corpusDay(d, -2) + "T220000Z"}
 	}),
+	corpusEvent("zoned-weekly-until-duration", func(d time.Time) []string {
+		return []string{"DTSTART;TZID=America/New_York:" + corpusDay(d, -16) + "T220000", "DURATION:P2D", "RRULE:FREQ=WEEKLY;UNTIL=" + corpusDay(d, -1) + "T040000Z"}
+	}),
+	corpusEvent("zoned-rdate-period", func(d time.Time) []string {
+		return []string{"DTSTART;TZID=America/New_York:" + corpusDay(d, -30) + "T220000", "DURATION:PT1H", "RDATE;VALUE=PERIOD;TZID=America/New_York:" + corpusDay(d, -2) + "T220000/P2D"}
+	}),
 	corpusEvent("daily-count", func(d time.Time) []string {
 		return []string{"DTSTART:" + corpusDay(d, -4) + "T233000Z", "DTEND:" + corpusDay(d, -3) + "T003000Z", "RRULE:FREQ=DAILY;COUNT=5"}
 	}),

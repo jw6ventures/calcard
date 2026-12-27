@@ -409,7 +409,7 @@ func TestExpansionResolvesEachInstanceThroughOneObservanceLookup(t *testing.T) {
 	}
 	rangeStart, rangeEnd := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	instances := 0
-	if err := ical.VisitRecurrenceInstances(raw, "VEVENT", dtstart.instant, time.Hour, rangeStart, rangeEnd, ical.MaxRecurrenceInstances, matcher,
+	if err := ical.VisitRecurrenceInstances(raw, "VEVENT", dtstart.instant, ical.ExactDuration(time.Hour), rangeStart, rangeEnd, ical.MaxRecurrenceInstances, matcher,
 		func(ical.RecurrenceInstance) bool { instances++; return false }); err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +468,7 @@ func TestShippedZoneExpansionMatchesAskingEveryPeriod(t *testing.T) {
 				}
 				expand := func(resolve ical.RecurrenceTimeResolver, rangeStart, rangeEnd time.Time) []time.Time {
 					var starts []time.Time
-					if err := ical.VisitRecurrenceInstances(raw, "VEVENT", dtstart.instant, time.Minute, rangeStart, rangeEnd, 100*ical.MaxRecurrenceInstances, resolve,
+					if err := ical.VisitRecurrenceInstances(raw, "VEVENT", dtstart.instant, ical.ExactDuration(time.Minute), rangeStart, rangeEnd, 100*ical.MaxRecurrenceInstances, resolve,
 						func(instance ical.RecurrenceInstance) bool { starts = append(starts, instance.Start); return false }); err != nil {
 						t.Fatal(err)
 					}

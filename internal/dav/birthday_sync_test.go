@@ -412,7 +412,7 @@ func generatedBirthday(t *testing.T, contact *store.Contact) store.Event {
 func birthdayOccurrences(t *testing.T, ev store.Event, from, to time.Time) []time.Time {
 	t.Helper()
 	var starts []time.Time
-	err := ical.VisitRecurrenceInstances(ev.RawICAL, "VEVENT", *ev.DTStart, 24*time.Hour, from, to, 1000, nil, func(instance ical.RecurrenceInstance) bool {
+	err := ical.VisitRecurrenceInstances(ev.RawICAL, "VEVENT", *ev.DTStart, ical.ExactDuration(24*time.Hour), from, to, 1000, nil, func(instance ical.RecurrenceInstance) bool {
 		if !instance.Start.Before(from) && instance.Start.Before(to) {
 			starts = append(starts, instance.Start)
 		}

@@ -102,6 +102,12 @@ func (z floatingZone) resolveWall(wall time.Time) time.Time {
 	return wall
 }
 
+// readsUTC reports a zone every value is read in UTC through, as one no
+// definition was supplied for is.
+func (z floatingZone) readsUTC() bool {
+	return z.loc == time.UTC || z.loc == nil && z.observances == nil
+}
+
 // wallClock renders an instant as the wall-clock reading in the zone, which is
 // the spelling a DATE or floating value is written back out with.
 func (z floatingZone) wallClock(instant time.Time) time.Time {

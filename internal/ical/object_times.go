@@ -71,6 +71,17 @@ func (o *ObjectTimes) ResolvePropertyTime(keyPart, value string) (time.Time, boo
 	return o.zone(tzid).instant(wall), true
 }
 
+// LocalClock is the clock a DATE-TIME value of the property with key part
+// keyPart is written on, as ResolvePropertyTime reads it.
+func (o *ObjectTimes) LocalClock(keyPart, value string) LocalClock {
+	tzid, _ := PropertyParam(keyPart, "TZID")
+	tzid = strings.TrimSpace(tzid)
+	if tzid == "" || hasZoneSuffix(strings.TrimSpace(value)) {
+		return UTCClock
+	}
+	return definitionClock{zone: o.zone(tzid)}
+}
+
 // recurringComponents is the object's top-level VEVENT, VTODO and VJOURNAL
 // components, read once for every reader of the object's recurrence. The
 // readers do not modify them.

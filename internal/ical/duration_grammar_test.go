@@ -11,30 +11,33 @@ import (
 func TestStrictDurationFollowsTheGrammar(t *testing.T) {
 	tests := []struct {
 		input string
-		want  time.Duration
+		want  Duration
 		ok    bool
 	}{
-		{"+P1D", 24 * time.Hour, true},
-		{"-P1W", -7 * 24 * time.Hour, true},
-		{"P1DT2H", 26 * time.Hour, true},
-		{"PT0S", 0, true},
-		{"pt1h", time.Hour, true},
-		{"P15DT5H0M20S", 15*24*time.Hour + 5*time.Hour + 20*time.Second, true},
-		{"PT1M30S", 90 * time.Second, true},
-		{"P1H", 0, false},
-		{"PT", 0, false},
-		{"P1DT", 0, false},
-		{"PT1D", 0, false},
-		{"P1W2D", 0, false},
-		{"P1WT1H", 0, false},
-		{"PT1H1H", 0, false},
-		{"P1D2D", 0, false},
-		{"PT5S10M", 0, false},
-		{"P1M", 0, false},
-		{"P1Y", 0, false},
-		{"PT1HM", 0, false},
-		{"P9999999999999W", 0, false},
-		{"PT9223372036854775807S", 0, false},
+		{"+P1D", Duration{Days: 1}, true},
+		{"-P1W", Duration{Days: -7}, true},
+		{"P1DT2H", Duration{Days: 1, Time: 2 * time.Hour}, true},
+		{"-P1DT2H", Duration{Days: -1, Time: -2 * time.Hour}, true},
+		{"PT24H", Duration{Time: 24 * time.Hour}, true},
+		{"PT36H", Duration{Time: 36 * time.Hour}, true},
+		{"PT0S", Duration{}, true},
+		{"pt1h", Duration{Time: time.Hour}, true},
+		{"P15DT5H0M20S", Duration{Days: 15, Time: 5*time.Hour + 20*time.Second}, true},
+		{"PT1M30S", Duration{Time: 90 * time.Second}, true},
+		{"P1H", Duration{}, false},
+		{"PT", Duration{}, false},
+		{"P1DT", Duration{}, false},
+		{"PT1D", Duration{}, false},
+		{"P1W2D", Duration{}, false},
+		{"P1WT1H", Duration{}, false},
+		{"PT1H1H", Duration{}, false},
+		{"P1D2D", Duration{}, false},
+		{"PT5S10M", Duration{}, false},
+		{"P1M", Duration{}, false},
+		{"P1Y", Duration{}, false},
+		{"PT1HM", Duration{}, false},
+		{"P9999999999999W", Duration{}, false},
+		{"PT9223372036854775807S", Duration{}, false},
 	}
 	for _, tt := range tests {
 		got, ok := parseStrictDuration(tt.input)
@@ -51,7 +54,7 @@ func TestStrictDurationFollowsTheGrammar(t *testing.T) {
 // only through minutes, so PT1H30S is not a dur-time, but generators write it
 // and its meaning is unambiguous, so hours followed by seconds is read.
 func TestStrictDurationReadsHoursThenSeconds(t *testing.T) {
-	if got, ok := parseStrictDuration("PT1H30S"); !ok || got != time.Hour+30*time.Second {
+	if got, ok := parseStrictDuration("PT1H30S"); !ok || got != ExactDuration(time.Hour+30*time.Second) {
 		t.Fatalf("parseStrictDuration(PT1H30S) = (%v, %v), want (1h0m30s, true)", got, ok)
 	}
 }
@@ -62,15 +65,17 @@ func TestStrictDurationReadsHoursThenSeconds(t *testing.T) {
 func TestParseDurationReadsStoredValuesAsBefore(t *testing.T) {
 	tests := []struct {
 		input string
-		want  time.Duration
+		want  Duration
 	}{
-		{"P1H", time.Hour},
-		{"PT", 0},
-		{"P1DT", 24 * time.Hour},
-		{"PT1D", 24 * time.Hour},
-		{"P1W2D", 9 * 24 * time.Hour},
-		{"PT1H1H", 2 * time.Hour},
-		{"PT5S10M", 10*time.Minute + 5*time.Second},
+		{"P1H", Duration{Time: time.Hour}},
+		{"P24H", Duration{Time: 24 * time.Hour}},
+		{"P2H1D", Duration{Days: 1, Time: 2 * time.Hour}},
+		{"PT", Duration{}},
+		{"P1DT", Duration{Days: 1}},
+		{"PT1D", Duration{Days: 1}},
+		{"P1W2D", Duration{Days: 9}},
+		{"PT1H1H", Duration{Time: 2 * time.Hour}},
+		{"PT5S10M", Duration{Time: 10*time.Minute + 5*time.Second}},
 	}
 	for _, tt := range tests {
 		if got, ok := ParseDuration(tt.input); !ok || got != tt.want {
@@ -79,27 +84,41 @@ func TestParseDurationReadsStoredValuesAsBefore(t *testing.T) {
 	}
 }
 
-// FormatDuration spells a length in the RFC 5545 §3.3.6 grammar: whole weeks
-// as weeks, otherwise days and a time.
-func TestFormatDurationSpellsTheGrammar(t *testing.T) {
-	tests := map[time.Duration]string{
-		0:                              "PT0S",
-		time.Hour:                      "PT1H",
-		-time.Hour:                     "-PT1H",
-		7 * 24 * time.Hour:             "P1W",
-		9 * 24 * time.Hour:             "P9D",
-		26*time.Hour + 5*time.Second:   "P1DT2H0M5S",
-		10*time.Minute + 5*time.Second: "PT10M5S",
-		-(14 * 24 * time.Hour):         "-P2W",
-		24*time.Hour + 30*time.Minute:  "P1DT30M",
-	}
-	for length, want := range tests {
-		got := FormatDuration(length)
-		if got != want {
-			t.Errorf("FormatDuration(%v) = %q, want %q", length, got, want)
+// A stored value whose length time.Duration cannot hold is not read, however
+// its units are split.
+func TestParseDurationRefusesALengthItCannotHold(t *testing.T) {
+	for _, value := range []string{"P9999999999999W", "P106751DT86400000H", "PT9223372036854775807S", "P1D9223372036854775807D"} {
+		if got, ok := ParseDuration(value); ok {
+			t.Errorf("ParseDuration(%q) = (%+v, true), want it refused", value, got)
 		}
-		if read, ok := parseStrictDuration(got); !ok || read != length {
-			t.Errorf("FormatDuration(%v) = %q reads back as (%v, %v)", length, got, read, ok)
+	}
+}
+
+// FormatDuration spells a duration in the RFC 5545 §3.3.6 grammar, keeping its
+// nominal and its exact part: whole weeks only of days alone, and hours never
+// as a day.
+func TestFormatDurationSpellsTheGrammar(t *testing.T) {
+	tests := map[Duration]string{
+		{}:                         "PT0S",
+		{Time: time.Hour}:          "PT1H",
+		{Time: -time.Hour}:         "-PT1H",
+		{Time: 24 * time.Hour}:     "PT24H",
+		{Time: 7 * 24 * time.Hour}: "PT168H",
+		{Days: 7}:                  "P1W",
+		{Days: 9}:                  "P9D",
+		{Days: 7, Time: time.Hour}: "P7DT1H",
+		{Days: 1, Time: 2*time.Hour + 5*time.Second}: "P1DT2H0M5S",
+		{Time: 10*time.Minute + 5*time.Second}:       "PT10M5S",
+		{Days: -14}:                                  "-P2W",
+		{Days: 1, Time: 30 * time.Minute}:            "P1DT30M",
+	}
+	for duration, want := range tests {
+		got := FormatDuration(duration)
+		if got != want {
+			t.Errorf("FormatDuration(%+v) = %q, want %q", duration, got, want)
+		}
+		if read, ok := parseStrictDuration(got); !ok || read != duration {
+			t.Errorf("FormatDuration(%+v) = %q reads back as (%+v, %v)", duration, got, read, ok)
 		}
 	}
 }

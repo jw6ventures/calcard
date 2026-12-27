@@ -1032,7 +1032,8 @@ const (
 //     at most instantReach+1 days, is a date of the range, and the stored start
 //     is before D+writtenInstantLatest.
 //   - Start: it keeps an event ending on D only when D plus its reach reaches
-//     start, and the stored end is after D-1d. It keeps a series unless its
+//     start, and the stored end is after D-1d, or, where D counts the days of
+//     a DURATION at their longest (longestInstance), two days sooner. It keeps a series unless its
 //     UNTIL plus maxUTCOffset and the length of an instance falls before
 //     start; the store ends it at its own readings of the UNTIL and of that
 //     length, each less than writtenInstantSpread from the filter's.
@@ -2688,7 +2689,7 @@ func readEventSeries(unfolded []string) eventSeries {
 				if isPeriod {
 					// A period (RFC 5545 §3.3.9) states its own end or length.
 					if duration, ok := ical.ParseDuration(strings.TrimSpace(period)); ok {
-						periodLength = max(duration, 0)
+						periodLength = longestInstance(duration, params, start)
 					} else if end := rawICalCalendarDate(period, params, false); end != nil {
 						series.addExplicitEnd(end, 0)
 					}
@@ -2747,12 +2748,13 @@ func (s eventSeries) endsBefore(day time.Time, object []string) bool {
 }
 
 // length is how much later than its start an instance of the VEVENT can end
-// on a viewer's calendar: its DURATION, or the days from its DTSTART's date
-// to its DTEND's.
+// on a viewer's calendar: the longest its DURATION lasts, or the days from its
+// DTSTART's date to its DTEND's.
 func (t eventComponentTimes) length() time.Duration {
 	if _, value, ok := ical.SplitContentLine(t.duration); ok {
-		if length, ok := ical.ParseDuration(strings.TrimSpace(value)); ok && length > 0 {
-			return length
+		if duration, ok := ical.ParseDuration(strings.TrimSpace(value)); ok && duration.Sign() > 0 {
+			_, params, start, _ := parseICalProperty(t.dtstart)
+			return longestInstance(duration, params, start)
 		}
 	}
 	_, startParams, startValue, okStart := parseICalProperty(t.dtstart)
@@ -2765,6 +2767,24 @@ func (t eventComponentTimes) length() time.Duration {
 		return 0
 	}
 	return end.date.Sub(start.date)
+}
+
+// longestInstance bounds how long an instance lasting duration from start, a
+// value of a property with these parameters, lasts whichever date it falls on:
+// a zone's clocks make the days duration counts longer or shorter, and those
+// from a DATE are whole ones. One lasting less than no time lasts none.
+func longestInstance(duration ical.Duration, params map[string]string, start string) time.Duration {
+	start = strings.TrimSpace(start)
+	switch {
+	case duration.Sign() <= 0:
+		return 0
+	case strings.EqualFold(params["VALUE"], "DATE") || len(start) == len(ical.DateLayout):
+		return ical.Duration{Days: ical.DurationDays(duration)}.At24Hours()
+	case params["TZID"] == "" || strings.HasSuffix(strings.ToUpper(start), "Z"):
+		return duration.LongestOn(ical.UTCClock)
+	default:
+		return duration.Longest()
+	}
 }
 
 // eventMonthFilterStart is the date the month filter starts ev on: start,

@@ -41,6 +41,9 @@ func (m calendarTimeRangeMatcher) eventInTimeRange(node *icalNode, start, end ti
 // ical.EventEnd.InheritSeriesLength gives it that length.
 func (m calendarTimeRangeMatcher) eventEnd(node *icalNode, dtstart icalTimeValue, shift instantShift) ical.EventEnd {
 	extent := ical.EventEnd{Start: dtstart.instant, StartIsDate: dtstart.isDate, StartDate: dtstart.date}
+	if !dtstart.isDate {
+		extent.Clock = m.clock(dtstart)
+	}
 	if dtend, ok := m.dateValue(node, "DTEND", shift); ok {
 		extent.End, extent.HasEnd, extent.EndDate = dtend.instant, true, dtend.date
 	}
@@ -77,12 +80,17 @@ func (m calendarTimeRangeMatcher) eventOccurrenceEnd(node *icalNode, dtstart ica
 // startPlusDuration is the DTEND or DUE that a component starting at dtstart
 // and writing a DURATION has in effect. RFC 5545 §3.8.2.5 has a DURATION
 // beside a DATE count days, and one counting hours is read as the days it
-// reaches into, as an event's extent and a recurrence set's length are.
-func (m calendarTimeRangeMatcher) startPlusDuration(dtstart icalTimeValue, duration time.Duration) time.Time {
-	if dtstart.isDate {
+// reaches into, as an event's extent and a recurrence set's length are. A
+// negative one, which no component may write, is read at 24 hours a day.
+func (m calendarTimeRangeMatcher) startPlusDuration(dtstart icalTimeValue, duration ical.Duration) time.Time {
+	switch {
+	case dtstart.isDate:
 		return m.dateMidnight(dtstart, dtstart.date.AddDate(0, 0, ical.DurationDays(duration)))
+	case duration.Sign() < 0:
+		return dtstart.instant.Add(duration.At24Hours())
+	default:
+		return duration.After(dtstart.instant, m.clock(dtstart))
 	}
-	return dtstart.instant.Add(duration)
 }
 
 // periodInTimeRange reports whether a period intersects [start, end). The
@@ -184,6 +192,7 @@ func (m calendarTimeRangeMatcher) freeBusyPeriod(property icalProperty, value st
 	if !ok {
 		return time.Time{}, time.Time{}, false
 	}
+	placed := icalTimeValue{inUTC: form == icalUTCDateTime, tzid: property.parameters["TZID"]}
 	start, ok := m.resolveInstant(property.parameters["TZID"], strings.TrimSpace(rawStart), form)
 	if !ok {
 		return time.Time{}, time.Time{}, false
@@ -194,7 +203,8 @@ func (m calendarTimeRangeMatcher) freeBusyPeriod(property icalProperty, value st
 		if !ok {
 			return time.Time{}, time.Time{}, false
 		}
-		return start, start.Add(duration), true
+		placed.instant = start
+		return start, m.startPlusDuration(placed, duration), true
 	}
 	endForm, ok := parseICalDateForm(rawEnd)
 	if !ok {

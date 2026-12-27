@@ -85,7 +85,7 @@ func ConservativeRecurrenceBoundsOf(times *ObjectTimes) RecurrenceBounds {
 		skipped := func() (localTimeGaps, bool) {
 			return seriesLocalTimeGaps(times, component.dtstartKeyPart, component.dtstartValue)
 		}
-		until, known := boundedRecurrenceUntil(*component.dtstart, component.dtend, component.duration, component.allDay, component.rrule, component.dtstartWall, skipped)
+		until, known := boundedRecurrenceUntil(*component.dtstart, component.longestInstance(), component.allDay, component.rrule, component.dtstartWall, skipped)
 		if !known {
 			bounds.UntilUnknown = true
 			continue
@@ -141,12 +141,14 @@ func setMaximumTime(target **time.Time, value time.Time) {
 
 type recurringComponent struct {
 	dtstart            *time.Time
+	dtstartClock       LocalClock
 	dtstartWall        wallClockResolver
 	dtstartKeyPart     string
 	dtstartValue       string
 	dtend              *time.Time
-	duration           *time.Duration
+	duration           *Duration
 	recurrenceID       *time.Time
+	recurrenceIDClock  LocalClock
 	dtstartSeen        bool
 	dtendSeen          bool
 	durationSeen       bool
@@ -194,18 +196,18 @@ func (c recurringComponent) recurrenceStarts() []time.Time {
 // DURATION. It is nil where neither ends the instance, as an override taking
 // its series' length.
 func (c recurringComponent) instanceUntil() *time.Time {
-	start := c.dtstart
+	start, clock := c.dtstart, c.dtstartClock
 	if start == nil {
-		start = c.recurrenceID
+		start, clock = c.recurrenceID, c.recurrenceIDClock
 	}
 	if start == nil {
 		return nil
 	}
 	if c.dtend == nil {
-		if c.duration == nil || *c.duration <= 0 {
+		if c.duration == nil {
 			return nil
 		}
-		until := start.Add(*c.duration)
+		until := c.duration.After(*start, clock)
 		if c.allDay {
 			// EventEnd reads it in the whole days it reaches into.
 			until = start.AddDate(0, 0, DurationDays(*c.duration))
@@ -271,7 +273,7 @@ func readRecurringComponent(times *ObjectTimes, parsed Component) recurringCompo
 			}
 			current.dtstartSeen = true
 			if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
-				current.dtstart = timePointer(parsed)
+				current.dtstart, current.dtstartClock = timePointer(parsed), times.LocalClock(keyPart, value)
 				current.dtstartWall = dtstartWallClock(keyPart, value, times.ResolvePropertyTime)
 				current.dtstartKeyPart, current.dtstartValue = keyPart, value
 				current.allDay = len(value) == len("20060102") || PropertyParamEquals(keyPart, "VALUE", "DATE")
@@ -291,7 +293,7 @@ func readRecurringComponent(times *ObjectTimes, parsed Component) recurringCompo
 				continue
 			}
 			current.durationSeen = true
-			if duration, ok := ParseDuration(value); ok && duration > 0 {
+			if duration, ok := ParseDuration(value); ok && duration.Sign() > 0 {
 				current.duration = &duration
 			}
 		case "RECURRENCE-ID":
@@ -302,7 +304,7 @@ func readRecurringComponent(times *ObjectTimes, parsed Component) recurringCompo
 			}
 			current.recurrenceIDSeen = true
 			if parsed, ok := times.ResolvePropertyTime(keyPart, value); ok {
-				current.recurrenceID = timePointer(parsed)
+				current.recurrenceID, current.recurrenceIDClock = timePointer(parsed), times.LocalClock(keyPart, value)
 				current.rangeThisAndFuture = PropertyParamEquals(keyPart, "RANGE", "THISANDFUTURE")
 			} else {
 				current.unsafeStart = true
@@ -370,35 +372,36 @@ func timePointer(value time.Time) *time.Time {
 const recurrenceBoundPad = 24 * time.Hour
 const recurrenceBoundDefaultDuration = time.Hour
 
+// longestInstance bounds how long any instance of the series c lasts, wherever
+// its nominal days fall.
+func (c recurringComponent) longestInstance() time.Duration {
+	if c.dtend != nil {
+		if length := c.dtend.Sub(*c.dtstart); length > 0 {
+			return length
+		}
+	}
+	switch {
+	case c.duration != nil && c.allDay:
+		// EventEnd reads it in the whole days it reaches into.
+		return Duration{Days: DurationDays(*c.duration)}.At24Hours()
+	case c.duration != nil:
+		return c.duration.LongestOn(c.dtstartClock)
+	case c.allDay:
+		return 24 * time.Hour
+	default:
+		return recurrenceBoundDefaultDuration
+	}
+}
+
 // boundedRecurrenceUntil bounds the end of the last instance of the recurrence
-// set a DTSTART and rule describe.
+// set a DTSTART and rule describe, none of which lasts longer than duration.
 // skipped lists the local times the series' zone skips. A candidate on one of
 // them is still counted, read at the offset before the gap (RFC 5545 §3.3.5),
 // but where its reading repeats the instant of the candidate that follows it,
 // the two collapse into one instance (§3.8.5.3): extendPastSkippedLocalTimes
 // bounds how much further that can carry the COUNT-th instance. skipped
 // reports false when the zone's definition cannot say.
-func boundedRecurrenceUntil(dtstart time.Time, dtend *time.Time, durationProperty *time.Duration, allDay bool, rrule string, dtstartWall wallClockResolver, skipped func() (localTimeGaps, bool)) (*time.Time, bool) {
-	duration := recurrenceBoundDefaultDuration
-	durationResolved := false
-	if dtend != nil {
-		if candidate := dtend.Sub(dtstart); candidate > 0 {
-			duration = candidate
-			durationResolved = true
-		}
-	}
-	if !durationResolved {
-		if durationProperty != nil && *durationProperty > 0 {
-			duration = *durationProperty
-			if allDay {
-				// EventEnd reads it in the whole days it reaches into.
-				duration = time.Duration(DurationDays(duration)) * 24 * time.Hour
-			}
-		} else if allDay {
-			duration = 24 * time.Hour
-		}
-	}
-
+func boundedRecurrenceUntil(dtstart time.Time, duration time.Duration, allDay bool, rrule string, dtstartWall wallClockResolver, skipped func() (localTimeGaps, bool)) (*time.Time, bool) {
 	rule, ok := parseRecurrenceRule(rrule, dtstart.Location(), nil, dtstartWall)
 	if !ok {
 		return nil, false
@@ -442,7 +445,7 @@ func boundedRecurrenceUntil(dtstart time.Time, dtend *time.Time, durationPropert
 			return nil, false
 		}
 	}
-	until := lastStart.Add(duration + recurrenceBoundPad)
+	until := lastStart.Add(duration).Add(recurrenceBoundPad)
 	return &until, true
 }
 
@@ -627,6 +630,26 @@ func (z tzidDefinition) instant(wall time.Time) time.Time {
 		return WallClockIn(host, wall).UTC()
 	}
 	return wall
+}
+
+// definitionClock is the clock of the zone a tzidDefinition places wall clocks
+// in.
+type definitionClock struct{ zone tzidDefinition }
+
+func (c definitionClock) Instant(wall time.Time) time.Time { return c.zone.instant(wall) }
+
+func (c definitionClock) WallClock(instant time.Time) time.Time {
+	if offset, ok := c.zone.observances.OffsetAtInstant(instant, c.zone.onsets); ok {
+		return instant.Add(offset).UTC()
+	}
+	host := c.zone.host
+	if host == nil {
+		host, _ = HostLocation(c.zone.tzid)
+	}
+	if host != nil {
+		return WallFields(instant.In(host))
+	}
+	return instant.UTC()
 }
 
 // hostLocalTimeGaps lists the gaps of a zone the host defines.

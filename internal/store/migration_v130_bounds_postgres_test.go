@@ -208,6 +208,25 @@ func singleInstanceBoundsCases() (widened, untouched []boundsCase) {
 	return widened, untouched
 }
 
+// writesDuration reports whether c's body carries a DURATION, whose stored end
+// each run of the upgrade moves a day later.
+func (c boundsCase) writesDuration() bool {
+	return strings.Contains(strings.ToUpper(strings.Join(icalpkg.UnfoldLines(c.body), "\n")), "DURATION")
+}
+
+// endAfterRuns is the end of c's bounds once the upgrade has run runs times.
+func (c boundsCase) endAfterRuns(t *testing.T, runs int) string {
+	t.Helper()
+	if c.wantEnd == "" || c.wantEnd == sentinelUntil || !c.writesDuration() {
+		return c.wantEnd
+	}
+	end, err := time.Parse(time.RFC3339, c.wantEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return end.Add(time.Duration(runs) * 24 * time.Hour).Format(time.RFC3339)
+}
+
 // seedBoundsCase stores c in calendarID the way v1.2.0 stored it: the master's
 // columns as a write reads them, and the bounds the release computed.
 func seedBoundsCase(t *testing.T, pool *sql.DB, calendarID int64, c boundsCase) {
@@ -257,11 +276,13 @@ func storedBounds(t *testing.T, pool *sql.DB) map[string][3]string {
 // of the recurring objects holding a task placed by its DUE alone, to
 // bounds holding every bound a write of the same body now stores, so a range
 // on the master's date finds each of them. Every other event keeps its bounds,
-// so a completed series stays out of a range long after it, and no event's
+// so a completed series stays out of a range long after it, except that each
+// one carrying a DURATION then has its end moved a day later. No event's
 // last_modified moves: the object did not change, so a client syncing by token
 // is told of nothing, while the CTag of the calendar holding the widened events
-// moves once and a calendar without any keeps its CTag and token. Applying the
-// file again changes nothing.
+// moves once for each repair and a calendar without any keeps its CTag and
+// token. Applying the file again moves the ends of the DURATIONs once more and
+// changes nothing else.
 //
 // The property names are matched whatever the collation of raw_ical: the
 // database's, "C", a Turkish one, whose case mapping of I differs, and a
@@ -306,6 +327,9 @@ func testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t *testing.T, 
 	}
 	for _, c := range untouched {
 		seedBoundsCase(t, pool, repairedID, c)
+		if c.writesDuration() {
+			continue
+		}
 		c.uid = "elsewhere-" + c.uid
 		seedBoundsCase(t, pool, untouchedID, c)
 	}
@@ -333,8 +357,8 @@ func testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t *testing.T, 
 
 		for _, c := range append(append([]boundsCase{}, widened...), untouched...) {
 			got := after[c.uid]
-			if got[0] != c.wantStart || got[1] != c.wantEnd {
-				t.Errorf("run %d: %s bounds = [%s, %s], want [%s, %s]", run, c.uid, got[0], got[1], c.wantStart, c.wantEnd)
+			if wantEnd := c.endAfterRuns(t, run); got[0] != c.wantStart || got[1] != wantEnd {
+				t.Errorf("run %d: %s bounds = [%s, %s], want [%s, %s]", run, c.uid, got[0], got[1], c.wantStart, wantEnd)
 			}
 		}
 		for uid, before := range beforeBounds {
@@ -347,18 +371,14 @@ func testV130MigrationWidensTheBoundsOfASingleEventWithAnOverride(t *testing.T, 
 		}
 
 		repaired, untouchedCalendar := collection(repairedID), collection(untouchedID)
-		wantMoves := int64(1)
-		if run == 2 {
-			wantMoves = 0
-		}
+		// One move for the single instances, which the second run finds
+		// widened, and one for the DURATIONs.
+		wantMoves := int64(3 - run)
 		if moves := repaired.ctag - beforeRepaired.ctag; moves != wantMoves {
 			t.Errorf("run %d: the repaired calendar's CTag moved %d times, want %d", run, moves, wantMoves)
 		}
-		if wantMoves == 1 && !repaired.syncToken.After(beforeRepaired.syncToken) {
+		if !repaired.syncToken.After(beforeRepaired.syncToken) {
 			t.Errorf("run %d: the repaired calendar's sync token stayed at %s", run, repaired.syncToken)
-		}
-		if wantMoves == 0 && !repaired.syncToken.Equal(beforeRepaired.syncToken) {
-			t.Errorf("run %d: the repaired calendar's sync token moved from %s to %s", run, beforeRepaired.syncToken, repaired.syncToken)
 		}
 		if repaired.lastMember.After(repaired.syncToken) {
 			t.Errorf("run %d: a member is stamped %s, after the sync token %s", run, repaired.lastMember, repaired.syncToken)
@@ -382,7 +402,7 @@ WHERE NOT t.tgisinternal
 	}
 
 	// Every widened row holds exactly the bounds a write of its body stores
-	// now, and every row at least those.
+	// now, its end moved as a DURATION's is, and every row at least those.
 	after := storedBounds(t, pool)
 	isWidened := map[string]bool{}
 	for _, c := range widened {
@@ -402,7 +422,7 @@ WHERE NOT t.tgisinternal
 		if start.After(*writeStart) || until.Before(*writeUntil) {
 			t.Errorf("%s: stored bounds [%s, %s] do not hold the bounds a write stores, [%s, %s]", c.uid, start, until, writeStart.UTC(), writeUntil.UTC())
 		}
-		if isWidened[c.uid] && (!start.Equal(*writeStart) || !until.Equal(*writeUntil)) {
+		if isWidened[c.uid] && (!start.Equal(*writeStart) || !until.Equal(*writeUntil) && !c.writesDuration()) {
 			t.Errorf("%s: widened to [%s, %s], a write stores [%s, %s]", c.uid, start, until, writeStart.UTC(), writeUntil.UTC())
 		}
 	}

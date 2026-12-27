@@ -41,7 +41,7 @@ func sparseRecurrenceObject(tzid, dtstart, rrule string) (string, time.Time) {
 
 func sparseRecurrenceDigest(t testing.TB, tzid, dtstart, rrule string) string {
 	raw, start := sparseRecurrenceObject(tzid, dtstart, rrule)
-	periods, err := RecurringBusyPeriods(raw, start, time.Hour, start, start.AddDate(60, 0, 0), math.MaxInt32, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, start, ExactDuration(time.Hour), start, start.AddDate(60, 0, 0), math.MaxInt32, nil, nil)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d %v\n", len(periods), err)
 	for _, period := range periods {
@@ -93,7 +93,7 @@ func BenchmarkSparseHourlyRecurrence(b *testing.B) {
 	raw, start := sparseRecurrenceObject("", "20260105T030000", "FREQ=HOURLY;BYHOUR=3")
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := RecurringBusyPeriods(raw, start, time.Hour, start, start.AddDate(60, 0, 0), math.MaxInt32, nil, nil); err != nil {
+		if _, err := RecurringBusyPeriods(raw, start, ExactDuration(time.Hour), start, start.AddDate(60, 0, 0), math.MaxInt32, nil, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

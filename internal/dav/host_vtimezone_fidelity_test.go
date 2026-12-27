@@ -260,7 +260,7 @@ func seriesStarts(t *testing.T, body string) []time.Time {
 		t.Fatal("DTSTART does not resolve")
 	}
 	var starts []time.Time
-	err = ical.VisitRecurrenceInstances(body, "VEVENT", dtstart.instant, time.Hour, dtstart.instant, maxDate, 1<<20,
+	err = ical.VisitRecurrenceInstances(body, "VEVENT", dtstart.instant, ical.ExactDuration(time.Hour), dtstart.instant, maxDate, 1<<20,
 		m, func(instance ical.RecurrenceInstance) bool {
 			starts = append(starts, instance.Start)
 			return false

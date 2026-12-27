@@ -42,17 +42,17 @@ func TestParseDateTime(t *testing.T) {
 func TestParseDuration(t *testing.T) {
 	tests := []struct {
 		input string
-		want  time.Duration
+		want  Duration
 		ok    bool
 	}{
-		{"PT1H", time.Hour, true},
-		{"P1D", 24 * time.Hour, true},
-		{"P1W", 7 * 24 * time.Hour, true},
-		{"PT1H30M", 90 * time.Minute, true},
-		{"-PT15M", -15 * time.Minute, true},
-		{"P", 0, false},
-		{"1H", 0, false},
-		{"PT1M2", 0, false},
+		{"PT1H", Duration{Time: time.Hour}, true},
+		{"P1D", Duration{Days: 1}, true},
+		{"P1W", Duration{Days: 7}, true},
+		{"PT1H30M", Duration{Time: 90 * time.Minute}, true},
+		{"-PT15M", Duration{Time: -15 * time.Minute}, true},
+		{"P", Duration{}, false},
+		{"1H", Duration{}, false},
+		{"PT1M2", Duration{}, false},
 	}
 	for _, tt := range tests {
 		got, ok := ParseDuration(tt.input)
@@ -255,7 +255,7 @@ func TestRecurringBusyPeriodsExpandsWeeklyRuleWithExdate(t *testing.T) {
 	rangeStart := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	rangeEnd := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
 
-	periods := requireRecurrenceResult[BusyPeriod](t)(RecurringBusyPeriods(recurringEvent, dtstart, time.Hour, rangeStart, rangeEnd, 1000, nil, nil))
+	periods := requireRecurrenceResult[BusyPeriod](t)(RecurringBusyPeriods(recurringEvent, dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, 1000, nil, nil))
 
 	// Mondays Jan 6, 13, 27 (Jan 20 excluded by EXDATE).
 	want := []time.Time{
@@ -295,7 +295,7 @@ func TestRecurringBusyPeriodsAppliesOverride(t *testing.T) {
 	rangeStart := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	rangeEnd := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
 
-	periods := requireRecurrenceResult[BusyPeriod](t)(RecurringBusyPeriods(raw, dtstart, time.Hour, rangeStart, rangeEnd, 1000, nil, nil))
+	periods := requireRecurrenceResult[BusyPeriod](t)(RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, 1000, nil, nil))
 
 	overridden := time.Date(2025, 1, 13, 15, 0, 0, 0, time.UTC)
 	foundOverride := false
@@ -671,7 +671,7 @@ func TestRecurrenceSlotsExposeOverridePrecedence(t *testing.T) {
 		"END:VEVENT\r\n" +
 		"END:VCALENDAR\r\n"
 	dtstart := time.Date(2025, 1, 6, 10, 0, 0, 0, time.UTC)
-	slots := requireRecurrenceResult[RecurrenceSlot](t)(RecurrenceSlots(raw, "VEVENT", dtstart, time.Hour,
+	slots := requireRecurrenceResult[RecurrenceSlot](t)(RecurrenceSlots(raw, "VEVENT", dtstart, ExactDuration(time.Hour),
 		time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
 		time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC), 1000, nil, nil))
 	if len(slots) != 4 {
@@ -1089,7 +1089,7 @@ func TestFinishSparseRecurrenceFailsClosedWhenADayIsOverBudget(t *testing.T) {
 // reads them: a budget error keeps what was collected, any other error none.
 func collectRecurrenceInstances(raw, componentName string, dtstart time.Time, duration time.Duration, rangeStart, rangeEnd time.Time, maxInstances int, resolve RecurrenceTimeResolver) ([]RecurrenceInstance, error) {
 	var instances []RecurrenceInstance
-	err := VisitRecurrenceInstances(raw, componentName, dtstart, duration, rangeStart, rangeEnd, maxInstances, resolve, func(instance RecurrenceInstance) bool {
+	err := VisitRecurrenceInstances(raw, componentName, dtstart, ExactDuration(duration), rangeStart, rangeEnd, maxInstances, resolve, func(instance RecurrenceInstance) bool {
 		instances = append(instances, instance)
 		return false
 	})
@@ -1127,7 +1127,7 @@ func TestSparseRecurrenceReadsPreserveCountAndExceptions(t *testing.T) {
 			t.Run(freq+"/"+test.name, func(t *testing.T) {
 				raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:sparse\r\nDTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\nRRULE:FREQ=" + freq + ";BYMONTH=1;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0;BYSECOND=0;COUNT=2\r\n" + test.extra + "END:VEVENT\r\n" + test.override + "END:VCALENDAR\r\n"
 				from := time.Date(test.year, 1, 1, test.hour, 0, 0, 0, time.UTC)
-				periods, err := RecurringBusyPeriods(raw, start, time.Hour, from, from.Add(time.Hour), 1000, nil, nil)
+				periods, err := RecurringBusyPeriods(raw, start, ExactDuration(time.Hour), from, from.Add(time.Hour), 1000, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1224,7 +1224,7 @@ func TestRecurringBusyPeriodsTerminatesForAFinishedSubDailyRule(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
+		periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 		done <- result{periods: periods, err: err}
 	}()
 	select {
@@ -1351,7 +1351,7 @@ func TestUnreachableBySetPosIsAnsweredWithoutScanning(t *testing.T) {
 			// the periods would draw on it from its first candidate.
 			pool := NewRequestWork(nil, 0)
 			started = time.Now()
-			periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, rangeEnd, MaxRecurrenceInstances, nil, pool)
+			periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, rangeEnd, MaxRecurrenceInstances, nil, pool)
 			if elapsed := time.Since(started); elapsed > limit {
 				t.Errorf("RecurringBusyPeriods took %v, want at most %v", elapsed, limit)
 			}
@@ -1374,7 +1374,7 @@ func TestUnreachableBySetPosIsAnsweredWithoutScanning(t *testing.T) {
 	t.Run("reachable control", func(t *testing.T) {
 		pool := NewRequestWork(nil, 0)
 		raw := recurringTestComponent("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;COUNT=999;BYSETPOS=23")
-		RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, rangeEnd, MaxRecurrenceInstances, nil, pool)
+		RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, rangeEnd, MaxRecurrenceInstances, nil, pool)
 		if !pool.Exhausted() {
 			t.Error("a reachable BYSETPOS left an empty pool unexhausted, so the guard above cannot tell a scan from an answer read off the rule")
 		}
@@ -1469,7 +1469,7 @@ func TestNeverMatchingRuleIsAnsweredWithinOneCalendarCycle(t *testing.T) {
 			})
 			t.Run("free-busy", func(t *testing.T) {
 				finishesWithin(t, budget, func() string {
-					periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, dtstart.AddDate(100, 0, 0), MaxRecurrenceInstances, nil, nil)
+					periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, dtstart.AddDate(100, 0, 0), MaxRecurrenceInstances, nil, nil)
 					if err != nil || len(periods) != 1 || !periods[0].Start.Equal(dtstart) {
 						return fmt.Sprintf("RecurringBusyPeriods() = (%v, %v), want the DTSTART alone", periods, err)
 					}
@@ -1580,7 +1580,7 @@ func TestRecurrenceWorkIsBoundedAcrossPeriods(t *testing.T) {
 	})
 	t.Run("expansion", func(t *testing.T) {
 		finishesWithin(t, budget, func() string {
-			_, err := RecurringBusyPeriods(raw, dtstart, time.Hour, farAhead, farAhead.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
+			_, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), farAhead, farAhead.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
 			if !errors.Is(err, ErrRecurrenceScanLimit) {
 				return fmt.Sprintf("RecurringBusyPeriods() err = %v, want ErrRecurrenceScanLimit", err)
 			}
@@ -1647,7 +1647,7 @@ func TestReachableBySetPosStillSelects(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			periods, err := RecurringBusyPeriods(recurringTestComponent(tt.rrule), dtstart, time.Hour,
+			periods, err := RecurringBusyPeriods(recurringTestComponent(tt.rrule), dtstart, ExactDuration(time.Hour),
 				dtstart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 			if err != nil {
 				t.Fatalf("RecurringBusyPeriods() err = %v", err)
@@ -1681,7 +1681,7 @@ func TestRecurringBusyPeriodsCoversTheWholeRequestedRange(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			rangeEnd := dtstart.AddDate(tt.years, 0, 0)
-			periods, err := RecurringBusyPeriods(recurringTestComponent(tt.rrule), dtstart, time.Hour,
+			periods, err := RecurringBusyPeriods(recurringTestComponent(tt.rrule), dtstart, ExactDuration(time.Hour),
 				dtstart, rangeEnd, 50_000, nil, nil)
 			if err != nil {
 				t.Fatalf("RecurringBusyPeriods() err = %v", err)
@@ -1698,7 +1698,7 @@ func TestRecurringBusyPeriodsCoversTheWholeRequestedRange(t *testing.T) {
 // the caller decides whether a partial set answers its question.
 func TestRecurringBusyPeriodsReturnsThePeriodsCollectedBeforeTheBudgetRanOut(t *testing.T) {
 	dtstart := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
-	periods, err := RecurringBusyPeriods(recurringTestComponent("FREQ=DAILY"), dtstart, time.Hour,
+	periods, err := RecurringBusyPeriods(recurringTestComponent("FREQ=DAILY"), dtstart, ExactDuration(time.Hour),
 		dtstart, dtstart.AddDate(3, 0, 0), 10, nil, nil)
 	if !errors.Is(err, ErrRecurrenceExpansionLimit) {
 		t.Fatalf("err = %v, want ErrRecurrenceExpansionLimit", err)
@@ -1718,7 +1718,7 @@ func TestRecurringBusyPeriodsReturnsThePeriodsCollectedBeforeTheBudgetRanOut(t *
 func TestRecurrenceExpansionDistinguishesScanFromOutputExhaustion(t *testing.T) {
 	dtstart := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	_, err := RecurringBusyPeriods(recurringTestComponent("FREQ=DAILY"), dtstart, time.Hour,
+	_, err := RecurringBusyPeriods(recurringTestComponent("FREQ=DAILY"), dtstart, ExactDuration(time.Hour),
 		dtstart, dtstart.AddDate(1, 0, 0), 10, nil, nil)
 	if !errors.Is(err, ErrRecurrenceExpansionLimit) || errors.Is(err, ErrRecurrenceScanLimit) {
 		t.Fatalf("output budget exhaustion err = %v, want ErrRecurrenceExpansionLimit alone", err)
@@ -1726,7 +1726,7 @@ func TestRecurrenceExpansionDistinguishesScanFromOutputExhaustion(t *testing.T) 
 
 	dense := "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=" + enumeratedInts(24) +
 		";BYMINUTE=" + enumeratedInts(60) + ";BYSECOND=" + enumeratedInts(60) + ";BYSETPOS=-1"
-	_, err = RecurringBusyPeriods(recurringTestComponent(dense), dtstart, time.Second,
+	_, err = RecurringBusyPeriods(recurringTestComponent(dense), dtstart, ExactDuration(time.Second),
 		dtstart, dtstart.AddDate(1, 0, 0), 10_000_000, nil, nil)
 	if !errors.Is(err, ErrRecurrenceScanLimit) {
 		t.Fatalf("scan work exhaustion err = %v, want ErrRecurrenceScanLimit", err)
@@ -1806,7 +1806,7 @@ func TestContentLinesSplitAtTheFirstColonOutsideQuotes(t *testing.T) {
 		return ParsePropertyDateTimeLocal(keyPart, value)
 	})
 	start := time.Date(2024, 1, 8, 9, 0, 0, 0, eastern)
-	periods, err := RecurringBusyPeriods(raw, start, time.Hour, start.AddDate(0, 0, -1), start.AddDate(0, 0, 7), MaxRecurrenceInstances, resolve, nil)
+	periods, err := RecurringBusyPeriods(raw, start, ExactDuration(time.Hour), start.AddDate(0, 0, -1), start.AddDate(0, 0, 7), MaxRecurrenceInstances, resolve, nil)
 	if err != nil {
 		t.Fatalf("RecurringBusyPeriods() err = %v", err)
 	}
@@ -1868,7 +1868,7 @@ func TestRecurringBusyPeriodsScalesWithManyExDates(t *testing.T) {
 	dtstart := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	expand := func(t *testing.T, raw string, n int) []BusyPeriod {
 		t.Helper()
-		periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, dtstart.AddDate(0, 0, n), n, nil, nil)
+		periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, dtstart.AddDate(0, 0, n), n, nil, nil)
 		if err != nil {
 			t.Fatalf("RecurringBusyPeriods() err = %v", err)
 		}
@@ -1966,7 +1966,7 @@ func cancelledOverridesWithGoverningShift(n int) string {
 func busyPeriodsOverDays(t *testing.T, raw string, days int) []BusyPeriod {
 	t.Helper()
 	dtstart := time.Date(1900, 1, 1, 9, 0, 0, 0, time.UTC)
-	periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, dtstart.AddDate(0, 0, days), 4*days, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, dtstart.AddDate(0, 0, days), 4*days, nil, nil)
 	if err != nil {
 		t.Fatalf("RecurringBusyPeriods() err = %v", err)
 	}
@@ -2051,7 +2051,7 @@ func TestRecurrenceSetKeepsADTStartAfterUntil(t *testing.T) {
 		t.Run(rrule, func(t *testing.T) {
 			raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:late\r\nDTSTART:20240101T090000Z\r\n" +
 				"RRULE:" + rrule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-			periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart.AddDate(-1, 0, 0), dtstart.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
+			periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart.AddDate(-1, 0, 0), dtstart.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
 			if err != nil {
 				t.Fatalf("RecurringBusyPeriods() err = %v", err)
 			}
@@ -2075,7 +2075,7 @@ func TestRecurrenceSetCollectsTheDTStartBeforeAScanLimit(t *testing.T) {
 	dtstart := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	dense := "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=" + enumeratedInts(24) +
 		";BYMINUTE=" + enumeratedInts(60) + ";BYSECOND=" + enumeratedInts(60) + ";BYSETPOS=-1"
-	periods, err := RecurringBusyPeriods(recurringTestComponent(dense), dtstart, time.Second,
+	periods, err := RecurringBusyPeriods(recurringTestComponent(dense), dtstart, ExactDuration(time.Second),
 		dtstart, dtstart.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
 	if !errors.Is(err, ErrRecurrenceScanLimit) {
 		t.Fatalf("err = %v, want ErrRecurrenceScanLimit", err)
@@ -2142,7 +2142,7 @@ func TestRecurrenceSetIncludesAnUnsynchronizedDTStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:unsynchronized\r\n" +
 				"DTSTART:20240101T090000Z\r\nRRULE:" + tt.rrule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-			periods, err := RecurringBusyPeriods(raw, day(1, 1), time.Hour, day(1, 1), day(3, 20), MaxRecurrenceInstances, nil, nil)
+			periods, err := RecurringBusyPeriods(raw, day(1, 1), ExactDuration(time.Hour), day(1, 1), day(3, 20), MaxRecurrenceInstances, nil, nil)
 			if err != nil {
 				t.Fatalf("RecurringBusyPeriods() err = %v", err)
 			}
@@ -2173,7 +2173,7 @@ func TestRecurrenceSetExceedsLimitCountsAnUnsynchronizedDTStartOnce(t *testing.T
 		t.Fatalf("RecurrenceSetExceedsLimit() = %t, %t, want false, true", exceeds, valid)
 	}
 	dtstart := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
-	periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, dtstart.AddDate(5, 0, 0), MaxRecurrenceInstances, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, dtstart.AddDate(5, 0, 0), MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatalf("RecurringBusyPeriods() err = %v", err)
 	}
@@ -2189,7 +2189,7 @@ func TestRecurringBusyPeriodsAppliesExDates(t *testing.T) {
 		"DTSTART:20240101T090000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\n" +
 		"EXDATE:20240102T090000Z,20240104T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	dtstart := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
-	periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, dtstart.AddDate(0, 1, 0), MaxRecurrenceInstances, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, dtstart.AddDate(0, 1, 0), MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatalf("RecurringBusyPeriods() err = %v", err)
 	}
@@ -2229,7 +2229,7 @@ func TestSparseCalendarRulesStillGenerateTheirRareDays(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			periods, err := RecurringBusyPeriods(recurringTestComponent(tt.rrule), dtstart, time.Hour,
+			periods, err := RecurringBusyPeriods(recurringTestComponent(tt.rrule), dtstart, ExactDuration(time.Hour),
 				dtstart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 			if err != nil {
 				t.Fatalf("RecurringBusyPeriods() err = %v", err)
@@ -2322,7 +2322,7 @@ func TestThisAndFutureOverrideMovesInstancesCenturiesAway(t *testing.T) {
 		"DTSTART:20220601T130000Z\r\nDTEND:20220601T140000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	dtstart := time.Date(1700, 6, 1, 13, 0, 0, 0, time.UTC)
 	rangeStart := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, rangeStart, rangeStart.AddDate(10, 0, 0), MaxRecurrenceInstances, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), rangeStart, rangeStart.AddDate(10, 0, 0), MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatalf("RecurringBusyPeriods() err = %v", err)
 	}
@@ -2944,7 +2944,7 @@ func TestWeekNumberedSeriesNearNewYearAgreesWithADayByDayWalk(t *testing.T) {
 						if got := expanded(t, event(dtstart, rrule), dtstart, dtstart.AddDate(-1, 0, 0), last.AddDate(1, 0, 0)); !slices.EqualFunc(got, want, time.Time.Equal) {
 							t.Errorf("%s: expansion = %v, want %v", rrule, got, want)
 						}
-						periods, err := RecurringBusyPeriods(event(dtstart, rrule), dtstart, time.Hour, dtstart.AddDate(-1, 0, 0), last.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
+						periods, err := RecurringBusyPeriods(event(dtstart, rrule), dtstart, ExactDuration(time.Hour), dtstart.AddDate(-1, 0, 0), last.AddDate(1, 0, 0), MaxRecurrenceInstances, nil, nil)
 						if err != nil {
 							t.Fatalf("%s: RecurringBusyPeriods() err = %v", rrule, err)
 						}
@@ -3036,7 +3036,7 @@ func TestVisitRecurrenceInstancesStopsWhenAsked(t *testing.T) {
 	rangeEnd := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	visited := 0
-	err := VisitRecurrenceInstances(raw, "VEVENT", dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, func(RecurrenceInstance) bool {
+	err := VisitRecurrenceInstances(raw, "VEVENT", dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, func(RecurrenceInstance) bool {
 		visited++
 		return visited == 3
 	})
@@ -3050,7 +3050,7 @@ func TestVisitRecurrenceInstancesStopsWhenAsked(t *testing.T) {
 	// A visitor that never stops sees every instance the budget admits, and
 	// then the budget error the range runs into.
 	visited = 0
-	err = VisitRecurrenceInstances(raw, "VEVENT", dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, func(RecurrenceInstance) bool {
+	err = VisitRecurrenceInstances(raw, "VEVENT", dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, func(RecurrenceInstance) bool {
 		visited++
 		return false
 	})
