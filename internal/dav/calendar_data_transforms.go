@@ -326,21 +326,28 @@ func (m calendarTimeRangeMatcher) renderedStart(start icalProperty) (time.Time, 
 	return instant, m.LocalClock(""), ok
 }
 
-// renderedLength is how far after start, a DATE-TIME as expanded output writes
-// it, the end of an occurrence lasting elapsed is written, on the scale
-// addDurationToRenderedProperty moves it: elapsed beside one in UTC, and beside
-// a floating one the local time length counts to, or, where its days were
-// counted in another zone, the local time that end falls on.
-func renderedLength(m calendarTimeRangeMatcher, start icalProperty, length ical.Duration, elapsed time.Duration) time.Duration {
-	if strings.HasSuffix(strings.TrimSpace(start.value), "Z") {
-		return elapsed
+// floatingNominalEnd is end, a DTEND or DUE, given the value that ends an
+// occurrence elapsed after start, a floating DATE-TIME as expanded output
+// writes it, where length, which counts days, reaches: its hours are elapsed
+// time, and its days may have been counted in another zone, so it is written
+// as the local time the end falls on. One in the second pass of a time the zone
+// repeats, which no floating value names, is given as a DURATION instead. ok is
+// false beside a start in UTC and for a length without days.
+func floatingNominalEnd(m calendarTimeRangeMatcher, end, start icalProperty, length ical.Duration, elapsed time.Duration) (icalProperty, bool) {
+	if length.Days <= 0 || strings.HasSuffix(strings.TrimSpace(start.value), "Z") {
+		return icalProperty{}, false
 	}
-	if length.Days != 0 && !readsAsElapsed(m, start, length, elapsed) {
-		if placed, clock, ok := m.renderedStart(start); ok {
-			return clock.WallClock(placed.Add(elapsed)).Sub(clock.WallClock(placed))
-		}
+	placed, clock, ok := m.renderedStart(start)
+	if !ok {
+		return icalProperty{}, false
 	}
-	return length.At24Hours()
+	ends := placed.Add(elapsed)
+	wall := clock.WallClock(ends)
+	if !clock.Instant(wall).Equal(ends) {
+		return icalProperty{name: "DURATION", keyPart: "DURATION", value: exactDurationValue(elapsed)}, true
+	}
+	end.value = wall.Format(floatingDateTimeLayout)
+	return end, true
 }
 
 // exactDurationValue is length as a DURATION of elapsed time alone.
@@ -484,9 +491,13 @@ func writeInstanceEnd(m calendarTimeRangeMatcher, content, expanded *icalNode, s
 	for i, property := range expanded.properties {
 		switch property.name {
 		case "DTEND", "DUE":
+			if end, ok := floatingNominalEnd(m, property, placed, instance.length, instance.duration); ok {
+				expanded.properties[i] = end
+				return
+			}
 			delta := instance.duration - written.At24Hours()
 			if !strings.HasSuffix(strings.TrimSpace(property.value), "Z") {
-				delta = renderedLength(m, placed, instance.length, instance.duration) - written.At24Hours()
+				delta = instance.length.At24Hours() - written.At24Hours()
 			}
 			if end, ok := addDurationToRenderedProperty(property, delta); ok {
 				expanded.properties[i] = end
@@ -517,11 +528,12 @@ var endProperties = map[string]string{"VEVENT": "DTEND", "VTODO": "DUE"}
 // timedEndProperty is the DTEND or DUE, as name has it, that an expanded
 // occurrence starting at the DATE-TIME start, moved by shift, and writing no
 // end of its own is given, so it ends elapsed after it does: at that instant
-// beside a start written in UTC, and at the local time renderedLength gives
-// beside a floating one. One lasting no time is given none: RFC 5545 §3.8.2.2 requires
-// a DTEND to be later than its DTSTART, and §3.6.1 reads a DATE-TIME start
-// alone as that instant. ok is false when there is no end to write, or for a
-// start no zone places.
+// beside a start written in UTC, and beside a floating one as
+// floatingNominalEnd writes it, or, for a length without days, that much local
+// time later. One lasting no time is given none: RFC 5545 §3.8.2.2 requires a
+// DTEND to be later than its DTSTART, and §3.6.1 reads a DATE-TIME start alone
+// as that instant. ok is false when there is no end to write, or for a start no
+// zone places.
 func timedEndProperty(m calendarTimeRangeMatcher, name string, start icalProperty, shift instantShift, elapsed time.Duration, length ical.Duration) (icalProperty, bool) {
 	if length.Sign() <= 0 {
 		return icalProperty{}, false
@@ -530,13 +542,16 @@ func timedEndProperty(m calendarTimeRangeMatcher, name string, start icalPropert
 	if !ok {
 		return icalProperty{}, false
 	}
-	end, ok := addDurationToRenderedProperty(placed, renderedLength(m, placed, length, elapsed))
-	if !ok {
-		return icalProperty{}, false
-	}
+	end := placed
 	end.name = name
 	end.keyPart = end.name + propertyParameterPart(end.keyPart)
-	return end, true
+	if nominal, ok := floatingNominalEnd(m, end, placed, length, elapsed); ok {
+		return nominal, true
+	}
+	if !strings.HasSuffix(strings.TrimSpace(placed.value), "Z") {
+		elapsed = length.At24Hours()
+	}
+	return addDurationToRenderedProperty(end, elapsed)
 }
 
 // zeroDuration is the DURATION of an occurrence lasting no time, spelled as

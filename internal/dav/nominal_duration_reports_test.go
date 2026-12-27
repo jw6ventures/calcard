@@ -104,6 +104,73 @@ func TestReportsCountAFloatingEventsDaysInTheCollectionsZone(t *testing.T) {
 	}
 }
 
+// The hours of a floating length counting days are elapsed time as well, after
+// its days, wherever the instance has the length from. A floating DTEND names
+// only the first pass of a local time the zone repeats, so an end in the second
+// is stated otherwise.
+func TestReportsCountTheHoursOfAFloatingLengthAsElapsed(t *testing.T) {
+	chicago := chicagoVTimezoneObject()
+	for _, tt := range []struct{ name, start, length, end string }{
+		{"hours over the spring change", "20260307T013000", "P1DT2H", "20260308T093000Z"},
+		{"hours over the autumn change", "20261031T003000", "P1DT3H", "20261101T083000Z"},
+		{"into a repeated hour", "20261031T003000", "P1DT1H", "20261101T063000Z"},
+		{"into its second pass", "20261031T003000", "P1DT2H", "20261101T073000Z"},
+		{"onto a skipped time", "20260307T023000", "P1D", "20260308T083000Z"},
+	} {
+		period := "RDATE;VALUE=PERIOD:" + tt.start + "/" + tt.length
+		for master, properties := range map[string][]string{
+			"no end":     {"DTSTART:20260301T013000", period},
+			"a DTEND":    {"DTSTART:20260301T013000", "DTEND:20260301T023000", period},
+			"a DURATION": {"DTSTART:20260301T013000", "DURATION:PT1H", period},
+			"the same":   {"DTSTART:20260301T013000", "DURATION:" + tt.length, period},
+		} {
+			t.Run(tt.name+", in a series with "+master, func(t *testing.T) {
+				assertEndsAt(t, chicago, zeroLengthCalendar(nominalEvent(properties...)), tt.end)
+			})
+		}
+		t.Run(tt.name+", inherited by an override", func(t *testing.T) {
+			assertEndsAt(t, chicago, zeroLengthCalendar(
+				nominalEvent("DTSTART:20260225T013000", "DURATION:"+tt.length, "RRULE:FREQ=DAILY;COUNT=2"),
+				nominalEvent("RECURRENCE-ID:20260226T013000", "DTSTART:"+tt.start)), tt.end)
+		})
+	}
+}
+
+// However a series and one of its RDATE periods are each written, expansion
+// ends the period where its days, then its hours, reach on its own clock.
+func TestExpansionEndsEveryPeriodWhereItsLengthReaches(t *testing.T) {
+	chicago := chicagoVTimezoneObject()
+	zone := reportFloatingZone("", &chicago)
+	clocks := map[string]ical.LocalClock{"": newCalendarTimeRangeMatcher("", &icalNode{}, zone).LocalClock(""), "Z": ical.UTCClock}
+	for _, start := range []string{"DTSTART:20260201T120000", "DTSTART:20260201T120000Z", newYorkAt("DTSTART", "20260201T120000")} {
+		for _, length := range [][]string{nil, {"DURATION:PT1H"}, {"DURATION:P1D"}, {"DURATION:P1DT2H"}} {
+			for _, form := range []string{"", "Z", "America/New_York"} {
+				keyPart, suffix, clock := "RDATE;VALUE=PERIOD", form, clocks[form]
+				if clock == nil {
+					keyPart, suffix = keyPart+";TZID="+form, ""
+					clock = newCalendarTimeRangeMatcher("", &icalNode{}, floatingZone{}).LocalClock(form)
+				}
+				for _, day := range []time.Time{time.Date(2026, 3, 7, 0, 30, 0, 0, time.UTC), time.Date(2026, 10, 31, 0, 30, 0, 0, time.UTC)} {
+					for hour := range 6 {
+						for _, every := range []string{"P1D", "P1DT1H", "P1DT2H", "P1DT3H"} {
+							wall := day.Add(time.Duration(hour) * time.Hour)
+							period := keyPart + ":" + wall.Format(floatingDateTimeLayout) + suffix + "/" + every
+							duration, _ := ical.ParseDuration(every)
+							raw := zeroLengthCalendar(nominalEvent(append([]string{start, period}, length...)...))
+							// A floating start names only the first pass of a
+							// repeated time; none of these is in the second.
+							assertExpandedEnd(t, chicago, raw, duration.After(clock.Instant(wall), clock))
+							if t.Failed() {
+								t.Fatalf("for %s with %v and %s", start, length, period)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // An override writing no end takes the DURATION of its series, days and all,
 // and a RANGE=THISANDFUTURE one gives its own to every later instance.
 func TestOverridesCountADurationsDaysFromEachInstance(t *testing.T) {
