@@ -1,8 +1,6 @@
 # Shared by the test scripts. Needs docker, kind, kubectl and helm.
-set -euo pipefail
-HA="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$HA/../.." && pwd)"
-CLUSTER="${CLUSTER:-calcard-ha}"
+. "$(dirname "${BASH_SOURCE[0]}")/cluster.sh"
+bind_cluster
 SELECTOR='app.kubernetes.io/name=calcard,!app.kubernetes.io/component'
 
 now() { date -u +%H:%M:%S.%3N; }
@@ -28,7 +26,7 @@ deploy() { helm upgrade --install calcard "$REPO/deploy/helm/calcard" -f "$HA/va
 
 # reset [helm args]: an empty database and no app pods.
 reset() {
-  helm uninstall calcard --ignore-not-found >/dev/null 2>&1 || true
+  helm uninstall calcard --ignore-not-found >/dev/null
   wait_gone
   deploy --set replicaCount=0 "$@" >/dev/null
   # The chart cannot place PostgreSQL, and TEST-8 drains every worker; its data
@@ -66,3 +64,7 @@ sigkill_pod() { # pod: SIGKILL its process, as a crash or an OOM kill would
   pid=$(docker exec "$node" crictl inspect -o go-template --template '{{.info.pid}}' "$id")
   docker exec "$node" kill -9 "$pid"
 }
+# Not a proposed change, only a check of the cause of stalls and failures: keeps
+# a stopping pod's listener open until the ingress has dropped the endpoint.
+add_prestop() { kubectl patch deployment calcard --type strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"calcard","lifecycle":{"preStop":{"sleep":{"seconds":5}}}}]}}}}' >/dev/null; }
+remove_prestop() { kubectl patch deployment calcard --type json -p '[{"op":"remove","path":"/spec/template/spec/containers/0/lifecycle"}]' >/dev/null; }

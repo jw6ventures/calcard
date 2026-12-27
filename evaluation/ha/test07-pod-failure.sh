@@ -14,11 +14,9 @@ lose_two() {
 }
 for how in ${HOW:-delete sigkill}; do echo "== $how"; with_load 24 lose_two; done
 
-# Not a proposed change, only a check of the cause: the same graceful delete
-# with the listener kept open until the ingress has dropped the endpoint.
+# The same graceful delete with a preStop sleep.
 if [ -z "${HOW:-}" ] || [ "$HOW" = delete ]; then
-  kubectl patch deployment calcard --type strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"calcard","lifecycle":{"preStop":{"sleep":{"seconds":5}}}}]}}}}' >/dev/null
-  wait_ready; wait_ingress
+  add_prestop; wait_ready; wait_ingress
   how=delete; echo "== delete, with a 5s preStop sleep patched in"; with_load 24 lose_two
-  kubectl patch deployment calcard --type json -p '[{"op":"remove","path":"/spec/template/spec/containers/0/lifecycle"}]' >/dev/null; wait_ready
+  remove_prestop; wait_ready
 fi

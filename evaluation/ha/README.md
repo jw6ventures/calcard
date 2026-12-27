@@ -17,8 +17,15 @@ Needs docker, kind, kubectl, helm, git and openssl, and ports 80 and 443 free on
 evaluation/ha/setup.sh       # images, a kind cluster (one control plane, three workers), ingress-nginx, fixtures
 ```
 
-If docker runs on another machine, set `API_ADDRESS` to its IP address. Every
-script uses the current kubectl context. Run them one at a time: they share one release.
+If docker runs on another machine, set `API_ADDRESS` to its IP address. Run
+the scripts one at a time: they share one release.
+
+The scripts act only on the kind cluster named `calcard-ha` (`CLUSTER` changes
+the name). They ask kind for its credentials on every run, stop if it doesn't
+exist, and neither use nor change your kubeconfig or current context. To use
+kubectl yourself, pass `--kubeconfig evaluation/ha/.kubeconfig-calcard-ha`.
+`selftest.sh` checks this, and that a failed image build stops `setup.sh`,
+with stand-ins for docker, kind, kubectl and helm.
 
 | Test | Command |
 |---|---|
@@ -29,7 +36,7 @@ script uses the current kubectl context. Run them one at a time: they share one 
 | TEST-5 | `run-client.sh race -seconds 20` |
 | TEST-6 | `run-client.sh revoke` |
 | TEST-7 | `test07-pod-failure.sh` |
-| TEST-8 | `test08-drain-restart.sh`, and `test08b-node-loss.sh` for a node that vanishes undrained |
+| TEST-8 | `test08-drain-restart.sh` (repeat it: whether a drain loses requests varies from run to run; `PRESTOP=1` patches in a `preStop` sleep), and `test08b-node-loss.sh` for a node that vanishes undrained |
 | TEST-9 | `test09-upgrade-outage.sh` |
 | TEST-10 | `test10-limits.sh` |
 
