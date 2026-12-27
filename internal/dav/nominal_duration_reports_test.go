@@ -1,11 +1,14 @@
 package dav
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/calobject"
+	"github.com/jw6ventures/calcard/internal/ical"
+	"github.com/jw6ventures/calcard/internal/store"
 )
 
 // newYorkAt is a date-valued property written on New York's clock.
@@ -246,9 +249,8 @@ func TestAlarmsCountATriggersDaysOnTheAnchorsClock(t *testing.T) {
 	}
 }
 
-// A repeating alarm is followed firing by firing, so a REPEAT no range reaches
-// is answered without counting to it, and one that would take more firings than
-// the request may count is kept, as every answer cut short is.
+// A REPEAT no range reaches is answered as one that never gets there, and one
+// repeating for good fires years later all the same.
 func TestNominalAlarmRepeatsAreBounded(t *testing.T) {
 	raw := func(repeat string) string {
 		return zeroLengthCalendar(nominalEvent(append([]string{newYorkAt("DTSTART", "20260101T120000"), "DURATION:PT1H"},
@@ -259,6 +261,106 @@ func TestNominalAlarmRepeatsAreBounded(t *testing.T) {
 	}
 	if !assertComponentInRange(t, raw("999999999"), "VALARM", "20280101T170000Z", "20280101T170001Z", floatingZone{}) {
 		t.Error("an alarm repeating daily for good does not fire two years later")
+	}
+}
+
+// An alarm repeating by the day for good, on every instance of a daily series,
+// is placed near the range without following each firing up to it: a stored
+// event of a few hundred bytes otherwise costs a report minutes of CPU, or all
+// the work it may spend on the events after it.
+func TestNominalAlarmRepeatsOfASeriesAreAnsweredPromptly(t *testing.T) {
+	alarm := componentLines("VALARM", "ACTION:DISPLAY", "DESCRIPTION:x", "TRIGGER:PT0S", "REPEAT:999999999", "DURATION:P1D")
+	for rule, betweenFirings := range map[string]bool{
+		// A series with no end has more instances than are tried, and one only
+		// partly tried is kept.
+		"RRULE:FREQ=DAILY":            true,
+		"RRULE:FREQ=DAILY;COUNT=1000": false,
+	} {
+		t.Run(rule, func(t *testing.T) {
+			event := store.Event{UID: "instant", RawICAL: zeroLengthCalendar(nominalEvent(
+				append([]string{newYorkAt("DTSTART", "20000101T120000"), "DURATION:PT1H", rule}, alarm...)...))}
+			for from, want := range map[string]bool{"20990101T170000Z": true, "20990101T180000Z": betweenFirings} {
+				start := mustUTC(t, from)
+				filter := alarmRangeFilter(timeRange{Start: from, End: start.Add(time.Second).Format("20060102T150405Z")})
+				// A tenth of what one report may spend.
+				pool := ical.NewRequestWork(context.Background(), reportWorkBudget/10)
+				var got bool
+				var err error
+				requirePrompt(t, func() { got, err = matchEventFilter(event, filter, floatingZone{}, pool) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != want || pool.Exhausted() {
+					t.Errorf("at %s: match = %v, out of work = %v; want %v within the budget", from, got, pool.Exhausted(), want)
+				}
+			}
+		})
+	}
+}
+
+// An interval of days and hours is followed firing by firing, which is charged
+// at what it costs: the report's budget ends it within seconds, and the event
+// is kept, as every answer cut short is.
+func TestMixedAlarmRepeatsOfASeriesDrawOnTheRequestBudget(t *testing.T) {
+	event := store.Event{UID: "instant", RawICAL: zeroLengthCalendar(nominalEvent(append(
+		[]string{newYorkAt("DTSTART", "20000101T120000"), "DURATION:PT1H", "RRULE:FREQ=DAILY;COUNT=1000"},
+		componentLines("VALARM", "ACTION:DISPLAY", "DESCRIPTION:x", "TRIGGER:PT0S", "REPEAT:999999999", "DURATION:P1DT1H")...)...))}
+	filter := alarmRangeFilter(timeRange{Start: "20990101T180000Z", End: "20990101T180001Z"})
+	pool := ical.NewRequestWork(context.Background(), reportWorkBudget)
+	var got bool
+	var err error
+	requirePromptWithin(t, 2*time.Second, func() { got, err = matchEventFilter(event, filter, floatingZone{}, pool) })
+	if err != nil || !got || !pool.Exhausted() {
+		t.Errorf("match = %v, out of work = %v, error = %v; want a match on work that ran out", got, pool.Exhausted(), err)
+	}
+}
+
+// Whatever zone the repeats are counted in and however it is defined, each
+// firing is where counting on from the one before places it, over the local
+// times the zone skips and repeats.
+func TestNominalAlarmFiringsFollowTheOneBefore(t *testing.T) {
+	rules := componentLines("VTIMEZONE", append(append([]string{"TZID:Example/Shipped"},
+		componentLines("DAYLIGHT", "DTSTART:19700308T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400")...),
+		componentLines("STANDARD", "DTSTART:19701101T020000", "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500")...)...)
+	raw := zeroLengthCalendar(rules, nominalEvent("DTSTART;TZID=Example/Shipped:20050101T120000"))
+	root, err := parseICalendarObject(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, tzid string
+		floating   floatingZone
+	}{
+		{"a shipped definition", "Example/Shipped", floatingZone{}},
+		{"the host's", "America/New_York", floatingZone{}},
+		{"changing at midnight", "America/Sao_Paulo", floatingZone{}},
+		{"skipping a day", "Pacific/Apia", floatingZone{}},
+		{"changing by half an hour", "Australia/Lord_Howe", floatingZone{}},
+		{"the collection's definition", "", newFloatingZone(raw)},
+		{"the collection's, by the host", "", floatingZone{defined: true, loc: requireZone(t, "America/New_York")}},
+		{"the collection's, for an unknown name", "Example/Unknown", newFloatingZone(raw)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			matcher := newCalendarTimeRangeMatcher(raw, root, tt.floating)
+			clock := matcher.LocalClock(tt.tzid)
+			for every, years := range map[ical.Duration]int{{Days: 1}: 4, {Days: 2}: 4, {Days: 7}: 4, {Days: 1, Time: 2 * time.Hour}: 1} {
+				for _, at := range []time.Duration{0, 90 * time.Minute, 150 * time.Minute, 12 * time.Hour} {
+					trigger := clock.Instant(time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC).Add(at))
+					before := trigger
+					for index := 1; before.Before(trigger.AddDate(years, 0, 0)); index++ {
+						fires := every.After(before, clock)
+						matches := func(repeat int, start, end time.Time) bool {
+							return matcher.nominalFiringInTimeRange(trigger, repeat, every, clock, start, end)
+						}
+						if !matches(index, fires, fires.Add(time.Second)) || matches(index-1, fires, fires.Add(time.Second)) ||
+							matches(index+1, before.Add(time.Second), fires) {
+							t.Fatalf("every %+v from %s: firing %d is not at %s alone after %s", every, trigger, index, fires, before)
+						}
+						before = fires
+					}
+				}
+			}
+		})
 	}
 }
 

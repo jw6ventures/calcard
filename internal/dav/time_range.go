@@ -69,6 +69,8 @@ type matcherIndexes struct {
 	// one goroutine, so it needs none of the locking the parsed tree's own
 	// index takes.
 	observances map[string]*ical.IndexedTimezoneObservances
+	// skippedTimes holds the local times each clock an alarm repeats on skips.
+	skippedTimes map[skippedTimesKey]skippedTimes
 }
 
 func newCalendarTimeRangeMatcher(raw string, root *icalNode, zone floatingZone) calendarTimeRangeMatcher {
@@ -254,6 +256,26 @@ func (c zoneClock) WallClock(instant time.Time) time.Time {
 		}
 	}
 	return ical.WallFields(c.floating.wallClock(instant))
+}
+
+// gaps lists where c skips local times, from the definition Instant reads,
+// per ical.LocalTimeGapLister.
+func (c zoneClock) gaps(after, through time.Time) ([]ical.LocalTimeGap, bool) {
+	if c.tzid != "" {
+		if c.observances != nil {
+			return c.observances.Gaps(after, through, sharedTimezoneOnsets)
+		}
+		if _, ok := ical.HostLocation(c.tzid); ok {
+			return ical.PropertyTimeResolver(nil).LocalTimeGaps(c.tzid, after, through)
+		}
+	}
+	if c.floating.observances != nil {
+		return c.floating.observances.Gaps(after, through, sharedTimezoneOnsets)
+	}
+	if c.floating.loc != nil {
+		return ical.PropertyTimeResolver(nil).LocalTimeGaps(c.floating.loc.String(), after, through)
+	}
+	return nil, true
 }
 
 func (m calendarTimeRangeMatcher) resolveInstant(tzid, value string, form icalDateForm) (time.Time, bool) {

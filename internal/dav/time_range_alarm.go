@@ -77,35 +77,6 @@ func (m calendarTimeRangeMatcher) alarmInTimeRange(node, parent *icalNode, start
 	return ok && end.After(fires)
 }
 
-// nominalFiringInTimeRange is alarmInTimeRange for an alarm whose repeats are
-// nominal days apart on clock. A firing on a local time the zone skips moves
-// every one after it, so each is placed from the one before. Each is charged to
-// the request's pool, and running out of it is a match, as in
-// anyInstanceMatches.
-func (m calendarTimeRangeMatcher) nominalFiringInTimeRange(trigger time.Time, repeat int, every ical.Duration, clock ical.LocalClock, start, end time.Time) bool {
-	longest := int64(every.LongestOn(clock) / time.Second)
-	if (start.Unix()-trigger.Unix())/longest > int64(repeat) {
-		return false
-	}
-	fires := trigger
-	for index := 0; fires.Before(start); index++ {
-		if index == repeat {
-			return false
-		}
-		if !m.pool.Spend(1) {
-			return true
-		}
-		next := every.After(fires, clock)
-		if !next.After(fires) {
-			// Only a definition whose clocks turn back by the whole interval
-			// has none later, and its alarm never gets past this one.
-			return false
-		}
-		fires = next
-	}
-	return end.After(fires)
-}
-
 // firstFiringFrom is the first instant at or after from that an alarm fires
 // at, of its initial trigger and the repeat further times it fires, each every
 // after the one before. ok is false when all of them come before from. It
