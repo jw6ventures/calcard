@@ -3,10 +3,9 @@
   "type": "object",
   "properties": {
     "replicaCount": {
-      "description": "Must be 0 or 1: every pod runs the startup schema migration and the runner takes no lock.",
+      "description": "Evaluation branch only: the released chart refuses more than 1.",
       "type": "integer",
-      "minimum": 0,
-      "maximum": 1
+      "minimum": 0
     },
     "image": {
       "type": "object",

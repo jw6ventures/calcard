@@ -90,6 +90,9 @@ func runServer(ctx context.Context, opts ServerOptions) error {
 		SchemaPath:       "db.sql",
 		SchemaCheckTable: "users",
 		Logger:           &jw6utils,
+		// calcard-postgres is lib/pq under another name; without this the
+		// startup lock is refused rather than taken.
+		AssumePostgres: true,
 	})
 	if err := dbManager.Initialize(); err != nil {
 		return fmt.Errorf("failed to initialize database: %w", err)
