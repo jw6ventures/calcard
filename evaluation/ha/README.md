@@ -33,6 +33,11 @@ script uses the current kubectl context. Run them one at a time: they share one 
 | TEST-9 | `test09-upgrade-outage.sh` |
 | TEST-10 | `test10-limits.sh` |
 
+Two checks need only docker and Go, with `DOCKER_ADDRESS` set if docker runs on another machine:
+
+- `upgrade-matrix.sh`: which released schemas v1.1.0 can upgrade, with three variants of the migration files.
+- `lock-wait.sh`: how long a replica waits for the startup lock (takes 2 minutes).
+
 TEST-2, 3 and 9 leave the database upgraded. Before TEST-4 to TEST-8 and
 TEST-10, start from an empty one: `(. evaluation/ha/lib.sh; reset)`.
 
