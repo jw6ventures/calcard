@@ -74,6 +74,9 @@ func send(target, method, path, body string, h headers) reply {
 	if target != viaIngress {
 		req.Header.Set("X-Forwarded-Proto", "https")
 	}
+	if method == "PUT" {
+		req.Header.Set("Content-Type", map[bool]string{true: "text/vcard", false: "text/calendar"}[strings.HasSuffix(path, ".vcf")])
+	}
 	for k, v := range h {
 		req.Header.Set(k, v)
 	}

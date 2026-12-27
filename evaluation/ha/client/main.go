@@ -76,7 +76,7 @@ func main() {
 
 	switch os.Args[1] {
 	case "idle":
-		select {}
+		time.Sleep(1<<63 - 1) // a bare select{} is a deadlock to the runtime
 	case "route":
 		if r := send(viaIngress, "OPTIONS", "/dav/", "", nil); r.header.Get("DAV") == "" {
 			os.Exit(1)

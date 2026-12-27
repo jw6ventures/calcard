@@ -12,8 +12,8 @@ say "$scenario"
 client "$scenario" -pods "$(pod_ips)" "$@" && status=0 || status=$?
 say "exit $status"
 echo "ingress requests per replica:"
-kubectl logs -n ingress-nginx deployment/ingress-nginx-controller --since-time="$began" | grep -oE '10\.244\.[0-9.]+:8080' | sort | uniq -c
+kubectl logs -n ingress-nginx deployment/ingress-nginx-controller --since-time="$began" | grep -oE '10\.244\.[0-9.]+:8080' | sort | uniq -c || true
 echo "error lines in the replicas' logs:"
-for p in $(app_pods); do kubectl logs "$p" --since-time="$began" | sed 's/\x1b\[[0-9;]*m//g' | grep -aE 'ERROR|FATAL|Error|panic' | cut -c1-240 | sort | uniq -c | sort -rn | head -5; done
+for p in $(app_pods); do kubectl logs "$p" --since-time="$began" | sed 's/\x1b\[[0-9;]*m//g' | grep -aE 'ERROR|FATAL|Error|panic' | cut -c1-240 | sort | uniq -c | sort -rn | head -5 || true; done
 echo "PostgreSQL deadlocks: $(sql -c "SELECT deadlocks FROM pg_stat_database WHERE datname='app'")"
 exit "$status"

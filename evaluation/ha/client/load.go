@@ -89,14 +89,24 @@ func load(duration time.Duration) {
 	fmt.Printf("longest gap without a success=%s starting %s\n", gap.Round(time.Millisecond), gapAt.UTC().Format("15:04:05.000"))
 
 	lost := 0
+	var checks sync.WaitGroup
+	slots := make(chan struct{}, 24)
 	for path, text := range acknowledged {
-		r := send(viaIngress, "GET", path, "", basic(password, nil))
-		if !strings.Contains(r.body, text) {
+		slots <- struct{}{}
+		checks.Go(func() {
+			defer func() { <-slots }()
+			r := send(viaIngress, "GET", path, "", basic(password, nil))
+			if strings.Contains(r.body, text) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
 			if lost++; lost <= 3 {
 				fmt.Println("  LOST", path, r)
 			}
-		}
+		})
 	}
+	checks.Wait()
 	fmt.Printf("acknowledged writes=%d lost=%d\n", len(acknowledged), lost)
 }
 

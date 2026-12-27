@@ -14,6 +14,6 @@ check_upgraded() {
   echo "stored: $(sql -c "SELECT key||'='||left(value,24) FROM application ORDER BY key" | paste -sd' ')"
   echo "rows: $(sql -c 'SELECT count(*) FROM events') events, $(sql -c 'SELECT count(*) FROM contacts') contacts, $(sql -c 'SELECT count(*) FROM contacts WHERE octet_length(display_name)>1024') names over the limit, $(sql -c 'SELECT count(*) FROM pg_index WHERE NOT indisvalid') invalid indexes"
   kubectl exec calcard-postgres-0 -- psql -q -U postgres -c 'DROP DATABASE IF EXISTS fresh' -c 'CREATE DATABASE fresh' 2>/dev/null
-  kubectl exec -i calcard-postgres-0 -- psql -q -U postgres -d fresh -v ON_ERROR_STOP=1 < "$REPO/db.sql" >/dev/null
+  kubectl exec -i calcard-postgres-0 -- psql -q -U postgres -d fresh -v ON_ERROR_STOP=1 < "$REPO/db.sql" >/dev/null 2>&1
   if diff <(schema_dump app | sed 's/,$//' | sort) <(schema_dump fresh | sed 's/,$//' | sort); then echo "schema: identical to a fresh install"; else echo "schema: DIFFERS from a fresh install"; fi
 }
