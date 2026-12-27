@@ -64,6 +64,66 @@ func (x *IndexedTimezoneObservances) Skips(wall time.Time, onsets ObservanceOnse
 	return x.TimezoneObservances.skips(wall, onsets, x.work)
 }
 
+// Offsets lists the offsets the definition keeps from from through through, as
+// OffsetAtInstant reads them: the one in force at from, then one for each
+// transition after from and at or before through that changes it, in order. ok
+// is false for a nil definition, or when its rules cannot be followed that far.
+func (x *IndexedTimezoneObservances) Offsets(from, through time.Time, onsets ObservanceOnsets) (offsets []ZoneOffset, ok bool) {
+	initial, ok := x.OffsetAtInstant(from, onsets)
+	if !ok {
+		return nil, false
+	}
+	var transitions []ZoneOffset
+	for _, observance := range x.TimezoneObservances {
+		// Onsets are wall clocks in the offset the observance leaves.
+		add := func(onset time.Time) {
+			if at := onset.Add(-observance.OffsetFrom); at.After(from) && !at.After(through) {
+				transitions = append(transitions, ZoneOffset{From: at, Offset: observance.OffsetTo})
+			}
+		}
+		add(observance.Start)
+		for _, onset := range observance.RDates {
+			add(onset)
+		}
+		for _, rule := range observance.RRules {
+			ruleOnsets, ok := startsBetween(onsets, x.work, observance.Start, rule, from.Add(observance.OffsetFrom), through.Add(observance.OffsetFrom))
+			if !ok {
+				return nil, false
+			}
+			for _, onset := range ruleOnsets {
+				add(onset)
+			}
+		}
+	}
+	// Of transitions at one instant the first observance's governs, as
+	// OffsetAtInstant reads them.
+	slices.SortStableFunc(transitions, func(a, b ZoneOffset) int { return a.From.Compare(b.From) })
+	offsets = []ZoneOffset{{From: from, Offset: initial}}
+	for i, transition := range transitions {
+		if i > 0 && transition.From.Equal(transitions[i-1].From) {
+			continue
+		}
+		if transition.Offset != offsets[len(offsets)-1].Offset {
+			offsets = append(offsets, transition)
+		}
+	}
+	return offsets, true
+}
+
+// HostOffsets lists the offsets loc, a zone HostLocation returned, keeps from
+// from through through, as IndexedTimezoneObservances.Offsets does a
+// definition's.
+func HostOffsets(loc *time.Location, from, through time.Time) []ZoneOffset {
+	_, initial := from.In(loc).Zone()
+	offsets := []ZoneOffset{{From: from, Offset: time.Duration(initial) * time.Second}}
+	for _, transition := range hostTransitions(loc, from, through) {
+		if transition.at.After(from) && transition.to != transition.from {
+			offsets = append(offsets, ZoneOffset{From: transition.at, Offset: time.Duration(transition.to) * time.Second})
+		}
+	}
+	return offsets
+}
+
 // observanceScale is the onsets of a definition placed on the scale one kind
 // of lookup measures its bound on, listed on first use.
 //

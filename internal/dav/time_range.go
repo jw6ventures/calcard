@@ -278,6 +278,26 @@ func (c zoneClock) gaps(after, through time.Time) ([]ical.LocalTimeGap, bool) {
 	return nil, true
 }
 
+// offsets lists the UTC offsets c keeps from from through through, from the
+// definition Instant reads, per ical.IndexedTimezoneObservances.Offsets.
+func (c zoneClock) offsets(from, through time.Time) ([]ical.ZoneOffset, bool) {
+	if c.tzid != "" {
+		if c.observances != nil {
+			return c.observances.Offsets(from, through, sharedTimezoneOnsets)
+		}
+		if loc, ok := ical.HostLocation(c.tzid); ok {
+			return ical.HostOffsets(loc, from, through), true
+		}
+	}
+	if c.floating.observances != nil {
+		return c.floating.observances.Offsets(from, through, sharedTimezoneOnsets)
+	}
+	if c.floating.loc != nil {
+		return ical.HostOffsets(c.floating.loc, from, through), true
+	}
+	return nil, true
+}
+
 func (m calendarTimeRangeMatcher) resolveInstant(tzid, value string, form icalDateForm) (time.Time, bool) {
 	if form == icalUTCDateTime {
 		parsed, err := ical.ParseDateTime(value)

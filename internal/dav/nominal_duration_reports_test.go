@@ -2,6 +2,8 @@ package dav
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +46,18 @@ func TestReportsCountADurationsDaysOnTheLocalClock(t *testing.T) {
 		{"a series with a DTEND", []string{newYorkAt("DTSTART", "20261030T120000"), newYorkAt("DTEND", "20261031T120000"), "RRULE:FREQ=DAILY;COUNT=2"}, "20261101T160000Z"},
 		{"an RDATE period", []string{newYorkAt("DTSTART", "20261020T120000"), "DURATION:PT1H",
 			"RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T120000/P1D"}, "20261101T170000Z"},
+		{"a zoned RDATE period of a UTC series as long", []string{"DTSTART:20261020T160000Z", "DURATION:P1D",
+			"RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T120000/P1D"}, "20261101T170000Z"},
+		{"a zoned RDATE period of a floating series as long", []string{"DTSTART:20261020T160000", "DURATION:P1D",
+			"RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T120000/P1D"}, "20261101T170000Z"},
+		{"a longer zoned RDATE period of a floating series", []string{"DTSTART:20261020T160000", "DURATION:PT1H",
+			"RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T120000/P1D"}, "20261101T170000Z"},
+		{"a zoned RDATE period of a floating series with a DTEND", []string{"DTSTART:20261020T160000", "DTEND:20261020T170000",
+			"RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T120000/P1D"}, "20261101T170000Z"},
+		{"a zoned RDATE period of a floating series with no end", []string{"DTSTART:20261020T160000",
+			"RDATE;VALUE=PERIOD;TZID=America/New_York:20261031T120000/P1D"}, "20261101T170000Z"},
+		{"a UTC RDATE period of a zoned series as long", []string{newYorkAt("DTSTART", "20261020T120000"), "DURATION:P1D",
+			"RDATE;VALUE=PERIOD:20261031T160000Z/P1D"}, "20261101T160000Z"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertEndsAt(t, "", zeroLengthCalendar(nominalEvent(tt.properties...)), tt.end)
@@ -57,6 +71,7 @@ func assertEndsAt(t *testing.T, timezone, raw, end string) {
 	t.Helper()
 	const layout = "20060102T150405Z"
 	last := mustUTC(t, end)
+	assertExpandedEnd(t, timezone, raw, last)
 	assertZonedQuery(t, timezone, raw, last.Add(-30*time.Minute).Format(layout), end, true)
 	assertZonedQuery(t, timezone, raw, end, last.Add(30*time.Minute).Format(layout), false)
 
@@ -317,7 +332,8 @@ func TestMixedAlarmRepeatsOfASeriesDrawOnTheRequestBudget(t *testing.T) {
 
 // Whatever zone the repeats are counted in and however it is defined, each
 // firing is where counting on from the one before places it, over the local
-// times the zone skips and repeats.
+// times the zone skips and repeats, and so are those of the alarms expansion
+// splits it into.
 func TestNominalAlarmFiringsFollowTheOneBefore(t *testing.T) {
 	rules := componentLines("VTIMEZONE", append(append([]string{"TZID:Example/Shipped"},
 		componentLines("DAYLIGHT", "DTSTART:19700308T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400")...),
@@ -346,7 +362,7 @@ func TestNominalAlarmFiringsFollowTheOneBefore(t *testing.T) {
 			for every, years := range map[ical.Duration]int{{Days: 1}: 4, {Days: 2}: 4, {Days: 7}: 4, {Days: 1, Time: 2 * time.Hour}: 1} {
 				for _, at := range []time.Duration{0, 90 * time.Minute, 150 * time.Minute, 12 * time.Hour} {
 					trigger := clock.Instant(time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC).Add(at))
-					before := trigger
+					before, chain := trigger, []time.Time{trigger}
 					for index := 1; before.Before(trigger.AddDate(years, 0, 0)); index++ {
 						fires := every.After(before, clock)
 						matches := func(repeat int, start, end time.Time) bool {
@@ -356,7 +372,17 @@ func TestNominalAlarmFiringsFollowTheOneBefore(t *testing.T) {
 							matches(index+1, before.Add(time.Second), fires) {
 							t.Fatalf("every %+v from %s: firing %d is not at %s alone after %s", every, trigger, index, fires, before)
 						}
-						before = fires
+						before, chain = fires, append(chain, fires)
+					}
+					runs, ok := matcher.alarmRuns(trigger, len(chain)-1, every, clock)
+					var split []time.Time
+					for _, run := range runs {
+						for i := range run.repeat + 1 {
+							split = append(split, run.first.Add(time.Duration(i)*run.interval))
+						}
+					}
+					if !ok || !slices.EqualFunc(split, chain, time.Time.Equal) {
+						t.Fatalf("every %+v from %s: the %d runs of one interval do not fire as the alarm does", every, trigger, len(runs))
 					}
 				}
 			}
@@ -385,6 +411,153 @@ func TestExpansionWritesANominalTriggerAsElapsedTime(t *testing.T) {
 		assertZonedExpansion(t, "", event("DTSTART:20260308T160000Z", "DTEND:20260308T170000Z"), rangeStart, rangeEnd,
 			[]string{"TRIGGER:-P1D", "TRIGGER;RELATED=END:-P1DT1H"}, nil)
 	})
+}
+
+// assertExpandedEnd checks that the last instance expansion writes of raw ends
+// at end, read in the same collection zone.
+func assertExpandedEnd(t *testing.T, timezone, raw string, end time.Time) {
+	t.Helper()
+	zone := reportFloatingZone("", &timezone)
+	expanded := expandedObject(t, raw, zone, calendarRange{Start: end.Add(-30 * time.Minute), End: end.Add(30 * time.Minute)})
+	matcher := newCalendarTimeRangeMatcher("", expanded, zone)
+	var last time.Time
+	for _, event := range expanded.children {
+		start, ok := matcher.dateValue(event, "DTSTART", noShift)
+		if !ok {
+			t.Fatalf("an expanded %s has no start", event.name)
+		}
+		if ends := matcher.eventOccurrenceEnd(event, start, noShift); ends.After(last) {
+			last = ends
+		}
+	}
+	if !last.Equal(end) {
+		t.Errorf("the last expanded instance ends at %s, want %s", last, end)
+	}
+}
+
+// expandedObject is raw expanded over r and read back as a client reads it.
+func expandedObject(t *testing.T, raw string, zone floatingZone, r calendarRange) *icalNode {
+	t.Helper()
+	text, err := filterICalendarData(raw, newCalendarDataProjection(&calendarDataEl{Expand: &r}, zone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expanded, err := parseICalendarObject(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return expanded
+}
+
+// alarmFirings is every instant the alarms of an object whose dates are all in
+// UTC fire at, counted as a client counts them.
+func alarmFirings(t *testing.T, object *icalNode) []time.Time {
+	t.Helper()
+	matcher := newCalendarTimeRangeMatcher("", object, floatingZone{})
+	var firings []time.Time
+	for _, component := range object.children {
+		for _, alarm := range component.children {
+			fires, clock, ok := matcher.alarmTriggerTime(alarm, component, noShift)
+			repeat, every, valid := alarmRepeats(alarm)
+			if !ok || !valid {
+				t.Fatalf("unreadable alarm %+v", alarm.properties)
+			}
+			firings = append(firings, fires)
+			for range repeat {
+				fires = every.After(fires, clock)
+				firings = append(firings, fires)
+			}
+		}
+	}
+	slices.SortFunc(firings, time.Time.Compare)
+	return firings
+}
+
+// The repeats of an expanded alarm fire at the instants the stored alarm's do,
+// though the anchor beside them is in UTC: one DURATION states a single
+// interval, so an alarm whose intervals differ is written as several.
+func TestExpansionKeepsTheFiringsOfARepeatingAlarm(t *testing.T) {
+	newYork := requireZone(t, "America/New_York")
+	for _, tt := range []struct {
+		name    string
+		start   time.Time
+		trigger string
+		repeat  int
+		every   ical.Duration
+		alarms  int
+	}{
+		{"once over the autumn change", time.Date(2026, 10, 31, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 1, ical.Duration{Days: 1}, 1},
+		{"once over the spring change", time.Date(2026, 3, 7, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 1, ical.Duration{Days: 1}, 1},
+		{"up to the change", time.Date(2026, 10, 30, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 1, ical.Duration{Days: 1}, 1},
+		{"on past the change", time.Date(2026, 10, 29, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 5, ical.Duration{Days: 1}, 2},
+		{"onto a skipped time", time.Date(2026, 3, 6, 2, 30, 0, 0, newYork), "TRIGGER:PT0S", 4, ical.Duration{Days: 1}, 1},
+		{"onto a repeated time", time.Date(2026, 10, 30, 1, 30, 0, 0, newYork), "TRIGGER:PT0S", 4, ical.Duration{Days: 1}, 2},
+		{"over both changes", time.Date(2026, 3, 1, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 300, ical.Duration{Days: 1}, 3},
+		{"weekly", time.Date(2026, 10, 14, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 5, ical.Duration{Days: 7}, 2},
+		{"by days and hours", time.Date(2026, 10, 28, 12, 0, 0, 0, newYork), "TRIGGER:PT0S", 9, ical.Duration{Days: 1, Time: 2 * time.Hour}, 2},
+		{"before the start", time.Date(2026, 11, 2, 12, 0, 0, 0, newYork), "TRIGGER:-P3D", 4, ical.Duration{Days: 1}, 2},
+		{"from the end", time.Date(2026, 10, 29, 12, 0, 0, 0, newYork), "TRIGGER;RELATED=END:PT0S", 5, ical.Duration{Days: 1}, 2},
+		{"at a zoned time of its own", time.Date(2026, 10, 29, 12, 0, 0, 0, newYork),
+			"TRIGGER;VALUE=DATE-TIME;TZID=America/New_York:20261029T120000", 5, ical.Duration{Days: 1}, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := zeroLengthCalendar(nominalEvent(append([]string{newYorkAt("DTSTART", tt.start.Format(floatingDateTimeLayout)), "DURATION:PT1H"},
+				componentLines("VALARM", "UID:alarm", "ACTION:DISPLAY", "DESCRIPTION:x", tt.trigger,
+					"REPEAT:"+strconv.Itoa(tt.repeat), "DURATION:"+ical.FormatDuration(tt.every))...)...))
+			stored, err := parseICalendarObject(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expanded := expandedObject(t, raw, floatingZone{}, calendarRange{Start: tt.start, End: tt.start.Add(time.Hour)})
+			want, got := alarmFirings(t, stored), alarmFirings(t, expanded)
+			if len(want) != tt.repeat+1 || !slices.EqualFunc(got, want, time.Time.Equal) {
+				t.Errorf("fires at %v, want %v", got, want)
+			}
+			alarms := expanded.children[0].children
+			if len(alarms) != tt.alarms {
+				t.Errorf("written as %d alarms, want %d", len(alarms), tt.alarms)
+			}
+			for i, alarm := range alarms {
+				if named := alarm.count("UID") != 0; named != (i == 0) {
+					t.Errorf("alarm %d carries the UID: %v; only the first may", i, named)
+				}
+			}
+		})
+	}
+}
+
+// An alarm repeating for good on every instance of a series is written as a
+// bounded number of alarms, within the work and the output one resource may
+// take, and still fires as often.
+func TestExpansionBoundsTheAlarmsARepeatIsWrittenAs(t *testing.T) {
+	raw := zeroLengthCalendar(nominalEvent(append([]string{newYorkAt("DTSTART", "20260101T120000"), "DURATION:PT1H", "RRULE:FREQ=DAILY;COUNT=900"},
+		componentLines("VALARM", "ACTION:DISPLAY", "DESCRIPTION:x", "TRIGGER:PT0S", "REPEAT:999999999", "DURATION:P1D")...)...))
+	expand := &calendarRange{Start: mustUTC(t, "20260101T000000Z"), End: mustUTC(t, "20300101T000000Z")}
+	pool := ical.NewRequestWork(context.Background(), reportWorkBudget/4)
+	var text string
+	var err error
+	requirePromptWithin(t, 2*time.Second, func() {
+		text, err = filterICalendarData(raw, newCalendarDataProjection(&calendarDataEl{Expand: expand}, floatingZone{}).withPool(pool))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expanded, err := parseICalendarObject(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expanded.children) != 900 {
+		t.Fatalf("%d instances, want 900", len(expanded.children))
+	}
+	alarms := expanded.children[0].children
+	firings := 0
+	for _, alarm := range alarms {
+		repeat, _, _ := alarmRepeats(alarm)
+		firings += repeat + 1
+	}
+	if len(alarms) > maxAlarmRuns || firings != 1_000_000_000 {
+		t.Errorf("%d alarms firing %d times, want at most %d firing 1000000000 times", len(alarms), firings, maxAlarmRuns)
+	}
 }
 
 // A stored FREEBUSY period stated by a duration ends by it on its start's clock.
