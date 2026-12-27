@@ -1,0 +1,23 @@
+# CI's values, with three replicas. Rate limits are off because every scenario
+# runs from one client address; TEST-10 turns the defaults back on.
+replicaCount: 3
+image: { repository: calcard, tag: eval, pullPolicy: Never }
+app:
+  baseUrl: https://calcard.local
+  trustedProxies: 10.244.0.0/16
+  logLevel: Info
+  oauth:
+    clientId: test-client
+    clientSecret: test-client-secret
+    discoveryUrl: http://oidc-mock.default.svc.cluster.local/.well-known/openid-configuration
+  sessionSecret: this-is-a-very-long-session-secret-32chars
+  db: { user: postgres, password: postgres, name: app }
+  dav: { digestEnabled: true }
+  rateLimit: { authRps: 0, davRps: 0 }
+postgres:
+  enabled: true
+  persistence: { enabled: false }
+ingress:
+  enabled: true
+  className: nginx
+  tls: { enabled: true, secretName: calcard-tls }

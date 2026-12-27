@@ -1,0 +1,59 @@
+# CI's mock identity provider, extended to answer the token and userinfo
+# endpoints so that a sign-in can complete. It accepts any code, as one user.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oidc-mock-config
+data:
+  default.conf: |
+    server {
+      listen 80;
+      default_type application/json;
+      location = /.well-known/openid-configuration {
+        return 200 '{"issuer":"http://oidc-mock.default.svc.cluster.local","authorization_endpoint":"http://oidc-mock.default.svc.cluster.local/authorize","token_endpoint":"http://oidc-mock.default.svc.cluster.local/token","userinfo_endpoint":"http://oidc-mock.default.svc.cluster.local/userinfo","jwks_uri":"http://oidc-mock.default.svc.cluster.local/jwks"}';
+      }
+      location = /token { return 200 '{"access_token":"mock","token_type":"Bearer","expires_in":3600}'; }
+      location = /userinfo { return 200 '{"sub":"ha-tester","email":"dav-tester@example.test","name":"DAV Tester","given_name":"DAV"}'; }
+      location = /jwks { return 200 '{"keys":[]}'; }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oidc-mock
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: oidc-mock } }
+  template:
+    metadata: { labels: { app: oidc-mock } }
+    spec:
+      # Kept off the nodes TEST-8 drains.
+      nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+      tolerations: [{ key: node-role.kubernetes.io/control-plane, effect: NoSchedule }]
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts: [{ name: config, mountPath: /etc/nginx/conf.d }]
+      volumes: [{ name: config, configMap: { name: oidc-mock-config } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oidc-mock
+spec:
+  selector: { app: oidc-mock }
+  ports: [{ port: 80, targetPort: 80 }]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ha-client
+spec:
+  nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+  tolerations: [{ key: node-role.kubernetes.io/control-plane, effect: NoSchedule }]
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: client
+      image: calcard-ha-client:test
+      imagePullPolicy: Never
