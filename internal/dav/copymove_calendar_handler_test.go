@@ -173,7 +173,7 @@ func TestCalendarMoveUsesExplicitAtomicBackend(t *testing.T) {
 	})
 }
 
-func TestMoveCalendarEventDoesNotRequireSourceReadPrivilege(t *testing.T) {
+func TestMoveCalendarEventToAnotherCalendarRequiresSourceReadPrivilege(t *testing.T) {
 	owner := &store.User{ID: 1}
 	delegate := &store.User{ID: 2}
 	calRepo := &fakeCalendarRepo{
@@ -209,14 +209,14 @@ func TestMoveCalendarEventDoesNotRequireSourceReadPrivilege(t *testing.T) {
 
 	h.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("MOVE status = %d, want 201 without source read privilege: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "need-privileges") {
+		t.Fatalf("MOVE without source read = %d, want a plain 404: %s", rr.Code, rr.Body.String())
 	}
-	if source, _ := eventRepo.GetByResourceName(req.Context(), 9, "secret"); source != nil {
-		t.Fatalf("MOVE retained source: %#v", source)
+	if source, _ := eventRepo.GetByResourceName(req.Context(), 9, "secret"); source == nil {
+		t.Fatal("refused MOVE removed the source")
 	}
-	if destination, _ := eventRepo.GetByResourceName(req.Context(), 2, "copied"); destination == nil || destination.UID != "secret" {
-		t.Fatalf("MOVE destination = %#v", destination)
+	if destination, _ := eventRepo.GetByResourceName(req.Context(), 2, "copied"); destination != nil {
+		t.Fatalf("refused MOVE created %#v", destination)
 	}
 }
 

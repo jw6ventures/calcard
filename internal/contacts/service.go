@@ -750,7 +750,7 @@ func (s *Service) moveContactOnce(ctx context.Context, user *store.User, fromBoo
 	if err != nil {
 		return err
 	}
-	if err := requireMoveOut(user, fromBook, resourceName, pinned); err != nil {
+	if err := requireMoveOut(user, fromBook, resourceName, toBookID != fromBookID, pinned); err != nil {
 		return err
 	}
 	if existing == nil {
@@ -805,8 +805,8 @@ var memberPrivileges = []string{"read", "write", "write-content", "write-propert
 // the ACL entries on the contact and on the book, and the principals the user
 // counts as. RFC 3744 section 3.10 makes DAV:unbind a privilege on the
 // collection, so the book's ACL alone decides it; the contact's own ACL
-// decides, ahead of the book's, only whether the user holds any privilege on
-// the contact.
+// decides, ahead of the book's, whether the user holds any privilege on the
+// contact and, for a move to another book, whether the user may read it.
 type removalACL struct {
 	member, book []store.ACLEntry
 	principals   map[string]struct{}
@@ -839,6 +839,13 @@ func (a *removalACL) holding(atMember bool) acl.Holding {
 		return acl.HoldsDenied
 	}
 	return acl.HoldsNothing
+}
+
+// contactReadable reports whether the user holds DAV:read on the contact, its
+// own ACL deciding ahead of the book's.
+func (a *removalACL) contactReadable() bool {
+	readable, _ := acl.DecisionThroughLayers(a.principals, "read", a.member, a.book)
+	return readable
 }
 
 func (a *removalACL) granted(privilege string) bool {
@@ -876,8 +883,14 @@ func requireDeletion(user *store.User, book *store.AddressBook, resourceName str
 // requireMoveOut decides and answers the source side of a move of the contact
 // at resourceName, as a CardDAV MOVE of it is, from the ACL entries pinned for
 // the move: a user holding no privilege on the contact is told nothing is
-// there, and one holding some is refused for want of DAV:unbind on the book.
-func requireMoveOut(user *store.User, book *store.AddressBook, resourceName string, pinned pinnedACL) error {
+// there, and one holding some is refused for want of DAV:unbind on the book. A
+// user the contact's own ACL denies everything is answered as for a contact
+// that is not there: the book's refusal, or ErrNotFound.
+//
+// A move leavingBook also needs DAV:read on the contact, since the user could
+// read it in the destination book, and is answered ErrNotFound without it.
+// That is deliberately stricter than RFC 3744 Appendix B.
+func requireMoveOut(user *store.User, book *store.AddressBook, resourceName string, leavingBook bool, pinned pinnedACL) error {
 	if user != nil && book.UserID == user.ID {
 		return nil
 	}
@@ -885,11 +898,16 @@ func requireMoveOut(user *store.User, book *store.AddressBook, resourceName stri
 		return ErrNotFound
 	}
 	decision := newRemovalACL(user, book, resourceName, pinned)
-	if decision.holding(true) != acl.HoldsSome {
+	onContact := decision.holding(true)
+	concealed := onContact == acl.HoldsDenied && decision.holding(false) == acl.HoldsSome
+	if onContact != acl.HoldsSome && !concealed {
 		return ErrNotFound
 	}
 	if !decision.granted("unbind") {
 		return ErrForbidden
+	}
+	if concealed || (leavingBook && !decision.contactReadable()) {
+		return ErrNotFound
 	}
 	return nil
 }

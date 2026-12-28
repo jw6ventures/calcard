@@ -388,6 +388,33 @@ func TestContactRemovalIsDecidedAsDAVDecidesIt(t *testing.T) {
 	}
 }
 
+// Moving a contact into a book the user reads would disclose one they may not
+// read, so it is answered as a missing contact is; deleting it is not refused.
+func TestMoveToAnotherBookRequiresReadOnTheContact(t *testing.T) {
+	ctx := context.Background()
+	svc, aclRepo := newTestService()
+	svc.store.AddressBooks.(*fakeAB).books[4] = &store.AddressBook{ID: 4, UserID: sharee.ID, Name: "Own book"}
+	if err := svc.ShareAddressBook(ctx, owner, 1, sharee.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	aclRepo.entries = append(aclRepo.entries, store.ACLEntry{ResourcePath: "/dav/addressbooks/1/c1", PrincipalHref: sharePrincipalHref(sharee.ID), Privilege: "read"})
+	before := maps.Clone(svc.store.Contacts.(*fakeContacts).items)
+
+	for _, destination := range []int64{4, 999} {
+		unreadable := svc.MoveContact(ctx, sharee, 1, destination, "c1")
+		absent := svc.MoveContact(ctx, sharee, 1, destination, "absent")
+		if !errors.Is(unreadable, ErrNotFound) || unreadable != absent {
+			t.Errorf("MoveContact() to book %d = %v, want the missing contact's %v", destination, unreadable, absent)
+		}
+	}
+	if after := svc.store.Contacts.(*fakeContacts).items; !maps.Equal(before, after) {
+		t.Fatalf("a refused move changed the books: %v, was %v", after, before)
+	}
+	if err := svc.DeleteContact(ctx, sharee, 1, "c1", "", ""); err != nil {
+		t.Fatalf("DeleteContact() error = %v, want it allowed", err)
+	}
+}
+
 // churningACL commits a grant to an unrelated principal on the book right
 // after each read of the book's entries, for the first changes reads, so the
 // entries any write pinned have changed by the time the store re-checks them.
