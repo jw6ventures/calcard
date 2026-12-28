@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jw6ventures/calcard/internal/ical"
@@ -404,6 +405,9 @@ func (h *DavServer) calendarResourceReportResponses(ctx context.Context, user *s
 func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequest, hrefs []string) ([]response, error) {
 	dataSent := calendarDataSent(req.selector, req.projection)
 	out := h.newReportResponseBuilder(h.newReportResponseFinisher(req.user, req.selector, req.projection.requested(), nil, true))
+	calendars := sync.OnceValues(func() ([]store.CalendarAccess, error) {
+		return h.accessibleCalendars(ctx, req.user)
+	})
 	return answerMultiget(ctx, h, multigetSpec[store.Event]{
 		hrefs:          hrefs,
 		collectionHref: req.collectionPath,
@@ -411,7 +415,7 @@ func (h *DavServer) calendarMultiGet(ctx context.Context, req calendarReportRequ
 			return h.resolveCalendarHrefForRequest(href, req.request)
 		},
 		segmentNames: func(ctx context.Context, segment string) (bool, error) {
-			return h.calendarSegmentNames(ctx, req.user, segment, req.cal.ID)
+			return h.calendarSegmentNames(ctx, req.user, segment, req.cal.ID, calendars)
 		},
 		memberNames: func(ctx context.Context, memberSegments []string) (map[string]string, error) {
 			return h.resolveMemberNames(ctx, davPathCalendar, req.cal.ID, memberSegments)
@@ -484,9 +488,11 @@ func reportTargetHref(request *http.Request, targetResource string) string {
 // calendar calendarID, as the same segment in a Request-URI would. A segment
 // naming no calendar, or more than one, names none of them, which a multiget
 // answers as that member's 404; a lookup that failed is returned as the error
-// it is, so the report fails rather than reporting the member missing.
-func (h *DavServer) calendarSegmentNames(ctx context.Context, user *store.User, segment string, calendarID int64) (bool, error) {
-	id, ok, err := h.resolveCalendarID(ctx, user, segment)
+// it is, so the report fails rather than reporting the member missing. The
+// hrefs of one multiget share calendars, so that their segments, however many
+// differ, cost one read of user's calendars.
+func (h *DavServer) calendarSegmentNames(ctx context.Context, user *store.User, segment string, calendarID int64, calendars func() ([]store.CalendarAccess, error)) (bool, error) {
+	id, ok, err := h.resolveCalendarIDIn(ctx, user, segment, calendars)
 	if err != nil {
 		if collectionSegmentUnresolved(err) {
 			return false, nil

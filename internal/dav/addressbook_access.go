@@ -25,15 +25,13 @@ func (h *DavServer) getAddressBook(ctx context.Context, id int64) (*store.Addres
 	return book, nil
 }
 
-func (h *DavServer) loadAddressBookByName(ctx context.Context, user *store.User, name string) (*store.AddressBook, error) {
+// ownAddressBooks lists the address books user owns, the only ones a
+// non-numeric collection segment can bind.
+func (h *DavServer) ownAddressBooks(ctx context.Context, user *store.User) ([]store.AddressBook, error) {
 	if h.store == nil || h.store.AddressBooks == nil {
 		return nil, store.ErrNotFound
 	}
-	books, err := h.store.AddressBooks.ListByUser(ctx, user.ID)
-	if err != nil {
-		return nil, err
-	}
-	return addressBookBoundBy(books, name)
+	return h.store.AddressBooks.ListByUser(ctx, user.ID)
 }
 
 // addressBookBoundBy is the address book of books, those one user owns, that
