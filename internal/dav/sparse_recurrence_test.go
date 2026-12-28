@@ -112,7 +112,7 @@ func TestRecurrenceReportsHandleIncompleteExpansion(t *testing.T) {
 // requirePrompt runs evaluate and fails the test unless it returns within half
 // a second, scaled to the machine, the most one evaluation of a recurrence or
 // zone may cost. A race-detector build is held only to requirePromptWithin's
-// hard limit.
+// hang limit.
 func requirePrompt(t *testing.T, evaluate func()) {
 	t.Helper()
 	requirePromptWithin(t, 500*time.Millisecond, evaluate)
@@ -122,10 +122,10 @@ func requirePrompt(t *testing.T, evaluate func()) {
 // within budget, scaled to the machine by worktime.Limit. evaluate runs on its
 // own goroutine, which may outlive the test, so it leaves its assertions to the
 // caller. The budget is not asserted under the race detector, whose per-access
-// cost would decide it; a hard limit is.
+// cost would decide it; only the hang limit is.
 func requirePromptWithin(t *testing.T, budget time.Duration, evaluate func()) {
 	t.Helper()
-	const hardLimit = 10 * time.Second
+	hangLimit := promptHangLimit(t, budget)
 	done := make(chan time.Duration, 1)
 	go func() {
 		started := time.Now()
@@ -134,14 +134,29 @@ func requirePromptWithin(t *testing.T, budget time.Duration, evaluate func()) {
 	}()
 	select {
 	case elapsed := <-done:
+		t.Logf("took %v, hang limit %v", elapsed, hangLimit)
 		if !raceDetectorEnabled {
 			if limit := worktime.Limit(t, budget); elapsed > limit {
 				t.Errorf("took %v, want at most %v", elapsed, limit)
 			}
 		}
-	case <-time.After(hardLimit):
-		t.Fatalf("did not return within %v", hardLimit)
+	case <-time.After(hangLimit):
+		t.Fatalf("did not return within %v", hangLimit)
 	}
+}
+
+// promptHangLimit is how long requirePromptWithin waits for an evaluation with
+// the given budget before calling it hung. A race-detector build scales it to
+// the machine: worktime calibrates inside the test binary, so its factor
+// carries the detector's slowdown, but not exactly the slowdown the evaluation
+// sees, nor load arriving after calibration. Three budgets leave room for both,
+// while a dense-zone evaluation ten times slower than intended still exceeds them.
+func promptHangLimit(t *testing.T, budget time.Duration) time.Duration {
+	t.Helper()
+	if raceDetectorEnabled {
+		return worktime.Limit(t, 3*budget)
+	}
+	return 10 * time.Second
 }
 
 // A rule whose BY parts can never hold together -- the twenty-sixth weekday of
