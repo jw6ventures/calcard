@@ -1,8 +1,6 @@
 module github.com/jw6ventures/calcard
 
-go 1.26.0
-
-toolchain go1.26.10
+go 1.26.12
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
