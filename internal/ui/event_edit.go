@@ -188,6 +188,16 @@ type schedule struct {
 	// date is true for an instance of whole days, floating for one in no zone.
 	date, floating bool
 	start, end     time.Time
+	// length is what ends an instance starting at start, on clock when it is
+	// a DURATION counting days (ical.Duration.After).
+	length ical.Duration
+	clock  ical.LocalClock
+}
+
+// startingAt is s for an instance of the same series starting at start.
+func (s schedule) startingAt(start time.Time) schedule {
+	s.start, s.end = start, s.length.After(start, s.clock)
+	return s
 }
 
 // differs reports whether s and other are not the same time span, in the same
@@ -200,7 +210,8 @@ func (s schedule) differs(other schedule) bool {
 // readSchedule reads the schedule of a component with these content lines: its
 // DTSTART, and its end, which a DTEND or a DURATION gives, and which an instance
 // with neither has at its start, or at the end of its day if it is a date (RFC
-// 5545 §3.6.1). times resolves the times of the object holding it.
+// 5545 §3.6.1). Its days are counted on the clock of its DTSTART. times
+// resolves the times of the object holding it.
 func readSchedule(lines []string, times *ical.ObjectTimes) (schedule, bool) {
 	properties, _ := splitComponentBody(lines)
 	read := func(name string) (schedule, time.Time, bool) {
@@ -221,20 +232,30 @@ func readSchedule(lines []string, times *ical.ObjectTimes) (schedule, bool) {
 	if !ok {
 		return schedule{}, false
 	}
-	span.start, span.end = start, start
+	keyPart, value, _ := ical.SplitContentLine(firstPropertyLine(properties, "DTSTART"))
+	span.clock = times.LocalClock(keyPart, value)
 	switch {
 	case firstPropertyLine(properties, "DTEND") != "":
 		if _, end, ok := read("DTEND"); ok {
-			span.end = end
+			span.length = ical.ExactDuration(end.Sub(start))
 		}
 	case firstPropertyLine(properties, "DURATION") != "":
-		if length, ok := ical.ParseDuration(propertyValue(firstPropertyLine(properties, "DURATION"))); ok {
-			span.end = start.Add(length)
+		length, _ := ical.ParseDuration(propertyValue(firstPropertyLine(properties, "DURATION")))
+		switch {
+		case span.date:
+			length = ical.Duration{Days: ical.DurationDays(length)}
+		case length.Sign() < 0:
+			length = ical.ExactDuration(length.At24Hours())
 		}
+		span.length = length
 	case span.date:
-		span.end = start.AddDate(0, 0, 1)
+		span.length = ical.Duration{Days: 1}
 	}
-	return span, true
+	if span.date {
+		// The dates are held as UTC midnights, whatever zone they are read in.
+		span.clock = ical.UTCClock
+	}
+	return span.startingAt(start), true
 }
 
 // differentRules reports whether two components, given as content lines, have
@@ -296,14 +317,14 @@ func overrideRevised(source overrideSource, merged []string, times *ical.ObjectT
 		case source.instance != nil:
 			before = *source.instance
 		case previousID == "":
-			before.start, before.end = instance, instance.Add(before.end.Sub(before.start))
+			before = before.startingAt(instance)
 		default:
 			previousKeyPart, previousValue, _ := ical.SplitContentLine(previousID)
 			anchor, ok := times.ResolvePropertyTime(previousKeyPart, previousValue)
 			if !ok {
 				return false
 			}
-			before.start, before.end = before.start.Add(instance.Sub(anchor)), before.end.Add(instance.Sub(anchor))
+			before = before.startingAt(before.start.Add(instance.Sub(anchor)))
 		}
 	}
 	return before.differs(after)
@@ -971,22 +992,27 @@ func (m seriesMove) overrideOf(override, previous, master []string) []string {
 
 // retypedLength is the length an override with properties, starting at start
 // on the former series' wall clock, has once the series is turned from timed
-// to all-day or back, as overrideOf describes.
+// to all-day or back, as overrideOf describes. A DURATION previous states as
+// well is as long as it, however long either lasts from its own start.
 func (m seriesMove) retypedLength(properties []string, start time.Time, previous, master []string) (time.Duration, bool) {
 	var own time.Duration
 	if keyPart, value, ok := ical.SplitContentLine(firstPropertyLine(properties, "DTEND")); ok {
 		end, ok := m.formerWallClock(keyPart, strings.TrimSpace(value))
 		if !ok {
-			return seriesLength(master)
+			return m.seriesLength(master)
 		}
 		own = end.Sub(start)
 	} else if duration, ok := ical.ParseDuration(propertyValue(firstPropertyLine(properties, "DURATION"))); ok {
-		own = duration
+		former, formerRead := ical.ParseDuration(propertyValue(firstPropertyLine(previous, "DURATION")))
+		if formerRead && duration == former && firstPropertyLine(previous, "DTEND") == "" {
+			return m.seriesLength(master)
+		}
+		own = m.wallClockLength(duration, start)
 	} else {
-		return seriesLength(master)
+		return m.seriesLength(master)
 	}
-	if former, ok := seriesLength(previous); ok && own == former {
-		return seriesLength(master)
+	if former, ok := m.seriesLength(previous); ok && own == former {
+		return m.seriesLength(master)
 	}
 	if m.to.date {
 		const day = 24 * time.Hour
@@ -996,20 +1022,37 @@ func (m seriesMove) retypedLength(properties []string, start time.Time, previous
 }
 
 // seriesLength is how long each instance of a series with master's properties
-// lasts in wall-clock time: from its DTSTART to its DTEND, or its DURATION.
-func seriesLength(master []string) (time.Duration, bool) {
-	if firstPropertyLine(master, "DTEND") == "" {
-		return ical.ParseDuration(propertyValue(firstPropertyLine(master, "DURATION")))
-	}
+// lasts in wall-clock time: from its DTSTART to its DTEND, or its DURATION,
+// which only the series as it was, in its former zone, states.
+func (m seriesMove) seriesLength(master []string) (time.Duration, bool) {
 	start, ok := readSeriesTime(master, "DTSTART")
 	if !ok {
 		return 0, false
+	}
+	if firstPropertyLine(master, "DTEND") == "" {
+		duration, ok := ical.ParseDuration(propertyValue(firstPropertyLine(master, "DURATION")))
+		return m.wallClockLength(duration, start.wall), ok
 	}
 	end, ok := readSeriesTime(master, "DTEND")
 	if !ok || end.date != start.date {
 		return 0, false
 	}
 	return end.wall.Sub(start.wall), true
+}
+
+// wallClockLength is how much later the wall clock of the series' former zone
+// shows an instance starting at start on it, and lasting duration, to end: the
+// whole days duration reaches into for a series of dates, and an exact
+// duration's own length, whatever the clocks do meanwhile.
+func (m seriesMove) wallClockLength(duration ical.Duration, start time.Time) time.Duration {
+	switch {
+	case m.from.date:
+		return start.AddDate(0, 0, ical.DurationDays(duration)).Sub(start)
+	case duration.Days == 0:
+		return duration.Time
+	default:
+		return m.fromZone.WallClock(duration.After(m.fromZone.Instant(start), m.fromZone)).Sub(start)
+	}
 }
 
 // formerWallClock is the wall clock, or date's midnight, a value of a property

@@ -322,7 +322,7 @@ func compareFreeBusyPlacement(a, b freeBusyInterval) int {
 // non-recurring paths cannot disagree about the same event.
 type freeBusyExtent struct {
 	start   time.Time
-	length  time.Duration
+	length  ical.Duration
 	resolve ical.RecurrenceTimeResolver
 }
 
@@ -342,10 +342,13 @@ type freeBusyExtent struct {
 func (c freeBusyCandidate) extent(master *icalNode) (freeBusyExtent, bool) {
 	if dtstart, ok := c.matcher.dateValue(master, "DTSTART", noShift); ok {
 		length := c.matcher.occurrenceWindow(master, dtstart)
-		end := withStoredDTEndFallback(c.matcher, master, c.event, dtstart, dtstart.instant.Add(length))
+		if length.Sign() == 0 {
+			end := withStoredDTEndFallback(c.matcher, master, c.event, dtstart, dtstart.instant)
+			length = ical.ExactDuration(end.Sub(dtstart.instant))
+		}
 		return freeBusyExtent{
 			start:   dtstart.instant,
-			length:  end.Sub(dtstart.instant),
+			length:  length,
 			resolve: c.matcher,
 		}, true
 	}
@@ -354,7 +357,7 @@ func (c freeBusyCandidate) extent(master *icalNode) (freeBusyExtent, bool) {
 	}
 	return freeBusyExtent{
 		start:   *c.event.DTStart,
-		length:  freeBusyColumnLength(c.event, *c.event.DTStart),
+		length:  ical.ExactDuration(freeBusyColumnLength(c.event, *c.event.DTStart)),
 		resolve: c.matcher,
 	}, true
 }

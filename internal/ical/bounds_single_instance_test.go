@@ -203,6 +203,8 @@ func componentOccupies(times *ObjectTimes, component *Component) (start, end tim
 	extent := EventEnd{Start: start, StartIsDate: len(strings.TrimSpace(dtstart.Value)) == len(DateLayout)}
 	if extent.StartIsDate {
 		extent.StartDate = CivilDate(start)
+	} else {
+		extent.Clock = times.LocalClock(dtstart.KeyPart, dtstart.Value)
 	}
 	if dtend, found := ComponentProperty(component, "DTEND"); found {
 		if resolved, ok := times.ResolvePropertyTime(dtend.KeyPart, dtend.Value); ok {
@@ -233,6 +235,7 @@ func TestConservativeRecurrenceBoundsContainEveryInstanceTheReadersPlace(t *test
 		"duration":         {"DTSTART:20260310T100000Z", "DURATION:P2DT3H"},
 		"all-day duration": {"DTSTART;VALUE=DATE:20260310", "DURATION:PT1H"},
 		"floating":         {"DTSTART:20260310T230000", "DTEND:20260311T010000"},
+		"over a fall back": {"DTSTART;TZID=America/New_York:20261031T120000", "DURATION:P1DT3H"},
 	}
 	overrides := map[string][]string{
 		"before":         {"RECURRENCE-ID:20260320T100000Z", "DTSTART:20260201T100000Z", "DTEND:20260201T110000Z"},

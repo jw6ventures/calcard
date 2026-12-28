@@ -354,7 +354,7 @@ func validatePropertyValues(node *icalNode) *calendarObjectFault {
 			// A zero DURATION is legal and makes an event or task an instant,
 			// but an alarm repeating at no interval is not something to deliver.
 			duration, ok := ical.ParseDuration(property.value)
-			if !ok || duration < 0 || (duration == 0 && node.name == "VALARM") {
+			if !ok || duration.Sign() < 0 || (duration.Sign() == 0 && node.name == "VALARM") {
 				return invalidCalendarData()
 			}
 		case "RRULE":

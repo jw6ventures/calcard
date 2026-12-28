@@ -437,8 +437,8 @@ func physicalLineEnd(raw string, start int) (end, next int) {
 // it, saying what they were read as.
 //
 // Every duration that ical.ParseDuration reads but ical.ValidDuration refuses
-// (§3.3.6) is written as ical.FormatDuration spells the length ParseDuration
-// reads. It reads the durations strictDurations checks: DURATION, a relative
+// (§3.3.6) is written as ical.FormatDuration spells the days and the time
+// ParseDuration reads. It reads the durations strictDurations checks: DURATION, a relative
 // TRIGGER, and the duration that ends a period of an RDATE or FREEBUSY. An
 // EXDATE or RDATE that uniformDateList refuses is written as two, one holding
 // its dates and one the rest.
@@ -512,18 +512,18 @@ func canonicalDurationLine(line string) (string, bool) {
 	return keyPart + ":" + value, found
 }
 
-// canonicalDuration is value spelled as ical.FormatDuration spells the length
-// ical.ParseDuration reads, when ical.ValidDuration refuses it but
-// ParseDuration reads it.
+// canonicalDuration is value spelled as ical.FormatDuration spells the days and
+// the time ical.ParseDuration reads, when ical.ValidDuration refuses it but
+// ParseDuration reads it. 24 hours are not a day, so neither becomes the other.
 func canonicalDuration(value string) (string, bool) {
 	if ical.ValidDuration(value) {
 		return value, false
 	}
-	length, ok := ical.ParseDuration(value)
+	duration, ok := ical.ParseDuration(value)
 	if !ok {
 		return value, false
 	}
-	return ical.FormatDuration(length), true
+	return ical.FormatDuration(duration), true
 }
 
 // canonicalPeriodDurations is canonicalDuration for the duration ending each

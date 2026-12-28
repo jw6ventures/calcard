@@ -14,6 +14,10 @@ import (
 // it belongs to, RELATED=END anchors past the end of that occurrence, and every
 // REPEAT carries it further still. The widest reading is taken here and the
 // exact §9.9 condition judges each candidate afterwards.
+//
+// window is the longest an occurrence lasts. The nominal days of a TRIGGER and
+// of a repeat are taken at their longest, since the anchor they are counted
+// from may be on any clock.
 func (m calendarTimeRangeMatcher) alarmScanLead(node *icalNode, window time.Duration) time.Duration {
 	if node.name != "VALARM" {
 		return 0
@@ -29,17 +33,15 @@ func (m calendarTimeRangeMatcher) alarmScanLead(node *icalNode, window time.Dura
 	lead := addScanLead(0, window, limit)
 	if property, ok := node.first("TRIGGER"); ok {
 		if trigger, ok := ical.ParseDuration(strings.TrimSpace(property.value)); ok {
-			if trigger < 0 {
-				trigger = -trigger
-			}
-			lead = addScanLead(lead, trigger, limit)
+			lead = addScanLead(lead, trigger.Longest(), limit)
 		}
 	}
-	if repeat, every, ok := alarmRepeats(node); ok && repeat > 0 && every > 0 {
-		if every >= limit/time.Duration(repeat) {
+	if repeat, every, ok := alarmRepeats(node); ok && repeat > 0 {
+		longest := every.Longest()
+		if longest >= limit/time.Duration(repeat) {
 			return limit
 		}
-		lead = addScanLead(lead, time.Duration(repeat)*every, limit)
+		lead = addScanLead(lead, time.Duration(repeat)*longest, limit)
 	}
 	return lead
 }
@@ -57,9 +59,10 @@ func addScanLead(lead, add, limit time.Duration) time.Duration {
 }
 
 // alarmInTimeRange applies the §9.9 VALARM condition to every trigger the alarm
-// fires, which is the initial one plus each REPEAT.
+// fires, which is the initial one plus each REPEAT, one alarm DURATION after
+// the firing before it.
 func (m calendarTimeRangeMatcher) alarmInTimeRange(node, parent *icalNode, start, end time.Time, shift instantShift) bool {
-	trigger, ok := m.alarmTriggerTime(node, parent, shift)
+	trigger, clock, ok := m.alarmTriggerTime(node, parent, shift)
 	if !ok {
 		return false
 	}
@@ -67,7 +70,10 @@ func (m calendarTimeRangeMatcher) alarmInTimeRange(node, parent *icalNode, start
 	if !ok {
 		return false
 	}
-	fires, ok := firstFiringFrom(trigger, repeat, repeatEvery, start)
+	if repeatEvery.Days != 0 && clock != ical.UTCClock {
+		return m.nominalFiringInTimeRange(trigger, repeat, repeatEvery, clock, start, end)
+	}
+	fires, ok := firstFiringFrom(trigger, repeat, repeatEvery.At24Hours(), start)
 	return ok && end.After(fires)
 }
 
@@ -95,19 +101,17 @@ func firstFiringFrom(trigger time.Time, repeat int, every time.Duration, from ti
 // trigger, and how far apart. RFC 5545 §3.6.6 pairs REPEAT with DURATION, so
 // one without the other fires once. ok is false for a REPEAT value that is no
 // count at all, which is a malformed alarm rather than one that never fires.
-func alarmRepeats(node *icalNode) (int, time.Duration, bool) {
+func alarmRepeats(node *icalNode) (int, ical.Duration, bool) {
 	repeat := 0
 	if value := strings.TrimSpace(node.value("REPEAT")); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 0 {
-			return 0, 0, false
+			return 0, ical.Duration{}, false
 		}
 		repeat = parsed
 	}
 	every, hasEvery := componentDuration(node, "DURATION")
-	// Whole seconds are the finest a DURATION writes, so a shorter interval is
-	// one ical.ParseDuration overflowed on, and says no more than none does.
-	if repeat > 0 && (!hasEvery || every < time.Second) {
+	if repeat > 0 && (!hasEvery || every.Sign() <= 0) {
 		repeat = 0
 	}
 	return repeat, every, true
@@ -135,54 +139,55 @@ func hasAbsoluteAlarmTrigger(node *icalNode) bool {
 
 // alarmTriggerTime resolves TRIGGER in both RFC 5545 §3.8.6.3 forms: an
 // absolute DATE-TIME, or a duration relative to the enclosing component's start
-// or end. RELATED defaults to START.
-func (m calendarTimeRangeMatcher) alarmTriggerTime(node, parent *icalNode, shift instantShift) (time.Time, bool) {
+// or end, counted on the local clock of the property that places it. RELATED
+// defaults to START. clock is the one the alarm's repeats are counted on in
+// turn.
+func (m calendarTimeRangeMatcher) alarmTriggerTime(node, parent *icalNode, shift instantShift) (trigger time.Time, clock ical.LocalClock, ok bool) {
 	property, ok := node.first("TRIGGER")
 	if !ok {
-		return time.Time{}, false
+		return time.Time{}, nil, false
 	}
 	value := strings.TrimSpace(property.value)
 	if duration, ok := ical.ParseDuration(value); ok {
 		if parent == nil {
-			return time.Time{}, false
+			return time.Time{}, nil, false
 		}
 		anchor, ok := m.alarmAnchor(parent, property, shift)
 		if !ok {
-			return time.Time{}, false
+			return time.Time{}, nil, false
 		}
-		return anchor.Add(duration), true
+		clock := m.clock(anchor)
+		return duration.After(anchor.instant, clock), clock, true
 	}
-	form, ok := parseICalDateForm(value)
-	if !ok {
-		return time.Time{}, false
-	}
-	return m.resolveInstant(property.parameters["TZID"], value, form)
+	absolute, ok := m.dateValue(node, "TRIGGER", noShift)
+	return absolute.instant, m.clock(absolute), ok
 }
 
-func (m calendarTimeRangeMatcher) alarmAnchor(parent *icalNode, trigger icalProperty, shift instantShift) (time.Time, bool) {
+// alarmAnchor is what a relative trigger of an alarm of parent is counted from:
+// the property that places the start or the end RELATED names, at that instant.
+// An end no property states is counted from the DTSTART, whose clock it is on.
+func (m calendarTimeRangeMatcher) alarmAnchor(parent *icalNode, trigger icalProperty, shift instantShift) (icalTimeValue, bool) {
+	dtstart, hasStart := m.dateValue(parent, "DTSTART", shift)
 	if !strings.EqualFold(strings.TrimSpace(trigger.parameters["RELATED"]), "END") {
-		dtstart, ok := m.dateValue(parent, "DTSTART", shift)
-		return dtstart.instant, ok
+		return dtstart, hasStart
 	}
 	if parent.name == "VEVENT" {
-		dtstart, ok := m.dateValue(parent, "DTSTART", shift)
-		if !ok {
-			return time.Time{}, false
+		if !hasStart {
+			return icalTimeValue{}, false
 		}
-		return m.eventOccurrenceEnd(parent, dtstart, shift), true
+		if m.eventEnd(parent, dtstart, shift).UsableEnd() && !dtstart.isDate {
+			return m.dateValue(parent, "DTEND", shift)
+		}
+		dtstart.instant = m.eventOccurrenceEnd(parent, dtstart, shift)
+		return dtstart, true
 	}
-	if dtend, ok := m.dateValue(parent, "DTEND", shift); ok {
-		return dtend.instant, true
+	for _, name := range []string{"DTEND", "DUE"} {
+		if end, ok := m.dateValue(parent, name, shift); ok {
+			return end, true
+		}
 	}
-	if due, ok := m.dateValue(parent, "DUE", shift); ok {
-		return due.instant, true
+	if duration, ok := componentDuration(parent, "DURATION"); hasStart && ok {
+		dtstart.instant = m.startPlusDuration(dtstart, duration)
 	}
-	dtstart, ok := m.dateValue(parent, "DTSTART", shift)
-	if !ok {
-		return time.Time{}, false
-	}
-	if duration, ok := componentDuration(parent, "DURATION"); ok {
-		return m.startPlusDuration(dtstart, duration), true
-	}
-	return dtstart.instant, true
+	return dtstart, hasStart
 }

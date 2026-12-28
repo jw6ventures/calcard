@@ -203,8 +203,9 @@ DROP INDEX IF EXISTS idx_dav_dead_properties_resource;
 -- are several masters. A master's own DURATION is one on its own lines, not
 -- on those of a component nested in it, such as a VALARM's, and an
 -- override's is not its master's: the stored bounds already hold the
--- overrides. A day of a DURATION is 24 hours there, as a write reads it,
--- whatever the session's time zone. A master giving DURATION more than once,
+-- overrides. A day of a DURATION is 24 hours there, whatever the session's
+-- time zone; the statement after this one adds what a clock change can make
+-- it last beyond them. A master giving DURATION more than once,
 -- none, one no interval reads, as the v1.2.0 bound repair judges it, or one
 -- not above zero, opens the end to the sentinel, as a write does; so does a
 -- row without dtstart. A row is written only when its bounds change, and
@@ -362,6 +363,48 @@ ALTER TABLE events ENABLE TRIGGER trg_events_increment_ctag;
 ALTER TABLE events ENABLE TRIGGER trg_events_touch_last_modified;
 END
 $single_instance_bounds$;
+
+-- Move the end of the stored bounds a day later for every recurring object that
+-- writes a DURATION.
+--
+-- Earlier releases read a day of a DURATION as 24 hours. RFC 5545 §3.3.6 has it
+-- keep the local time, so one across a clock change can last longer, and the
+-- last instance then ends after the recurrence_until stored for it: the
+-- time-range narrowing would leave the object out of the hours in between
+-- until its next write. Clock changes are hours long, so a day covers them.
+--
+-- A row is widened when its recurrence_until is finite -- neither NULL nor the
+-- sentinel, past which there is nothing to widen -- and its body, unfolded and
+-- read under the "C" collation as the statement above reads it, holds the word
+-- DURATION, in whichever component. That widens rows whose DURATION counts no
+-- days, or belongs to an alarm: a bound later than the last end costs a range
+-- one candidate the exact reading then leaves out, and the next write of the
+-- object stores its exact bound. Running the statement again widens the bound
+-- by another day, up to the sentinel, and never narrows it.
+--
+-- Only the bound changes, so the triggers are off and each calendar is moved
+-- once, as above.
+DO $duration_bounds$
+BEGIN
+ALTER TABLE events DISABLE TRIGGER trg_events_touch_last_modified;
+ALTER TABLE events DISABLE TRIGGER trg_events_increment_ctag;
+
+WITH widened AS (
+    UPDATE events
+        SET recurrence_until = LEAST(recurrence_until + interval '24 hours', '9999-12-31T23:59:59Z')
+        WHERE recurrence_until < '9999-12-31T23:59:59Z'
+          AND regexp_replace(raw_ical COLLATE "C", E'(?:\\r\\n?|\\n)[ \\t]', '', 'g') ~* 'DURATION'
+        RETURNING calendar_id
+)
+UPDATE calendars
+    SET ctag = ctag + 1,
+        updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
+    WHERE id IN (SELECT calendar_id FROM widened);
+
+ALTER TABLE events ENABLE TRIGGER trg_events_increment_ctag;
+ALTER TABLE events ENABLE TRIGGER trg_events_touch_last_modified;
+END
+$duration_bounds$;
 
 -- Bound the DAV state earlier releases stored without a limit.
 --

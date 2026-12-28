@@ -324,7 +324,7 @@ func TestRequestWorkIsChargedForWorkDoneNotChunksDrawn(t *testing.T) {
 	raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260101T090000Z\r\nRRULE:FREQ=WEEKLY;COUNT=10\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	dtstart := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
 	for range 2000 {
-		periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, dtstart, dtstart.AddDate(0, 6, 0), MaxRecurrenceInstances, nil, pool)
+		periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), dtstart, dtstart.AddDate(0, 6, 0), MaxRecurrenceInstances, nil, pool)
 		if err != nil || len(periods) != 10 {
 			t.Fatalf("expanded %d periods, %v; want the series' 10", len(periods), err)
 		}
@@ -389,11 +389,11 @@ func TestRecurrenceSlotsStopsOnASpentPool(t *testing.T) {
 	raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260101T090000Z\r\nRRULE:FREQ=DAILY;COUNT=500\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	dtstart := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
 	until := dtstart.AddDate(2, 0, 0)
-	if slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, time.Hour, dtstart, until, MaxRecurrenceInstances, nil, NewRequestWork(nil, 1_000_000)); err != nil || len(slots) != 500 {
+	if slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, ExactDuration(time.Hour), dtstart, until, MaxRecurrenceInstances, nil, NewRequestWork(nil, 1_000_000)); err != nil || len(slots) != 500 {
 		t.Fatalf("on a pool that holds the walk: %d slots, %v; want the series' 500", len(slots), err)
 	}
 	spent := NewRequestWork(nil, 10)
-	if _, err := RecurrenceSlots(raw, "VEVENT", dtstart, time.Hour, dtstart, until, MaxRecurrenceInstances, nil, spent); err == nil || !spent.Exhausted() {
+	if _, err := RecurrenceSlots(raw, "VEVENT", dtstart, ExactDuration(time.Hour), dtstart, until, MaxRecurrenceInstances, nil, spent); err == nil || !spent.Exhausted() {
 		t.Errorf("on a pool of ten units: %v, exhausted %v; want the expansion refused for the pool", err, spent.Exhausted())
 	}
 }

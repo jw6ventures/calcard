@@ -440,7 +440,7 @@ func icalPeriodList(root *icalNode, property icalProperty, utcOnly bool) ([]time
 			instants = append(instants, parsedEnd...)
 			continue
 		}
-		if duration, ok := ical.ParseDuration(end); !ok || duration <= 0 {
+		if duration, ok := ical.ParseDuration(end); !ok || duration.Sign() <= 0 {
 			return nil, false
 		}
 	}

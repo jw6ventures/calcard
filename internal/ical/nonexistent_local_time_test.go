@@ -294,7 +294,7 @@ func TestRecurrenceMovesInstancesForwardOnSkippedLocalTimes(t *testing.T) {
 				t.Errorf("VisitRecurrenceInstances() = %v, want %v", utcStrings(instances), utcStrings(tt.want))
 			}
 
-			periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, tt.resolve, nil)
+			periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, tt.resolve, nil)
 			if err != nil {
 				t.Fatalf("RecurringBusyPeriods() err = %v", err)
 			}
@@ -307,7 +307,7 @@ func TestRecurrenceMovesInstancesForwardOnSkippedLocalTimes(t *testing.T) {
 				t.Errorf("RecurringBusyPeriods() = %v, want %v", utcStrings(busy), utcStrings(tt.want))
 			}
 
-			slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, tt.resolve, nil)
+			slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, tt.resolve, nil)
 			if err != nil {
 				t.Fatalf("RecurrenceSlots() err = %v", err)
 			}
@@ -794,7 +794,7 @@ func TestOverrideOfASkippedInstanceReplacesTheGeneratedSlot(t *testing.T) {
 	dtstart, _ := ParsePropertyDateTimeLocal("DTSTART;TZID=Europe/Berlin", "20260322T023000")
 	rangeStart, rangeEnd := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 
-	periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +809,7 @@ func TestOverrideOfASkippedInstanceReplacesTheGeneratedSlot(t *testing.T) {
 		t.Errorf("RecurringBusyPeriods() = %v, want %v", utcStrings(busy), utcStrings(want))
 	}
 
-	slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
+	slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,7 +965,7 @@ func TestRecurrenceBoundsCoverTheInstanceAfterASkippedLocalTime(t *testing.T) {
 			if !ok {
 				t.Fatal("DTSTART did not resolve")
 			}
-			periods, err := RecurringBusyPeriods(tt.raw, dtstart, time.Hour, RecurrenceStartSentinel, RecurrenceUntilSentinel, MaxRecurrenceInstances, tt.resolve, nil)
+			periods, err := RecurringBusyPeriods(tt.raw, dtstart, ExactDuration(time.Hour), RecurrenceStartSentinel, RecurrenceUntilSentinel, MaxRecurrenceInstances, tt.resolve, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1147,7 +1147,7 @@ func TestOrderedByInstantOfAGapBatchScalesLinearly(t *testing.T) {
 	assertScalesLinearly(t, 10080, func(n int) func() {
 		raw, dtstart := gapCrossingBatchRule(n / 1440)
 		return func() {
-			if _, err := RecurringBusyPeriods(raw, dtstart, time.Second, rangeStart, rangeEnd, 2*n, nil, nil); err != nil {
+			if _, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Second), rangeStart, rangeEnd, 2*n, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1199,7 +1199,7 @@ func TestBySetPosNumbersAGapDaysCandidatesByInstant(t *testing.T) {
 		t.Errorf("VisitRecurrenceInstances() = %v, want %v", utcStrings(instances), utcStrings(want))
 	}
 
-	periods, err := RecurringBusyPeriods(raw, dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
+	periods, err := RecurringBusyPeriods(raw, dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1212,7 +1212,7 @@ func TestBySetPosNumbersAGapDaysCandidatesByInstant(t *testing.T) {
 		t.Errorf("RecurringBusyPeriods() = %v, want %v", utcStrings(busy), utcStrings(want))
 	}
 
-	slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, time.Hour, rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
+	slots, err := RecurrenceSlots(raw, "VEVENT", dtstart, ExactDuration(time.Hour), rangeStart, rangeEnd, MaxRecurrenceInstances, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

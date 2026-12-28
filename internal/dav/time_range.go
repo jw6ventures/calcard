@@ -17,9 +17,13 @@ type icalTimeValue struct {
 	instant time.Time
 	isDate  bool
 	// date is the date a DATE value names, as its UTC midnight; tzid the
-	// zone its property names, which resolves it.
+	// zone its property names, which resolves it, or, for a value rewritten in
+	// UTC (icalProperty.writtenTZID), the one it was written in.
 	date time.Time
 	tzid string
+	// inUTC reports a DATE-TIME written in UTC, and rewritten one that
+	// expansion rewrote in it.
+	inUTC, rewritten bool
 }
 
 // calendarTimeRangeMatcher evaluates RFC 4791 §9.9 against one calendar object
@@ -65,6 +69,8 @@ type matcherIndexes struct {
 	// one goroutine, so it needs none of the locking the parsed tree's own
 	// index takes.
 	observances map[string]*ical.IndexedTimezoneObservances
+	// skippedTimes holds the local times each clock an alarm repeats on skips.
+	skippedTimes map[skippedTimesKey]skippedTimes
 }
 
 func newCalendarTimeRangeMatcher(raw string, root *icalNode, zone floatingZone) calendarTimeRangeMatcher {
@@ -145,10 +151,14 @@ func (m calendarTimeRangeMatcher) dateValue(node *icalNode, name string, shift i
 		return icalTimeValue{}, false
 	}
 	resolved := icalTimeValue{instant: shift.apply(instant), isDate: form == icalDateOnly, tzid: tzid}
+	if form == icalUTCDateTime {
+		resolved.tzid, resolved.rewritten = property.writtenTZID, property.writtenTZID != ""
+		resolved.inUTC = !resolved.rewritten
+	}
 	if resolved.isDate {
 		resolved.date, _ = ical.DateOf(value)
 		if shift != noShift {
-			resolved.date = m.LocalDate(tzid, resolved.instant)
+			resolved.date = m.localDate(tzid, resolved.instant)
 		}
 	}
 	return resolved, true
@@ -177,43 +187,115 @@ func (m calendarTimeRangeMatcher) seriesStart(node *icalNode, shift instantShift
 // for a date it skips -- and wherever the zone's day begins on a date whose
 // clocks change at midnight.
 func (m calendarTimeRangeMatcher) dateMidnight(value icalTimeValue, date time.Time) time.Time {
-	return m.midnight(value.tzid, date)
+	return m.LocalClock(value.tzid).Instant(date)
 }
 
-// DateMidnight is the instant date begins where a DATE property carrying the
-// TZID tzid is read, as ResolvePropertyTime reads one naming date. It is the
-// ical.DateMidnightResolver a recurrence expansion places the days of an
-// all-day series through, once for each date it reaches.
-func (m calendarTimeRangeMatcher) DateMidnight(tzid string, date time.Time) time.Time {
-	return m.midnight(tzid, date)
+// localDate is the date instant falls on, as its UTC midnight, on the clock of
+// the zone tzid names.
+func (m calendarTimeRangeMatcher) localDate(tzid string, instant time.Time) time.Time {
+	return ical.CivilDate(m.LocalClock(tzid).WallClock(instant))
 }
 
-// midnight is resolveInstant for a DATE naming date in the zone tzid names,
-// read from its fields rather than its spelling.
-func (m calendarTimeRangeMatcher) midnight(tzid string, date time.Time) time.Time {
-	if tzid = strings.TrimSpace(tzid); tzid != "" {
-		if instant, ok := zonedWallInstant(m.timezoneObservances(tzid), tzid, date); ok {
+// clock is the local clock value is written on: UTC's for one written in UTC,
+// else that of the zone its property names.
+func (m calendarTimeRangeMatcher) clock(value icalTimeValue) ical.LocalClock {
+	if value.inUTC {
+		return ical.UTCClock
+	}
+	return m.LocalClock(value.tzid)
+}
+
+var _ ical.LocalClockResolver = calendarTimeRangeMatcher{}
+
+// LocalClock is the clock of the zone resolveInstant reads the TZID tzid
+// through -- the definition the resource ships, else the host's -- and of the
+// matcher's zone for an empty tzid or one neither defines. A recurrence
+// expansion places the days of an all-day series, dates its slots and counts
+// nominal days on it.
+func (m calendarTimeRangeMatcher) LocalClock(tzid string) ical.LocalClock {
+	tzid = strings.TrimSpace(tzid)
+	if tzid == "" {
+		if m.zone.readsUTC() {
+			return ical.UTCClock
+		}
+		return zoneClock{floating: m.zone}
+	}
+	observances := m.timezoneObservances(tzid)
+	if observances == nil && ical.UTCName(tzid) {
+		return ical.UTCClock
+	}
+	return zoneClock{tzid: tzid, observances: observances, floating: m.zone}
+}
+
+// zoneClock is the clock of the zone tzid names: that of observances, the
+// definition a resource ships for it, else of the host's zone of that name,
+// else of floating, the zone floating values are read in, which an empty tzid
+// names outright.
+type zoneClock struct {
+	tzid        string
+	observances *ical.IndexedTimezoneObservances
+	floating    floatingZone
+}
+
+func (c zoneClock) Instant(wall time.Time) time.Time {
+	if c.tzid != "" {
+		if instant, ok := zonedWallInstant(c.observances, c.tzid, wall); ok {
 			return instant
 		}
 	}
-	return m.zone.resolveWall(date)
+	return c.floating.resolveWall(wall)
 }
 
-// LocalDate is the date instant falls on, as its UTC midnight: its wall
-// clock's date in the zone resolveInstant reads the TZID tzid through -- the
-// definition the resource ships, else the host's -- and in the matcher's zone
-// for an empty tzid or one neither defines. It is the ical.LocalDateReader a
-// recurrence expansion dates its slots by.
-func (m calendarTimeRangeMatcher) LocalDate(tzid string, instant time.Time) time.Time {
-	if tzid = strings.TrimSpace(tzid); tzid != "" {
-		if offset, ok := observanceOffsetAtInstant(m.timezoneObservances(tzid), instant); ok {
-			return ical.CivilDate(instant.Add(offset).UTC())
+func (c zoneClock) WallClock(instant time.Time) time.Time {
+	if c.tzid != "" {
+		if offset, ok := observanceOffsetAtInstant(c.observances, instant); ok {
+			return instant.Add(offset).UTC()
 		}
-		if loc, ok := ical.HostLocation(tzid); ok {
-			return ical.CivilDate(instant.In(loc))
+		if loc, ok := ical.HostLocation(c.tzid); ok {
+			return ical.WallFields(instant.In(loc))
 		}
 	}
-	return ical.CivilDate(m.zone.wallClock(instant))
+	return ical.WallFields(c.floating.wallClock(instant))
+}
+
+// gaps lists where c skips local times, from the definition Instant reads,
+// per ical.LocalTimeGapLister.
+func (c zoneClock) gaps(after, through time.Time) ([]ical.LocalTimeGap, bool) {
+	if c.tzid != "" {
+		if c.observances != nil {
+			return c.observances.Gaps(after, through, sharedTimezoneOnsets)
+		}
+		if _, ok := ical.HostLocation(c.tzid); ok {
+			return ical.PropertyTimeResolver(nil).LocalTimeGaps(c.tzid, after, through)
+		}
+	}
+	if c.floating.observances != nil {
+		return c.floating.observances.Gaps(after, through, sharedTimezoneOnsets)
+	}
+	if c.floating.loc != nil {
+		return ical.PropertyTimeResolver(nil).LocalTimeGaps(c.floating.loc.String(), after, through)
+	}
+	return nil, true
+}
+
+// offsets lists the UTC offsets c keeps from from through through, from the
+// definition Instant reads, per ical.IndexedTimezoneObservances.Offsets.
+func (c zoneClock) offsets(from, through time.Time) ([]ical.ZoneOffset, bool) {
+	if c.tzid != "" {
+		if c.observances != nil {
+			return c.observances.Offsets(from, through, sharedTimezoneOnsets)
+		}
+		if loc, ok := ical.HostLocation(c.tzid); ok {
+			return ical.HostOffsets(loc, from, through), true
+		}
+	}
+	if c.floating.observances != nil {
+		return c.floating.observances.Offsets(from, through, sharedTimezoneOnsets)
+	}
+	if c.floating.loc != nil {
+		return ical.HostOffsets(c.floating.loc, from, through), true
+	}
+	return nil, true
 }
 
 func (m calendarTimeRangeMatcher) resolveInstant(tzid, value string, form icalDateForm) (time.Time, bool) {
@@ -304,10 +386,10 @@ func (m calendarTimeRangeMatcher) LocalTimeGaps(tzid string, after, through time
 	return observances.Gaps(after, through, sharedTimezoneOnsets)
 }
 
-func componentDuration(node *icalNode, name string) (time.Duration, bool) {
+func componentDuration(node *icalNode, name string) (ical.Duration, bool) {
 	property, ok := node.first(name)
 	if !ok {
-		return 0, false
+		return ical.Duration{}, false
 	}
 	return ical.ParseDuration(property.value)
 }

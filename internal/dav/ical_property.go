@@ -14,6 +14,10 @@ type icalProperty struct {
 	keyPart    string
 	value      string
 	parameters map[string]string
+	// writtenTZID is the TZID a DATE-TIME was written with that utcProperty
+	// has rewritten in UTC, whose clock the nominal days of a duration beside
+	// it are still counted on. It is empty for a property as it is stored.
+	writtenTZID string
 }
 
 var knownICalendarProperties = nameSet(
