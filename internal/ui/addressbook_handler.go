@@ -703,9 +703,10 @@ func (h *Handler) MoveContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The service decides the move as a CardDAV MOVE is decided, on DAV:unbind
-	// here and DAV:bind on the target rather than the write-content an edit
-	// needs, so the pages only have to be ones the user can see.
+	// The service decides the move as a CardDAV MOVE is decided, on DAV:read on
+	// the contact, DAV:unbind here and DAV:bind on the target rather than the
+	// write-content an edit needs, so the pages only have to be ones the user
+	// can see.
 	user, _ := auth.UserFromContext(r.Context())
 	if _, err := h.contacts.GetAddressBook(r.Context(), user, bookID); err != nil {
 		h.writeContactAccessError(w, err)

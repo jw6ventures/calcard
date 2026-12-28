@@ -191,6 +191,36 @@ func TestContactCopyAndMoveRejectUnauthorizedSourceBeforeContactLookup(t *testin
 	}
 }
 
+func TestMoveContactToAnotherAddressBookRequiresSourceReadPrivilege(t *testing.T) {
+	delegate := &store.User{ID: 2}
+	bookRepo := &fakeAddressBookRepo{books: map[int64]*store.AddressBook{
+		2: {ID: 2, UserID: delegate.ID, Name: "Destination"},
+		9: {ID: 9, UserID: 1, Name: "Shared"},
+	}}
+	contactRepo := &fakeContactRepo{contacts: map[string]*store.Contact{
+		"9:secret": {AddressBookID: 9, UID: "secret", ResourceName: "secret", RawVCard: buildVCard("3.0", "UID:secret", "FN:Secret"), ETag: "etag-secret"},
+	}}
+	aclRepo := &fakeACLRepo{entries: []store.ACLEntry{
+		delegateACE("/dav/addressbooks/9", "read", true),
+		delegateACE("/dav/addressbooks/9", "unbind", true),
+		delegateACE("/dav/addressbooks/9/secret", "read", false),
+	}}
+	h := &DavServer{store: &store.Store{AddressBooks: bookRepo, Contacts: contactRepo, ACLEntries: aclRepo}}
+	req := newCopyMoveRequest("MOVE", "/dav/addressbooks/9/secret.vcf", "/dav/addressbooks/2/copied.vcf", delegate)
+
+	rr := serve(h, nil, req)
+
+	if rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "need-privileges") {
+		t.Fatalf("MOVE without source read = %d, want a plain 404: %s", rr.Code, rr.Body.String())
+	}
+	if source, _ := contactRepo.GetByResourceName(req.Context(), 9, "secret"); source == nil {
+		t.Fatal("refused MOVE removed the source")
+	}
+	if destination, _ := contactRepo.GetByResourceName(req.Context(), 2, "copied"); destination != nil {
+		t.Fatalf("refused MOVE created %#v", destination)
+	}
+}
+
 func TestCopyDoesNotRequireSourceLockTokenAndPreservesDestinationLock(t *testing.T) {
 	user := &store.User{ID: 1, PrimaryEmail: "owner@example.com"}
 	bookRepo := &fakeAddressBookRepo{
