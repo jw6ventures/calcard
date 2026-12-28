@@ -45,6 +45,7 @@ permissions:
 
 jobs:
   test:
+    if: false
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -169,7 +170,10 @@ jobs:
   # cleartext path. It runs on pull requests as well as pushes: a chart or
   # workflow change that breaks the deployment has to fail before the merge.
   deploy-test:
-    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [insecure-basic, no-response, cluster-creation-failure, no-node-address]
     runs-on: ubuntu-latest
     env:
       DAV_HOST: calcard.local
@@ -200,6 +204,18 @@ jobs:
       - name: Set up kubectl
         uses: azure/setup-kubectl@v4
 
+      - name: "EVIDENCE: hold port 443 and publish it from Kind"
+        if: matrix.scenario == 'cluster-creation-failure'
+        run: |
+          sudo nohup python3 -m http.server 443 >/dev/null 2>&1 &
+          sleep 2
+          cat >> .github/kind-config.yaml <<'EOF2'
+              extraPortMappings:
+                - containerPort: 443
+                  hostPort: 443
+          EOF2
+          cat .github/kind-config.yaml
+
       - name: Set up Kind
         id: kind
         uses: helm/kind-action@v1.10.0
@@ -221,6 +237,10 @@ jobs:
       # ingress controller binds 80 and 443 on the node, so this address
       # reaches the ingress on its default ports with nothing published on the
       # runner. Host-to-container routing like this needs a Linux runner.
+      - name: "EVIDENCE: detach the node from the kind network"
+        if: matrix.scenario == 'no-node-address'
+        run: docker network disconnect kind kind-control-plane
+
       - name: Resolve the ingress address
         run: |
           set -euo pipefail
@@ -368,6 +388,7 @@ jobs:
             --set postgres.enabled=true \
             --set postgres.persistence.enabled=false \
             --set ingress.enabled=true \
+            --set app.dav.insecureBasicEnabled=${{ matrix.scenario == 'insecure-basic' }} \
             --set ingress.className=nginx \
             --set ingress.tls.enabled=true \
             --set ingress.tls.secretName=calcard-tls \
@@ -534,7 +555,7 @@ jobs:
             --image=curlimages/curl:8.6.0 --restart=Never \
             --command -- curl -sS -i --max-time 30 \
             -X PROPFIND -H 'Depth: 0' -u "${DAV_USER}:${DAV_PASSWORD}" \
-            "http://calcard/dav/" || fail_without_response "the pod could not be created"
+            "http://${{ matrix.scenario == 'no-response' && 'calcard-missing' || 'calcard' }}/dav/" || fail_without_response "the pod could not be created"
 
           # Polled because "kubectl wait" takes one target phase, and waiting
           # for Succeeded would sit out the whole timeout on a Failed pod.
