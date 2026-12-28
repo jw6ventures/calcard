@@ -160,8 +160,7 @@ CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_path_name_pattern
 -- transaction commits.
 DROP INDEX IF EXISTS idx_dav_dead_properties_resource;
 
--- A 1.3.0 release candidate built the pattern index above on the path alone,
--- under this name; it reads a page the same way.
+-- The pattern index above replaces this one, on the path alone.
 DROP INDEX IF EXISTS idx_dav_dead_properties_resource_path_pattern;
 
 -- Widen the recurrence bounds of every object whose master does not recur

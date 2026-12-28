@@ -1691,8 +1691,7 @@ WHERE schemaname = current_schema()
 
 // A v1.2.0 database, a v1.1.9 one that took v1.2.0.sql, gains through
 // v1.3.0.sql exactly the indexes a fresh install creates, loses the ones it
-// does not, a release candidate's among them, and applying the file again
-// changes none of them.
+// does not, and applying the file again changes none of them.
 func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 	want := v130IndexDefinitions(t, newPostgresPool(t))
 	if len(want) != 3 {
@@ -1705,8 +1704,7 @@ func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 	if before := v130IndexDefinitions(t, pool); len(before) != 1 || before[dropped] == "" {
 		t.Fatalf("a v1.2.0 database has %v, want %s alone", before, dropped)
 	}
-	// The final release runs v1.3.0.sql again over a database a release
-	// candidate upgraded, which has the index the candidate built.
+	// v1.3.0.sql also drops the pattern index on the path alone.
 	if _, err := pool.Exec(`CREATE INDEX idx_dav_dead_properties_resource_path_pattern ON dav_dead_properties (resource_path text_pattern_ops)`); err != nil {
 		t.Fatal(err)
 	}
