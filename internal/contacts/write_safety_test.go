@@ -313,12 +313,24 @@ func TestContactRemovalIsDecidedAsDAVDecidesIt(t *testing.T) {
 		share   int
 		entries []store.ACLEntry
 		want    error
+		// wantMove is the move's answer where it is not want.
+		wantMove error
 	}{
 		{
-			name:    "a grant on the contact alone does not reach the book",
-			user:    stranger,
-			entries: []store.ACLEntry{entry("/dav/addressbooks/1/c1", sharePrincipalHref(stranger.ID), true, "write", 0)},
-			want:    ErrForbidden,
+			name: "a grant on the contact alone does not reach the book",
+			user: stranger,
+			entries: []store.ACLEntry{
+				entry("/dav/addressbooks/1/c1", sharePrincipalHref(stranger.ID), true, "read", 0),
+				entry("/dav/addressbooks/1/c1", sharePrincipalHref(stranger.ID), true, "write", 1),
+			},
+			want: ErrForbidden,
+		},
+		{
+			name:     "a grant without read on the contact alone",
+			user:     stranger,
+			entries:  []store.ACLEntry{entry("/dav/addressbooks/1/c1", sharePrincipalHref(stranger.ID), true, "write", 0)},
+			want:     ErrForbidden,
+			wantMove: ErrNotFound,
 		},
 		{
 			name:  "write on the book with the contact granting read and denying write",
@@ -367,17 +379,21 @@ func TestContactRemovalIsDecidedAsDAVDecidesIt(t *testing.T) {
 					}
 				}
 				aclRepo.entries = append(aclRepo.entries, tc.entries...)
+				want := tc.want
 				var err error
 				if operation == "delete" {
 					err = svc.DeleteContact(ctx, tc.user, 1, "c1", "", "")
 				} else {
+					if tc.wantMove != nil {
+						want = tc.wantMove
+					}
 					err = svc.MoveContact(ctx, tc.user, 1, 4, "c1")
 				}
-				if tc.want == nil && err != nil {
+				if want == nil && err != nil {
 					t.Fatalf("%s error = %v, want it allowed", operation, err)
 				}
-				if tc.want != nil && !errors.Is(err, tc.want) {
-					t.Fatalf("%s error = %v, want %v", operation, err, tc.want)
+				if want != nil && !errors.Is(err, want) {
+					t.Fatalf("%s error = %v, want %v", operation, err, want)
 				}
 				_, kept := svc.store.Contacts.(*fakeContacts).items["1:c1"]
 				if operation == "delete" && kept != (tc.want != nil) {
@@ -429,6 +445,28 @@ func TestMoveOfAContactDenyingEverythingFromABookWithoutUnbind(t *testing.T) {
 	for destination, want := range map[int64]error{1: ErrNotFound, 4: ErrForbidden} {
 		if err := svc.MoveContact(ctx, sharee, 1, destination, "c1"); !errors.Is(err, want) {
 			t.Errorf("MoveContact() to book %d = %v, want %v", destination, err, want)
+		}
+	}
+}
+
+// A right on the contact other than read does not tell a user the book grants
+// nothing that the contact exists.
+func TestMoveOfAnUnreadableContactAnswersAsAbsentWhateverItGrants(t *testing.T) {
+	ctx := context.Background()
+	for _, privilege := range []string{"write", "write-content", "unbind"} {
+		for _, bookDenies := range []bool{false, true} {
+			svc, aclRepo := newTestService()
+			svc.store.AddressBooks.(*fakeAB).books[4] = &store.AddressBook{ID: 4, UserID: stranger.ID, Name: "Own book"}
+			aclRepo.entries = append(aclRepo.entries, store.ACLEntry{ResourcePath: "/dav/addressbooks/1/c1", PrincipalHref: sharePrincipalHref(stranger.ID), IsGrant: true, Privilege: privilege})
+			if bookDenies {
+				aclRepo.entries = append(aclRepo.entries, store.ACLEntry{ResourcePath: "/dav/addressbooks/1", PrincipalHref: sharePrincipalHref(stranger.ID), Privilege: "all"})
+			}
+
+			unreadable := svc.MoveContact(ctx, stranger, 1, 4, "c1")
+			absent := svc.MoveContact(ctx, stranger, 1, 4, "absent")
+			if !errors.Is(unreadable, ErrNotFound) || unreadable != absent {
+				t.Errorf("contact grants %s, book denies %v: MoveContact() = %v, want the missing contact's %v", privilege, bookDenies, unreadable, absent)
+			}
 		}
 	}
 }

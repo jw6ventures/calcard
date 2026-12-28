@@ -71,6 +71,8 @@ func TestPostgres_ContactRemovalMatchesDAV(t *testing.T) {
 		{name: "unbind denied ahead of write on the book", actor: "sharee", book: []store.ACLEntry{ace(sharee, false, "unbind", 0), ace(sharee, true, "write", 1)}, deleteCode: http.StatusForbidden},
 		{name: "book denies everything", actor: "sharee", book: []store.ACLEntry{ace(sharee, false, "all", 0)}, deleteCode: http.StatusForbidden},
 		{name: "write on the contact alone", actor: "stranger", contact: []store.ACLEntry{ace(stranger, true, "write", 0)}, deleteCode: http.StatusForbidden},
+		{name: "write on the contact alone and the book denies everything", actor: "sharee", book: []store.ACLEntry{ace(sharee, false, "all", 0)}, contact: []store.ACLEntry{ace(sharee, true, "write", 0)}, deleteCode: http.StatusForbidden},
+		{name: "unbind on the contact alone", actor: "stranger", contact: []store.ACLEntry{ace(stranger, true, "unbind", 0)}, deleteCode: http.StatusForbidden},
 		{name: "no entry at all", actor: "stranger", deleteCode: http.StatusNotFound},
 		{name: "contact grants read and denies write", actor: "sharee", book: editor, contact: []store.ACLEntry{ace(sharee, true, "read", 0), ace(sharee, false, "write", 1)}, deleteCode: http.StatusNoContent, moveAllowed: true},
 		{name: "contact denies write alone", actor: "sharee", book: editor, contact: []store.ACLEntry{ace(sharee, false, "write", 0)}, deleteCode: http.StatusNoContent, moveAllowed: true},

@@ -309,6 +309,8 @@ func TestPostgres_MoveAnswersUnreadableSourceAsAbsent(t *testing.T) {
 		{name: "member denies all", collection: []string{"read", "write"}, member: []string{"-all"}},
 		{name: "member denies read without unbind", collection: []string{"read"}, member: []string{"-read"}},
 		{name: "member denies all without unbind", collection: []string{"read"}, member: []string{"-all"}},
+		{name: "member grants write alone", member: []string{"write"}},
+		{name: "member grants unbind and collection denies all", collection: []string{"-all"}, member: []string{"unbind"}},
 		{name: "no grant"},
 	}
 	requests := []struct {
@@ -354,6 +356,38 @@ func TestPostgres_MoveAnswersUnreadableSourceAsAbsent(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// The answer depends on the collection's ACL alone, whatever the unreadable
+// source's own ACL grants or denies.
+func TestPostgres_MoveConcealsUnreadableSourceUnderEveryACL(t *testing.T) {
+	collections := [][]string{nil, {"-all"}, {"read"}, {"-read", "write"}, {"write"}, {"bind"}, {"unbind"}, {"read", "unbind"}, {"read", "write"}, {"-unbind", "read", "write"}}
+	members := [][]string{nil, {"-all"}, {"-read"}, {"-write"}, {"write"}, {"-read", "write"}, {"-read", "all"}, {"write-content"}, {"write-properties"}, {"bind"}, {"unbind"}, {"-read", "unbind"}}
+	forEachMoveReadKind(t, func(t *testing.T, kind moveReadKind) {
+		f := newMoveReadFixture(t, kind)
+		f.lockSource()
+		h := NewDavServer(Options{Store: f.db})
+		destination := f.path(f.destination, "moved")
+		compared := 0
+		for _, collection := range collections {
+			for _, member := range members {
+				f.grant(collection, nil)
+				f.setACL(f.path(f.source, "secret"), member...)
+				if serveDirectAs(h, f.caller, http.MethodGet, f.path(f.source, "secret"), "", "").Code == http.StatusOK {
+					continue
+				}
+				compared++
+				unreadable, absent := f.move("secret", destination, nil), f.move("absent", destination, nil)
+				if unreadable.Code != absent.Code || unreadable.Body.String() != absent.Body.String() || !reflect.DeepEqual(unreadable.Header(), absent.Header()) {
+					t.Errorf("collection %v, member %v: unreadable source = %d %q, absent = %d %q", collection, member,
+						unreadable.Code, unreadable.Body.String(), absent.Code, absent.Body.String())
+				}
+			}
+		}
+		if compared < len(members) {
+			t.Fatalf("compared %d unreadable sources, want at least %d", compared, len(members))
 		}
 	})
 }

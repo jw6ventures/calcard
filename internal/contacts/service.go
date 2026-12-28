@@ -886,10 +886,9 @@ func requireDeletion(user *store.User, book *store.AddressBook, resourceName str
 // there, and one holding some is refused for want of DAV:unbind on the book.
 //
 // A move leavingBook also needs DAV:read on the contact, since the user could
-// read it in the destination book, and is answered ErrNotFound without it.
-// That is deliberately stricter than RFC 3744 Appendix B. A user the contact's
-// own ACL denies everything is answered as for a contact that is not there:
-// the book's refusal, or ErrNotFound.
+// read it in the destination book. That is deliberately stricter than RFC 3744
+// Appendix B. Without it the user is answered as for a contact that is not
+// there, from the book's ACL alone: the book's refusal, or ErrNotFound.
 func requireMoveOut(user *store.User, book *store.AddressBook, resourceName string, leavingBook bool, pinned pinnedACL) error {
 	if user != nil && book.UserID == user.ID {
 		return nil
@@ -898,15 +897,14 @@ func requireMoveOut(user *store.User, book *store.AddressBook, resourceName stri
 		return ErrNotFound
 	}
 	decision := newRemovalACL(user, book, resourceName, pinned)
-	onContact := decision.holding(true)
-	concealed := leavingBook && onContact == acl.HoldsDenied && decision.holding(false) == acl.HoldsSome
-	if onContact != acl.HoldsSome && !concealed {
+	concealed := leavingBook && !decision.contactReadable()
+	if decision.holding(!concealed) != acl.HoldsSome {
 		return ErrNotFound
 	}
 	if !decision.granted("unbind") {
 		return ErrForbidden
 	}
-	if concealed || (leavingBook && !decision.contactReadable()) {
+	if concealed {
 		return ErrNotFound
 	}
 	return nil
