@@ -274,13 +274,16 @@ func TestUnfoldedEventJSONSaysWhenItWasReadOnASpentPool(t *testing.T) {
 	event := plainZoneEvent(11)
 	unfolded := unfoldedEvent{event: event, lines: ical.UnfoldLines(event.RawICAL)}
 	window := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	// The second read caches the zone's onsets, which the process-wide cache would
+	// keep for a repeat run, whose spent-pool read would then find them there.
+	onsets := ical.NewTimezoneOnsets(ical.MaxHeldOnsets)
 
-	spent := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), ical.SharedTimezoneOnsets(), ical.NewRequestWork(nil, 0))
+	spent := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), onsets, ical.NewRequestWork(nil, 0))
 	if spent["zoneComplete"] != false {
 		t.Errorf("zoneComplete = %v on a spent pool, want false: dtstart %v", spent["zoneComplete"], spent["dtstart"])
 	}
 
-	ample := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), ical.SharedTimezoneOnsets(), ical.NewRequestWork(nil, 20_000_000))
+	ample := unfoldedEventJSON(unfolded, window, window.AddDate(0, 1, 0), onsets, ical.NewRequestWork(nil, 20_000_000))
 	if _, flagged := ample["zoneComplete"]; flagged || ample["dtstart"] != "2024-03-15T13:30:00Z" {
 		t.Errorf("on a pool with work left: zoneComplete %v, dtstart %v; want unflagged and 2024-03-15T13:30:00Z", ample["zoneComplete"], ample["dtstart"])
 	}
