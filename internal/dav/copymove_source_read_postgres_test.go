@@ -388,6 +388,58 @@ func TestPostgres_RenameWithinCollectionDoesNotRequireSourceRead(t *testing.T) {
 	})
 }
 
+// A rename within the collection is refused as it was before a move out of it
+// needed DAV:read, and before the destination is looked at.
+func TestPostgres_RefusedRenameWithinCollectionKeepsItsAnswer(t *testing.T) {
+	tests := []struct {
+		name               string
+		collection, member []string
+		status             map[string]int
+		body               map[string]string
+	}{
+		{name: "member denies all without unbind", collection: []string{"read"}, member: []string{"-all"},
+			status: map[string]int{"event": http.StatusNotFound, "contact": http.StatusNotFound},
+			body:   map[string]string{"event": "source not found\n", "contact": "not found\n"}},
+		{name: "member denies all", collection: []string{"read", "write"}, member: []string{"-all"},
+			status: map[string]int{"event": http.StatusNotFound, "contact": http.StatusNotFound},
+			body:   map[string]string{"event": "source not found\n", "contact": "not found\n"}},
+		{name: "member denies read without unbind", collection: []string{"read", "write-content"}, member: []string{"-read"},
+			status: map[string]int{"event": http.StatusNotFound, "contact": http.StatusForbidden},
+			body:   map[string]string{"event": "not found\n", "contact": "<D:unbind/>"}},
+		{name: "no grant",
+			status: map[string]int{"event": http.StatusNotFound, "contact": http.StatusNotFound},
+			body:   map[string]string{"event": "not found\n", "contact": "not found\n"}},
+	}
+	forEachMoveReadKind(t, func(t *testing.T, kind moveReadKind) {
+		for _, tt := range tests {
+			for _, existingTarget := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/existing target %v", tt.name, existingTarget), func(t *testing.T) {
+					f := newMoveReadFixture(t, kind)
+					f.grant(tt.collection, tt.member)
+					if existingTarget {
+						kind.put(t, f.db, f.source, "target", "renamed")
+					}
+					before := f.state()
+
+					rr := f.move("secret", f.path(f.source, "renamed"), nil)
+
+					wantStatus, wantBody := tt.status[kind.name], tt.body[kind.name]
+					bodyMatches := rr.Body.String() == wantBody
+					if wantStatus == http.StatusForbidden {
+						bodyMatches = strings.Contains(rr.Body.String(), wantBody)
+					}
+					if rr.Code != wantStatus || !bodyMatches {
+						t.Errorf("rename = %d %q, want %d %q", rr.Code, rr.Body.String(), wantStatus, wantBody)
+					}
+					if after := f.state(); !reflect.DeepEqual(after, before) {
+						t.Errorf("refused rename changed state:\n got %+v\nwant %+v", after, before)
+					}
+				})
+			}
+		}
+	})
+}
+
 func TestPostgres_MoveReauthorizesSourceReadRevokedInFlight(t *testing.T) {
 	forEachMoveReadKind(t, func(t *testing.T, kind moveReadKind) {
 		f := newMoveReadFixture(t, kind)

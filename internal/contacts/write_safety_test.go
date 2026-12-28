@@ -415,6 +415,24 @@ func TestMoveToAnotherBookRequiresReadOnTheContact(t *testing.T) {
 	}
 }
 
+// Only a move to another book answers a contact denying the user everything by
+// the book's refusal; one staying in its book tells them nothing is there.
+func TestMoveOfAContactDenyingEverythingFromABookWithoutUnbind(t *testing.T) {
+	ctx := context.Background()
+	svc, aclRepo := newTestService()
+	svc.store.AddressBooks.(*fakeAB).books[4] = &store.AddressBook{ID: 4, UserID: sharee.ID, Name: "Own book"}
+	if err := svc.ShareAddressBook(ctx, owner, 1, sharee.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	aclRepo.entries = append(aclRepo.entries, store.ACLEntry{ResourcePath: "/dav/addressbooks/1/c1", PrincipalHref: sharePrincipalHref(sharee.ID), Privilege: "all"})
+
+	for destination, want := range map[int64]error{1: ErrNotFound, 4: ErrForbidden} {
+		if err := svc.MoveContact(ctx, sharee, 1, destination, "c1"); !errors.Is(err, want) {
+			t.Errorf("MoveContact() to book %d = %v, want %v", destination, err, want)
+		}
+	}
+}
+
 // churningACL commits a grant to an unrelated principal on the book right
 // after each read of the book's entries, for the first changes reads, so the
 // entries any write pinned have changed by the time the store re-checks them.

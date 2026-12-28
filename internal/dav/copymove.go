@@ -452,9 +452,10 @@ func calendarCollectionMoveDepth(r *http.Request) error {
 // moveDisclosesUnreadableSource reports whether a member MOVE would carry a
 // source its principal may not read out of the collection sourceID, where the
 // destination's ACL could let them read it. readErr is the DAV:read decision
-// at the source. Requiring DAV:read is deliberately stricter than RFC 3744
-// Appendix B, which asks a MOVE only for DAV:unbind and DAV:bind; a rename
-// within the collection discloses nothing and does not need it.
+// at the source, or the refusal of every privilege there. Requiring DAV:read
+// is deliberately stricter than RFC 3744 Appendix B, which asks a MOVE only for
+// DAV:unbind and DAV:bind; a rename within the collection discloses nothing and
+// does not need it.
 //
 // Callers must answer such a MOVE exactly as one of an absent source, before
 // loading the source or checking its locks and conditional headers, so the
@@ -484,11 +485,19 @@ func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, re
 	}
 	sourceParent := path.Dir(req.srcPath)
 	srcAccess, err := h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, req.srcPath)
-	// A source whose own ACL denies everything is answered as an absent name
-	// is, by what the collection grants.
-	concealed := errors.Is(err, errForbidden)
-	if concealed {
-		srcAccess, err = h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, sourceParent)
+	concealed := false
+	if errors.Is(err, errForbidden) {
+		var destErr error
+		concealed, destErr = h.moveDisclosesUnreadableSource(r.Context(), req, srcCalID, err, h.parseCalendarResourcePath)
+		if destErr != nil {
+			writeServerFailure(w, destErr, "failed to authorize source event")
+			return
+		}
+		// A source whose own ACL denies everything is answered as an absent
+		// name is, by what the collection grants.
+		if concealed {
+			srcAccess, err = h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, sourceParent)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, errForbidden) {
@@ -727,11 +736,19 @@ func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copy
 	}
 	sourceParent := path.Dir(req.srcPath)
 	err = h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, req.srcPath)
-	// As in moveCalendarEvent, a source denying everything is answered as an
-	// absent name is.
-	concealed := errors.Is(err, errForbidden)
-	if concealed {
-		err = h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, sourceParent)
+	concealed := false
+	if errors.Is(err, errForbidden) {
+		var destErr error
+		concealed, destErr = h.moveDisclosesUnreadableSource(r.Context(), req, srcBookID, err, h.parseAddressBookResourcePath)
+		if destErr != nil {
+			writeServerFailure(w, destErr, "failed to authorize source contact")
+			return
+		}
+		// As in moveCalendarEvent, a source denying everything is answered as
+		// an absent name is.
+		if concealed {
+			err = h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, sourceParent)
+		}
 	}
 	if err != nil {
 		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, sourceParent, "unbind"))
