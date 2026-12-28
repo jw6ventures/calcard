@@ -1670,7 +1670,7 @@ func v130IndexDefinitions(t *testing.T, pool *sql.DB) map[string]string {
 SELECT indexname, replace(indexdef, schemaname || '.', '')
 FROM pg_indexes
 WHERE schemaname = current_schema()
-  AND indexname IN ('idx_calendars_user_id', 'idx_contacts_list_order', 'idx_dav_dead_properties_resource', 'idx_dav_dead_properties_resource_path_pattern')`)
+  AND indexname IN ('idx_calendars_user_id', 'idx_contacts_list_order', 'idx_dav_dead_properties_resource', 'idx_dav_dead_properties_resource_path_pattern', 'idx_dav_dead_properties_path_name_pattern')`)
 	if err != nil {
 		t.Fatalf("read index definitions: %v", err)
 	}
@@ -1690,8 +1690,9 @@ WHERE schemaname = current_schema()
 }
 
 // A v1.2.0 database, a v1.1.9 one that took v1.2.0.sql, gains through
-// v1.3.0.sql exactly the indexes a fresh install creates, loses the one it
-// does not, and applying the file again changes none of them.
+// v1.3.0.sql exactly the indexes a fresh install creates, loses the ones it
+// does not, a release candidate's among them, and applying the file again
+// changes none of them.
 func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 	want := v130IndexDefinitions(t, newPostgresPool(t))
 	if len(want) != 3 {
@@ -1703,6 +1704,11 @@ func TestPostgres_V130MigrationIndexesMatchBaselineSchema(t *testing.T) {
 	const dropped = "idx_dav_dead_properties_resource"
 	if before := v130IndexDefinitions(t, pool); len(before) != 1 || before[dropped] == "" {
 		t.Fatalf("a v1.2.0 database has %v, want %s alone", before, dropped)
+	}
+	// The final release runs v1.3.0.sql again over a database a release
+	// candidate upgraded, which has the index the candidate built.
+	if _, err := pool.Exec(`CREATE INDEX idx_dav_dead_properties_resource_path_pattern ON dav_dead_properties (resource_path text_pattern_ops)`); err != nil {
+		t.Fatal(err)
 	}
 	for run := 1; run <= 2; run++ {
 		applyV130Migration(t, pool)
