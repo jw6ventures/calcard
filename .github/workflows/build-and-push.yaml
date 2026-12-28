@@ -555,6 +555,9 @@ jobs:
             fail_without_response "its log has no HTTP status line"
           fi
           cat cleartext-response.txt
+          # The body has no final newline, and an ::error:: that does not start its
+          # own line is not recognised.
+          echo
           # By match rather than by position: the log also carries curl's stderr.
           status="$(grep -m1 '^HTTP/' cleartext-response.txt)"
           case "${status}" in
