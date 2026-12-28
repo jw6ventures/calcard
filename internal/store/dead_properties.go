@@ -139,8 +139,12 @@ var (
 // PostgreSQL scans a table of a few pages rather than look a path up in an
 // index, and would do so once for every path. A small table is read in one pass
 // for all of them instead (one_pass), when it cannot hold more rows than the
-// pages of these paths and one more: a row takes at least 64 bytes. The cap
-// of 256 KiB keeps each page over a large collection from reading the table.
+// pages of these paths and one more. A row takes at least 48 bytes, however
+// short its text: a 24-byte header, 8 for the four text columns once padded to
+// align the timestamps, and 16 for those. The cap of 256 KiB keeps each page
+// over a large collection from reading the table. The rows are materialized
+// before they are joined to the paths, since a join to the table itself may
+// scan it once for every path too.
 //
 // Each row carries its value from where it was found, so no row is looked up
 // again. A value too large to store in the row is carried as a reference to it
@@ -169,14 +173,17 @@ WITH paths AS (
 	GROUP BY p.path
 	HAVING MIN(p.ord) >= $3::bigint
 ), small_table AS (
-	SELECT pg_relation_size('dav_dead_properties') <= LEAST(256 * 1024, 64 * ($6::bigint + 1) * (SELECT COUNT(*) + 1 FROM paths)) AS one_pass
+	SELECT pg_relation_size('dav_dead_properties') <= LEAST(256 * 1024, 48 * ($6::bigint + 1) * (SELECT COUNT(*) + 1 FROM paths)) AS one_pass
+), small_table_rows AS MATERIALIZED (
+	SELECT ` + candidateColumns + `
+	FROM dav_dead_properties d
+	WHERE (SELECT one_pass FROM small_table)` + selection + `
 ), candidates AS (
 	(
-		SELECT p.ord, ` + candidateColumns + `
+		SELECT p.ord, d.*
 		FROM paths p
-		JOIN dav_dead_properties d ON d.resource_path = p.path
-		WHERE (SELECT one_pass FROM small_table)
-		  AND (p.ord > $3::bigint OR (d.namespace_uri, d.local_name) > ($4::text, $5::text))` + selection + `
+		JOIN small_table_rows d ON d.resource_path = p.path
+		WHERE p.ord > $3::bigint OR (d.namespace_uri, d.local_name) > ($4::text, $5::text)
 	)
 	UNION ALL
 	(

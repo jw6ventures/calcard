@@ -510,6 +510,28 @@ func TestPostgres_DeadPropertyPageIsReadInOrderFromEitherIndex(t *testing.T) {
 	}
 }
 
+// The table is read in one pass only where it cannot hold more rows than a page
+// may read, however short their paths, names and values are.
+func TestPostgres_DeadPropertyPageOverCompactRowsStaysWithinItsBound(t *testing.T) {
+	pool := newPostgresPool(t)
+	const path = "/dav/"
+	if _, err := pool.ExecContext(context.Background(), `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name)
+SELECT $1, 'x:y', lpad(n::text, 3, '0') FROM generate_series(1, 540) n`, path); err != nil {
+		t.Fatalf("seed properties: %v", err)
+	}
+	if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, DeadPropertyPageRows)
+	for i := range want {
+		want[i] = fmt.Sprintf("%s %03d", path, i+1)
+	}
+	assertDeadPropertyPage(t, pool, []string{path}, nil, want)
+	// Paths that store nothing do not have the table read again for each.
+	assertDeadPropertyPage(t, pool, []string{path, "/dav/2/", "/dav/3/"}, nil, want)
+}
+
 // The rows of a page are each fetched once: looked up again by path alone, as
 // PostgreSQL does where nearly every resource stores one property, each would
 // cost all the properties of its resource.
