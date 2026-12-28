@@ -50,7 +50,10 @@ type Calendar struct {
 	ID     int64
 	UserID int64
 	Name   string
-	Slug   *string
+	// NameLang is the xml:lang of Name as DAV:displayname, as DescriptionLang
+	// is Description's.
+	NameLang *string
+	Slug     *string
 	// Description and DescriptionLang carry the CALDAV:calendar-description
 	// value together with the xml:lang RFC 4918 section 4.3 requires a server to
 	// return with it. A nil DescriptionLang means the value has no language tag.
@@ -102,6 +105,7 @@ func (c Calendar) AcceptsComponent(name string) bool {
 // as PROPPATCH may rewrite it.
 type CalendarProperties struct {
 	Name            string
+	NameLang        *string
 	Description     *string
 	DescriptionLang *string
 	Timezone        *string
@@ -110,7 +114,7 @@ type CalendarProperties struct {
 
 // Properties is the calendar's mutable live-property set.
 func (c Calendar) Properties() CalendarProperties {
-	return CalendarProperties{Name: c.Name, Description: c.Description, DescriptionLang: c.DescriptionLang, Timezone: c.Timezone, Color: c.Color}
+	return CalendarProperties{Name: c.Name, NameLang: c.NameLang, Description: c.Description, DescriptionLang: c.DescriptionLang, Timezone: c.Timezone, Color: c.Color}
 }
 
 // CalendarPatchBase is the calendar state a property patch was derived from.
@@ -125,12 +129,25 @@ type CalendarPatchBase struct {
 	UpdatedAt  *time.Time
 }
 
-// AddressBookPatchBase is CalendarPatchBase for an address book's display
-// name and description.
+// AddressBookProperties is the mutable live-property set of an address book, as
+// PROPPATCH may rewrite it: never its name, the URL segment it answers at. A
+// nil language means the value has no language tag.
+type AddressBookProperties struct {
+	DisplayName     *string
+	DisplayNameLang *string
+	Description     *string
+	DescriptionLang *string
+}
+
+// Properties is the address book's mutable live-property set.
+func (b AddressBook) Properties() AddressBookProperties {
+	return AddressBookProperties{DisplayName: b.DisplayName, DisplayNameLang: b.DisplayNameLang, Description: b.Description, DescriptionLang: b.DescriptionLang}
+}
+
+// AddressBookPatchBase is CalendarPatchBase for an address book.
 type AddressBookPatchBase struct {
-	DisplayName *string
-	Description *string
-	UpdatedAt   *time.Time
+	Properties AddressBookProperties
+	UpdatedAt  *time.Time
 }
 
 // CalendarPrivileges captures the effective collection privileges available to the current user.
@@ -297,10 +314,14 @@ type AddressBook struct {
 	UserID      int64
 	Name        string
 	DisplayName *string
-	Description *string
-	CTag        int64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// DisplayNameLang and DescriptionLang are the xml:lang of the property
+	// each names, as Calendar.DescriptionLang is; nil means none.
+	DisplayNameLang *string
+	Description     *string
+	DescriptionLang *string
+	CTag            int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // Label is the name the book is shown by: its display name, or its name
@@ -574,8 +595,11 @@ type DeadProperty struct {
 	NamespaceURI string
 	LocalName    string
 	InnerXML     string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	// Lang is the xml:lang in force for the value (RFC 4918 section 4.3),
+	// empty when it has none.
+	Lang      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // QName names a dead property by its XML namespace and local name.
@@ -586,10 +610,12 @@ type QName struct {
 
 // DeadPropertyMutation sets or removes one dead property. Remove takes
 // precedence over InnerXML; an empty InnerXML is a valid empty property value.
+// Lang is the xml:lang stored with the value, empty for none.
 type DeadPropertyMutation struct {
 	NamespaceURI string
 	LocalName    string
 	InnerXML     string
+	Lang         string
 	Remove       bool
 }
 

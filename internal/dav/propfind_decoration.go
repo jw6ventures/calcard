@@ -2,7 +2,6 @@ package dav
 
 import (
 	"context"
-	"encoding/xml"
 	"net/http"
 	"path"
 	"slices"
@@ -220,10 +219,7 @@ func (h *DavServer) applyDecoration(decoration propDecoration, r *http.Request, 
 				}
 			}
 			for _, property := range deadByPath[resourcePath] {
-				responses[i].Propstat[j].Prop.setCustomXMLProperty(XMLProperty{
-					Name:  xml.Name{Space: property.NamespaceURI, Local: property.LocalName},
-					Value: rawXMLValue(property.InnerXML),
-				})
+				responses[i].Propstat[j].Prop.setCustomXMLProperty(deadXMLProperty(property))
 			}
 			if r != nil {
 				if err := h.davRegistry().decoratePropfind(RequestContext{

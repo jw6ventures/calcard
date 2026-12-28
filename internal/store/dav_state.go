@@ -2335,6 +2335,7 @@ func (s *Store) moveDeadPropertiesFallback(ctx context.Context, fromPath, toPath
 				NamespaceURI: property.NamespaceURI,
 				LocalName:    property.LocalName,
 				InnerXML:     property.InnerXML,
+				Lang:         property.Lang,
 			})
 		}
 	}
@@ -2586,8 +2587,8 @@ func copyDAVStateTx(ctx context.Context, tx queryExecContext, fromPath, toPath s
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `
-INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, created_at, updated_at)
-SELECT $1, namespace_uri, local_name, inner_xml, NOW(), NOW()
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang, created_at, updated_at)
+SELECT $1, namespace_uri, local_name, inner_xml, lang, NOW(), NOW()
 FROM dav_dead_properties
 WHERE resource_path = $2`, toPath, fromPath)
 	return err
@@ -2623,7 +2624,7 @@ func (s *Store) copyDeadPropertiesFallback(ctx context.Context, fromPath, toPath
 	}
 	setDestination := make([]DeadPropertyMutation, 0, len(properties))
 	for _, property := range properties {
-		setDestination = append(setDestination, DeadPropertyMutation{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName, InnerXML: property.InnerXML})
+		setDestination = append(setDestination, DeadPropertyMutation{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName, InnerXML: property.InnerXML, Lang: property.Lang})
 	}
 	return s.DeadProperties.Apply(ctx, toPath, setDestination)
 }

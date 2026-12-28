@@ -77,13 +77,13 @@ func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook
 	return &copy, nil
 }
 
-func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
+func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, props store.AddressBookProperties) error {
 	book, ok := f.books[id]
 	if !ok {
 		return store.ErrNotFound
 	}
-	book.DisplayName = displayName
-	book.Description = description
+	book.DisplayName, book.DisplayNameLang = props.DisplayName, props.DisplayNameLang
+	book.Description, book.DescriptionLang = props.Description, props.DescriptionLang
 	return nil
 }
 

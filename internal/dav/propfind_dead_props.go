@@ -241,15 +241,12 @@ func readSentDeadProperties(ctx context.Context, list deadPropertyPager, budget 
 }
 
 // renderedDeadPropertySize is the octets property encodes to as a response
-// carries it (XMLProperty, rawXMLValue), or errMultistatusTooLarge once that
+// carries it (deadXMLProperty), or errMultistatusTooLarge once that
 // passes limit; the encoding is counted, not kept.
 func renderedDeadPropertySize(property store.DeadProperty, limit int) (int, error) {
 	counter := &budgetCounter{limit: limit}
 	encoder := xml.NewEncoder(counter)
-	err := encoder.Encode(XMLProperty{
-		Name:  xml.Name{Space: property.NamespaceURI, Local: property.LocalName},
-		Value: rawXMLValue(property.InnerXML),
-	})
+	err := encoder.Encode(deadXMLProperty(property))
 	if err == nil {
 		err = encoder.Flush()
 	}

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jw6ventures/calcard/internal/store"
 )
 
 // rawXMLValue is a stored property value, written as the property's content.
@@ -27,6 +29,25 @@ func (r rawXMLValue) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 	return enc.EncodeElement(struct {
 		Content string `xml:",innerxml"`
 	}{content}, start)
+}
+
+// deadPropertyValue is a stored dead property's value with the xml:lang it was
+// set in, which RFC 4918 §4.3 requires on the property element.
+type deadPropertyValue struct {
+	innerXML rawXMLValue
+	lang     string
+}
+
+func (v deadPropertyValue) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	return v.innerXML.MarshalXML(enc, withLangAttr(start, v.lang))
+}
+
+// deadXMLProperty is property as a response carries it.
+func deadXMLProperty(property store.DeadProperty) XMLProperty {
+	return XMLProperty{
+		Name:  xml.Name{Space: property.NamespaceURI, Local: property.LocalName},
+		Value: deadPropertyValue{innerXML: rawXMLValue(property.InnerXML), lang: property.Lang},
+	}
 }
 
 // replayXMLFragment re-serializes a stored fragment for insertion where
@@ -401,4 +422,30 @@ func inScopeLang(start xml.StartElement, inherited string) string {
 		}
 	}
 	return inherited
+}
+
+// maxLanguageTagOctets bounds the xml:lang stored with a property value. The
+// client chooses it, and everyone who reads the property is sent it.
+const maxLanguageTagOctets = 64
+
+// validLanguageTag reports whether lang, as inScopeLang returns it, may be
+// stored as a property value's language: empty, for none, or of the shape BCP
+// 47 gives a language tag, hyphenated parts of 1 to 8 ASCII letters or digits.
+func validLanguageTag(lang string) bool {
+	if lang == "" {
+		return true
+	}
+	if len(lang) > maxLanguageTagOctets {
+		return false
+	}
+	for part := range strings.SplitSeq(lang, "-") {
+		if len(part) < 1 || len(part) > 8 || strings.ContainsFunc(part, notASCIIAlphanumeric) {
+			return false
+		}
+	}
+	return true
+}
+
+func notASCIIAlphanumeric(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
 }

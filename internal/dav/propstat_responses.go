@@ -41,6 +41,9 @@ func calendarCollectionPropstatResponse(href, name string, cal store.Calendar, p
 	if ctag != "" {
 		p.CTag = ctag
 	}
+	if name != "" {
+		p.DisplayName = langStringPtr(name, cal.NameLang)
+	}
 	// A non-nil description is present even when empty; nil means absent. The
 	// filter renders present-empty as an empty element and absent as a 404.
 	if cal.Description != nil {
@@ -64,10 +67,10 @@ func calendarCollectionPropstatResponse(href, name string, cal store.Calendar, p
 	return resp
 }
 
-func addressBookCollectionResponse(href, name string, description *string, principalHref, syncToken, ctag string) response {
+func addressBookCollectionResponse(href string, book store.AddressBook, principalHref, syncToken, ctag string) response {
 	resp := response{
 		Href:     href,
-		Propstat: []propstat{statusOKPropWithExtras(name, resourceType{Collection: &struct{}{}, AddressBook: &struct{}{}}, principalHref, false, true)},
+		Propstat: []propstat{statusOKPropWithExtras(book.Label(), resourceType{Collection: &struct{}{}, AddressBook: &struct{}{}}, principalHref, false, true)},
 	}
 	p := &resp.Propstat[0].Prop
 	if syncToken != "" {
@@ -76,8 +79,11 @@ func addressBookCollectionResponse(href, name string, description *string, princ
 	if ctag != "" {
 		p.CTag = ctag
 	}
-	if description != nil {
-		p.AddressBookDesc = description
+	if book.DisplayName != nil && *book.DisplayName != "" {
+		p.DisplayName = langStringPtr(*book.DisplayName, book.DisplayNameLang)
+	}
+	if book.Description != nil {
+		p.AddressBookDesc = langStringPtr(*book.Description, book.DescriptionLang)
 	}
 	p.SupportedAddressData = supportedAddressDataProp()
 	p.AddressBookMaxResourceSize = strconv.FormatInt(maxDAVBodyBytes, 10)
@@ -91,7 +97,7 @@ func statusOKProp(name string, rtype resourceType) propstat {
 	// is treated as absent (nil), not present-empty. Callers that need an
 	// explicit present-empty displayname use SetDisplayName.
 	if name != "" {
-		p.DisplayName = stringPtr(name)
+		p.DisplayName = langStringPtr(name, nil)
 	}
 	return propstat{Prop: p, Status: httpStatusOK}
 }
@@ -103,7 +109,7 @@ func statusOKPropWithExtras(name string, rtype resourceType, principalHref strin
 		CurrentUserPrincipalURL: &hrefProp{Href: principalHref},
 	}
 	if name != "" {
-		p.DisplayName = stringPtr(name)
+		p.DisplayName = langStringPtr(name, nil)
 	}
 	if includeCalendarHome {
 		p.CalendarHomeSet = &hrefListProp{Href: []string{calendarPrefix + "/"}}

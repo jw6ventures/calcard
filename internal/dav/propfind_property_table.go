@@ -121,7 +121,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		requested:  func(q *propfindPropQuery) bool { return q.DisplayName != nil },
 		ok:         kindCollections,
 		present:    func(src *prop) bool { return src.DisplayName != nil },
-		emptyValue: func(src *prop) bool { return src.DisplayName != nil && *src.DisplayName == "" },
+		emptyValue: func(src *prop) bool { return src.DisplayName.bareEmpty() },
 		copyValue:  func(dst, src *prop, _ *propfindPropQuery) { dst.DisplayName = src.DisplayName },
 	},
 	{
@@ -186,10 +186,8 @@ var propfindPropertyTable = []propfindPropertySpec{
 		// A present-empty value still has to carry its xml:lang, so an empty
 		// description with a language tag goes through copyValue rather than
 		// being rendered as a bare empty element.
-		emptyValue: func(src *prop) bool {
-			return src.CalendarDescription != nil && src.CalendarDescription.Value == "" && src.CalendarDescription.Lang == ""
-		},
-		copyValue: func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarDescription = src.CalendarDescription },
+		emptyValue: func(src *prop) bool { return src.CalendarDescription.bareEmpty() },
+		copyValue:  func(dst, src *prop, _ *propfindPropQuery) { dst.CalendarDescription = src.CalendarDescription },
 	},
 	{
 		emptyName:  davName("cal:calendar-timezone"),
@@ -212,7 +210,7 @@ var propfindPropertyTable = []propfindPropertySpec{
 		requested:  func(q *propfindPropQuery) bool { return q.AddressBookDesc != nil },
 		ok:         kindAddressBookCollection,
 		present:    func(src *prop) bool { return src.AddressBookDesc != nil },
-		emptyValue: func(src *prop) bool { return src.AddressBookDesc != nil && *src.AddressBookDesc == "" },
+		emptyValue: func(src *prop) bool { return src.AddressBookDesc.bareEmpty() },
 		copyValue:  func(dst, src *prop, _ *propfindPropQuery) { dst.AddressBookDesc = src.AddressBookDesc },
 	},
 	{

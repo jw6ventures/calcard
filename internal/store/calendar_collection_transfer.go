@@ -576,8 +576,8 @@ func copyCalendarMemberDeadPropertiesTx(ctx context.Context, tx *sql.Tx, fromRoo
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `
-INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, created_at, updated_at)
-SELECT m.to_path, d.namespace_uri, d.local_name, d.inner_xml, NOW(), NOW()
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang, created_at, updated_at)
+SELECT m.to_path, d.namespace_uri, d.local_name, d.inner_xml, d.lang, NOW(), NOW()
 FROM unnest($1::text[], $2::text[]) AS m(to_path, from_path)
 JOIN dav_dead_properties d ON d.resource_path = m.from_path`,
 		pq.Array(toPaths), pq.Array(fromPaths))
@@ -631,7 +631,7 @@ func nullableInstant(value *time.Time) sql.NullString {
 }
 
 func selectCalendarForUpdate(ctx context.Context, tx *sql.Tx, id int64) (*Calendar, error) {
-	const query = `SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1 FOR UPDATE`
+	const query = `SELECT id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1 FOR UPDATE`
 	calendar, err := scanCalendar(tx.QueryRowContext(ctx, query, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -643,7 +643,7 @@ func selectCalendarForUpdate(ctx context.Context, tx *sql.Tx, id int64) (*Calend
 }
 
 func selectCalendarBySlugForUpdate(ctx context.Context, tx *sql.Tx, userID int64, slug string) (*Calendar, error) {
-	const query = `SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE user_id=$1 AND LOWER(COALESCE(slug, name))=LOWER($2) ORDER BY id FOR UPDATE`
+	const query = `SELECT id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE user_id=$1 AND LOWER(COALESCE(slug, name))=LOWER($2) ORDER BY id FOR UPDATE`
 	rows, err := tx.QueryContext(ctx, query, userID, slug)
 	if err != nil {
 		return nil, err
@@ -678,11 +678,12 @@ func calendarMatchesSlug(calendar *Calendar, slug string) bool {
 
 func scanCalendar(scan rowScanner) (Calendar, error) {
 	var calendar Calendar
-	var slug, description, descriptionLang, timezone, color sql.NullString
+	var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 	var components pq.StringArray
-	if err := scan(&calendar.ID, &calendar.UserID, &calendar.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &calendar.CTag, &calendar.CreatedAt, &calendar.UpdatedAt); err != nil {
+	if err := scan(&calendar.ID, &calendar.UserID, &calendar.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &calendar.CTag, &calendar.CreatedAt, &calendar.UpdatedAt); err != nil {
 		return Calendar{}, err
 	}
+	calendar.NameLang = nullableString(nameLang)
 	calendar.Slug = nullableString(slug)
 	calendar.Description = nullableString(description)
 	calendar.DescriptionLang = nullableString(descriptionLang)
@@ -1042,8 +1043,8 @@ func copyCalendarDeadPropertiesTx(ctx context.Context, tx execContext, fromPath,
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `
-INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, created_at, updated_at)
-SELECT $1, namespace_uri, local_name, inner_xml, NOW(), NOW()
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang, created_at, updated_at)
+SELECT $1, namespace_uri, local_name, inner_xml, lang, NOW(), NOW()
 FROM dav_dead_properties
 WHERE resource_path = $2`, toPath, fromPath)
 	return err

@@ -61,9 +61,9 @@ func (s *Store) PatchCalendarProperties(ctx context.Context, calendarID int64, b
 	if err := validateACLGuardTx(ctx, tx, acl); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6 AND name=$7 AND description IS NOT DISTINCT FROM $8 AND description_lang IS NOT DISTINCT FROM $9 AND timezone IS NOT DISTINCT FROM $10 AND color IS NOT DISTINCT FROM $11 AND ($12::timestamptz IS NULL OR updated_at=$12)`,
-		props.Name, props.Description, props.DescriptionLang, props.Timezone, props.Color, calendarID,
-		base.Properties.Name, base.Properties.Description, base.Properties.DescriptionLang, base.Properties.Timezone, base.Properties.Color, base.UpdatedAt)
+	result, err := tx.ExecContext(ctx, `UPDATE calendars SET name=$1, name_lang=$2, description=$3, description_lang=$4, timezone=$5, color=$6, updated_at=NOW() WHERE id=$7 AND name=$8 AND name_lang IS NOT DISTINCT FROM $9 AND description IS NOT DISTINCT FROM $10 AND description_lang IS NOT DISTINCT FROM $11 AND timezone IS NOT DISTINCT FROM $12 AND color IS NOT DISTINCT FROM $13 AND ($14::timestamptz IS NULL OR updated_at=$14)`,
+		props.Name, props.NameLang, props.Description, props.DescriptionLang, props.Timezone, props.Color, calendarID,
+		base.Properties.Name, base.Properties.NameLang, base.Properties.Description, base.Properties.DescriptionLang, base.Properties.Timezone, base.Properties.Color, base.UpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -76,10 +76,9 @@ func (s *Store) PatchCalendarProperties(ctx context.Context, calendarID int64, b
 	return tx.Commit()
 }
 
-// PatchAddressBookProperties is PatchCalendarProperties for an address book's
-// display name and description. The book keeps its name, the URL segment it
-// answers at.
-func (s *Store) PatchAddressBookProperties(ctx context.Context, addressBookID int64, base AddressBookPatchBase, displayName, description *string, resourcePath string, dead []DeadPropertyMutation, lockPreconditions []LockPrecondition, acl *ACLGuard) error {
+// PatchAddressBookProperties is PatchCalendarProperties for an address book.
+// The book keeps its name, the URL segment it answers at.
+func (s *Store) PatchAddressBookProperties(ctx context.Context, addressBookID int64, base AddressBookPatchBase, props AddressBookProperties, resourcePath string, dead []DeadPropertyMutation, lockPreconditions []LockPrecondition, acl *ACLGuard) error {
 	if s == nil || s.AddressBooks == nil {
 		return ErrNotFound
 	}
@@ -100,7 +99,7 @@ func (s *Store) PatchAddressBookProperties(ctx context.Context, addressBookID in
 		if !addressBookPatchBaseHolds(base, current) {
 			return ErrResourceStateChanged
 		}
-		if err := s.AddressBooks.UpdateProperties(ctx, addressBookID, displayName, description); err != nil {
+		if err := s.AddressBooks.UpdateProperties(ctx, addressBookID, props); err != nil {
 			return err
 		}
 		if s.DeadProperties != nil {
@@ -120,8 +119,9 @@ func (s *Store) PatchAddressBookProperties(ctx context.Context, addressBookID in
 	if err := validateACLGuardTx(ctx, tx, acl); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE address_books SET display_name=$1, description=$2, updated_at=NOW() WHERE id=$3 AND display_name IS NOT DISTINCT FROM $4 AND description IS NOT DISTINCT FROM $5 AND ($6::timestamptz IS NULL OR updated_at=$6)`,
-		displayName, description, addressBookID, base.DisplayName, base.Description, base.UpdatedAt)
+	result, err := tx.ExecContext(ctx, `UPDATE address_books SET display_name=$1, display_name_lang=$2, description=$3, description_lang=$4, updated_at=NOW() WHERE id=$5 AND display_name IS NOT DISTINCT FROM $6 AND display_name_lang IS NOT DISTINCT FROM $7 AND description IS NOT DISTINCT FROM $8 AND description_lang IS NOT DISTINCT FROM $9 AND ($10::timestamptz IS NULL OR updated_at=$10)`,
+		props.DisplayName, props.DisplayNameLang, props.Description, props.DescriptionLang, addressBookID,
+		base.Properties.DisplayName, base.Properties.DisplayNameLang, base.Properties.Description, base.Properties.DescriptionLang, base.UpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -139,6 +139,7 @@ func (s *Store) PatchAddressBookProperties(ctx context.Context, addressBookID in
 func calendarPatchBaseHolds(base CalendarPatchBase, current *Calendar) bool {
 	read := base.Properties
 	return current.Name == read.Name &&
+		sameOptionalText(current.NameLang, read.NameLang) &&
 		sameOptionalText(current.Description, read.Description) &&
 		sameOptionalText(current.DescriptionLang, read.DescriptionLang) &&
 		sameOptionalText(current.Timezone, read.Timezone) &&
@@ -148,8 +149,11 @@ func calendarPatchBaseHolds(base CalendarPatchBase, current *Calendar) bool {
 
 // addressBookPatchBaseHolds is calendarPatchBaseHolds for an address book.
 func addressBookPatchBaseHolds(base AddressBookPatchBase, current *AddressBook) bool {
-	return sameOptionalText(current.DisplayName, base.DisplayName) &&
-		sameOptionalText(current.Description, base.Description) &&
+	read := base.Properties
+	return sameOptionalText(current.DisplayName, read.DisplayName) &&
+		sameOptionalText(current.DisplayNameLang, read.DisplayNameLang) &&
+		sameOptionalText(current.Description, read.Description) &&
+		sameOptionalText(current.DescriptionLang, read.DescriptionLang) &&
 		(base.UpdatedAt == nil || current.UpdatedAt.Equal(*base.UpdatedAt))
 }
 

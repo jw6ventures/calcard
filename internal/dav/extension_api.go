@@ -38,14 +38,15 @@ func (p *PropfindProperties) DisplayName() string {
 	if p == nil || p.prop == nil || p.prop.DisplayName == nil {
 		return ""
 	}
-	return *p.prop.DisplayName
+	return p.prop.DisplayName.Value
 }
 
+// SetDisplayName replaces the display name with name, which has no language.
 func (p *PropfindProperties) SetDisplayName(name string) {
 	if p == nil || p.prop == nil {
 		return
 	}
-	p.prop.DisplayName = stringPtr(name)
+	p.prop.DisplayName = langStringPtr(name, nil)
 }
 
 func (p *PropfindProperties) SetGetContentType(contentType string) {

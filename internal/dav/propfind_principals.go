@@ -62,7 +62,7 @@ func principalDisplayName(user *store.User) string {
 func principalResponse(href string, principal, current *store.User) response {
 	currentHref := ensureCollectionHref(aclutil.PrincipalHref(current.ID))
 	p := prop{
-		DisplayName:             stringPtr(principalDisplayName(principal)),
+		DisplayName:             langStringPtr(principalDisplayName(principal), nil),
 		ResourceType:            &resourceType{Principal: &struct{}{}},
 		PrincipalURL:            &hrefProp{Href: href},
 		CurrentUserPrincipal:    &hrefProp{Href: currentHref},
@@ -76,7 +76,7 @@ func principalResponse(href string, principal, current *store.User) response {
 
 func rootCollectionResponse(href string, principalHref string) response {
 	p := prop{
-		DisplayName:             stringPtr("CalCard DAV"),
+		DisplayName:             langStringPtr("CalCard DAV", nil),
 		ResourceType:            &resourceType{Collection: &struct{}{}},
 		CurrentUserPrincipal:    &hrefProp{Href: principalHref},
 		CurrentUserPrincipalURL: &hrefProp{Href: principalHref},

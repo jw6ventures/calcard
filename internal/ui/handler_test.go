@@ -4042,6 +4042,9 @@ func (f *fakeCalendarRepo) Update(ctx context.Context, userID, id int64, name st
 	if !ok || cal.UserID != userID {
 		return store.ErrNotFound
 	}
+	if cal.Name != name {
+		cal.NameLang = nil
+	}
 	cal.Name = name
 	cal.Description = description
 	cal.Timezone = timezone
@@ -4055,6 +4058,7 @@ func (f *fakeCalendarRepo) UpdateProperties(ctx context.Context, id int64, props
 		return store.ErrNotFound
 	}
 	cal.Name = props.Name
+	cal.NameLang = props.NameLang
 	cal.Description = props.Description
 	cal.DescriptionLang = props.DescriptionLang
 	cal.Timezone = props.Timezone
@@ -4290,7 +4294,7 @@ func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook
 	return nil, nil
 }
 
-func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
+func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, props store.AddressBookProperties) error {
 	return nil
 }
 
@@ -4348,7 +4352,7 @@ func pageFakeDeadProperties(properties []store.DeadProperty, names []store.QName
 			continue
 		}
 		if namesOnly {
-			property.InnerXML = ""
+			property.InnerXML, property.Lang = "", ""
 		}
 		size := store.DeadPropertyReadSize(property)
 		if len(page.Properties) == store.DeadPropertyPageRows || (maxBytes > 0 && total+size > maxBytes) {
@@ -4377,6 +4381,7 @@ func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mut
 				NamespaceURI: mutation.NamespaceURI,
 				LocalName:    mutation.LocalName,
 				InnerXML:     mutation.InnerXML,
+				Lang:         mutation.Lang,
 			})
 		}
 	}

@@ -61,7 +61,7 @@ func TestDecodeMultistatusAcceptsProductionEncoding(t *testing.T) {
 	payload := newMultistatus([]response{{
 		Href: "/dav/calendars/1/",
 		Propstat: []propstat{{
-			Prop:   prop{DisplayName: stringPtr("Work")},
+			Prop:   prop{DisplayName: langStringPtr("Work", nil)},
 			Status: httpStatusOK,
 		}, {
 			PropNames: []xml.Name{davQN("getetag")},

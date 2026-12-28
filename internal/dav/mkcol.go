@@ -66,7 +66,14 @@ func (h *DavServer) mkcol(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.createAddressBook(w, r, user, cleanPath, store.AddressBook{UserID: user.ID, Name: name, DisplayName: properties.displayName, Description: properties.description}, attempt, maxResourceStateRetries)
+	h.createAddressBook(w, r, user, cleanPath, store.AddressBook{
+		UserID:          user.ID,
+		Name:            name,
+		DisplayName:     properties.DisplayName,
+		DisplayNameLang: properties.DisplayNameLang,
+		Description:     properties.Description,
+		DescriptionLang: properties.DescriptionLang,
+	}, attempt, maxResourceStateRetries)
 }
 
 // collectionCreation is what a MKCOL or MKCALENDAR reads before it creates
@@ -312,6 +319,7 @@ func (h *DavServer) createCalendar(w http.ResponseWriter, r *http.Request, user 
 	created, err := h.store.CreateCalendarAndState(r.Context(), store.Calendar{
 		UserID:              user.ID,
 		Name:                state.name,
+		NameLang:            state.nameLang,
 		Slug:                &slug,
 		Description:         state.description,
 		DescriptionLang:     state.descriptionLang,
@@ -454,6 +462,9 @@ func (h *DavServer) readMkcalendarRequest(w http.ResponseWriter, r *http.Request
 	if len(bytes.TrimSpace(body)) == 0 {
 		return request, true
 	}
+	if h.refusePropertyUpdatePastLimit(w, r, body) {
+		return nil, false
+	}
 	if err := safeUnmarshalXMLContext(r.Context(), body, request); err != nil {
 		h.writePropertyBodyError(w, r, err, "invalid MKCALENDAR body")
 		return nil, false
@@ -465,6 +476,7 @@ func (h *DavServer) readMkcalendarRequest(w http.ResponseWriter, r *http.Request
 // before anything is written.
 type mkcalendarState struct {
 	name            string
+	nameLang        *string
 	description     *string
 	descriptionLang *string
 	timezone        *string
@@ -497,19 +509,17 @@ func preflightMkcalendar(request *mkcalendarRequest, state *mkcalendarState) (pr
 func applyMkcalendarProperty(state *mkcalendarState, property proppatchProperty, result *proppatchPreflight) (int, string) {
 	switch property.Name {
 	case xml.Name{Space: "DAV:", Local: "displayname"}:
-		if property.HasElement || property.Text == "" {
+		if property.HasElement || property.Text == "" || !validLanguageTag(property.Lang) {
 			return http.StatusConflict, ""
 		}
 		state.name = property.Text
+		state.nameLang = patchedLang(property, false)
 	case xml.Name{Space: "urn:ietf:params:xml:ns:caldav", Local: "calendar-description"}:
-		if property.HasElement {
+		if property.HasElement || !validLanguageTag(property.Lang) {
 			return http.StatusConflict, ""
 		}
 		state.description = stringPtr(property.Text)
-		state.descriptionLang = nil
-		if property.Lang != "" {
-			state.descriptionLang = stringPtr(property.Lang)
-		}
+		state.descriptionLang = patchedLang(property, false)
 	case xml.Name{Space: "urn:ietf:params:xml:ns:caldav", Local: "calendar-timezone"}:
 		if property.HasElement {
 			return http.StatusConflict, ""

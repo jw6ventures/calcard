@@ -35,8 +35,8 @@ const (
 	// of a page.
 	MaxDeadPropertyNameBytes = 1024
 	// MaxDeadPropertyBytesPerResource bounds what one resource's dead
-	// properties store together: every property's name and value octets
-	// (DeadPropertyStoredSize).
+	// properties store together: every property's name, value and language
+	// octets (DeadPropertyStoredSize).
 	MaxDeadPropertyBytesPerResource = 10 << 20
 )
 
@@ -47,16 +47,16 @@ const (
 var ErrDeadPropertyQuota = errors.New("dead property quota exceeded")
 
 // DeadPropertyStoredSize is what a property counts against
-// MaxDeadPropertyBytesPerResource: its name and value octets.
-func DeadPropertyStoredSize(namespaceURI, localName, innerXML string) int {
-	return len(namespaceURI) + len(localName) + len(innerXML)
+// MaxDeadPropertyBytesPerResource: its name, value and language octets.
+func DeadPropertyStoredSize(namespaceURI, localName, innerXML, lang string) int {
+	return len(namespaceURI) + len(localName) + len(innerXML) + len(lang)
 }
 
 // DeadPropertyReadSize is what a paged read charges a property it returns:
-// the octets of its resource path, name and value as returned (empty from a
-// names-only read), and DeadPropertyRowOverhead.
+// the octets of its resource path, name, value and language as returned (the
+// last two empty from a names-only read), and DeadPropertyRowOverhead.
 func DeadPropertyReadSize(property DeadProperty) int {
-	return len(property.ResourcePath) + len(property.NamespaceURI) + len(property.LocalName) + len(property.InnerXML) + DeadPropertyRowOverhead
+	return len(property.ResourcePath) + len(property.NamespaceURI) + len(property.LocalName) + len(property.InnerXML) + len(property.Lang) + DeadPropertyRowOverhead
 }
 
 type deadPropertyRepo struct {
@@ -68,7 +68,7 @@ func (r *deadPropertyRepo) ListByResources(ctx context.Context, resourcePaths []
 		return []DeadProperty{}, nil
 	}
 	const q = `
-SELECT resource_path, namespace_uri, local_name, inner_xml, created_at, updated_at
+SELECT resource_path, namespace_uri, local_name, inner_xml, COALESCE(lang, ''), created_at, updated_at
 FROM dav_dead_properties
 WHERE resource_path = ANY($1)
 ORDER BY resource_path, namespace_uri, local_name`
@@ -87,6 +87,7 @@ ORDER BY resource_path, namespace_uri, local_name`
 			&property.NamespaceURI,
 			&property.LocalName,
 			&property.InnerXML,
+			&property.Lang,
 			&property.CreatedAt,
 			&property.UpdatedAt,
 		); err != nil {
@@ -104,7 +105,7 @@ const (
 	deadPropertyCandidates = `
 		SELECT d.resource_path, d.namespace_uri, d.local_name,
 		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
-		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0) END + $11::bigint AS size
 		FROM dav_dead_properties d
 		WHERE d.resource_path = p.path
 		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))`
@@ -118,7 +119,7 @@ const (
 // one when $4 is set, in order of their path's first position in $1, then
 // namespace and local name, starting after the property at position $6 (0:
 // from the first) named $7 and $8. Each row is sized as DeadPropertyReadSize
-// sizes it -- path, name and, unless $10 reads names alone, value octets,
+// sizes it -- path, name and, unless $10 reads names alone, value and language octets,
 // plus $11 -- and a row is returned whole while it is among the first $9 and
 // the running total of sizes stays within $5 (no byte cap when $5 <= 0). One
 // more row is then returned without its value but with its size, marking the
@@ -170,7 +171,8 @@ WITH paths AS (
 )
 SELECT s.resource_path, s.namespace_uri, s.local_name, d.created_at, d.updated_at, s.size,
        (s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint)) AS fits,
-       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN d.inner_xml ELSE '' END
+       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN d.inner_xml ELSE '' END,
+       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN COALESCE(d.lang, '') ELSE '' END
 FROM sized s
 JOIN dav_dead_properties d
   ON d.resource_path = s.resource_path AND d.namespace_uri = s.namespace_uri AND d.local_name = s.local_name
@@ -188,7 +190,7 @@ func (r *deadPropertyRepo) ListByResourcesSelected(ctx context.Context, paths []
 }
 
 // ListNamesByResources is ListByResourcesSelected over every property of
-// paths, reading names alone: inner_xml is never returned, so a resource's
+// paths, reading names alone: inner_xml and lang are never returned, so a resource's
 // stored values cost nothing however large they are.
 func (r *deadPropertyRepo) ListNamesByResources(ctx context.Context, paths []string, after *DeadProperty, maxBytes int) (DeadPropertyPage, error) {
 	defer observeDB(ctx, "dead_properties.list_names_by_resources")()
@@ -223,7 +225,7 @@ func (r *deadPropertyRepo) listPage(ctx context.Context, paths []string, names [
 		var property DeadProperty
 		var size int64
 		var fits bool
-		if err := rows.Scan(&property.ResourcePath, &property.NamespaceURI, &property.LocalName, &property.CreatedAt, &property.UpdatedAt, &size, &fits, &property.InnerXML); err != nil {
+		if err := rows.Scan(&property.ResourcePath, &property.NamespaceURI, &property.LocalName, &property.CreatedAt, &property.UpdatedAt, &size, &fits, &property.InnerXML, &property.Lang); err != nil {
 			return DeadPropertyPage{}, err
 		}
 		if !fits {
@@ -314,7 +316,7 @@ func CheckDeadPropertyMutations(usage DeadPropertyUsage, existing map[QName]int6
 				longNames = append(longNames, name)
 			}
 		}
-		final[name] = int64(DeadPropertyStoredSize(mutation.NamespaceURI, mutation.LocalName, mutation.InnerXML))
+		final[name] = int64(DeadPropertyStoredSize(mutation.NamespaceURI, mutation.LocalName, mutation.InnerXML, mutation.Lang))
 	}
 	if len(longNames) != 0 {
 		return &DeadPropertyQuotaError{Names: longNames, reason: fmt.Sprintf("%d property names past %d octets", len(longNames), MaxDeadPropertyNameBytes)}
@@ -371,7 +373,7 @@ func DeadPropertyQuotaTxOptions() *sql.TxOptions {
 func deadPropertyUsageTx(ctx context.Context, tx queryExecContext, resourcePath string) (DeadPropertyUsage, error) {
 	var usage DeadPropertyUsage
 	err := tx.QueryRowContext(ctx, `
-SELECT COUNT(*), COALESCE(SUM(octet_length(namespace_uri)::bigint + octet_length(local_name)::bigint + octet_length(inner_xml)::bigint), 0)
+SELECT COUNT(*), COALESCE(SUM(octet_length(namespace_uri)::bigint + octet_length(local_name)::bigint + octet_length(inner_xml)::bigint + COALESCE(octet_length(lang), 0)), 0)
 FROM dav_dead_properties
 WHERE resource_path = $1`, resourcePath).Scan(&usage.Count, &usage.Bytes)
 	return usage, err
@@ -406,7 +408,7 @@ func existingDeadPropertySizesTx(ctx context.Context, tx queryExecContext, resou
 		locals = append(locals, name.LocalName)
 	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT d.namespace_uri, d.local_name, octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint + octet_length(d.inner_xml)::bigint
+SELECT d.namespace_uri, d.local_name, octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint + octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0)
 FROM unnest($2::bigint[], $3::text[]) AS m(namespace_index, local_name)
 JOIN unnest($4::text[]) WITH ORDINALITY AS n(namespace_uri, namespace_index)
   ON n.namespace_index = m.namespace_index
@@ -431,12 +433,32 @@ JOIN dav_dead_properties d
 	return existing, rows.Err()
 }
 
+// lastDeadPropertyMutations returns the last mutation of each property
+// mutations name, in the order those come. Each mutation replaces or removes
+// the whole property, so applying them alone leaves what applying every one of
+// mutations in order would.
+func lastDeadPropertyMutations(mutations []DeadPropertyMutation) []DeadPropertyMutation {
+	last := make(map[QName]int, len(mutations))
+	for i, mutation := range mutations {
+		last[QName{NamespaceURI: mutation.NamespaceURI, LocalName: mutation.LocalName}] = i
+	}
+	kept := make([]DeadPropertyMutation, 0, len(last))
+	for i, mutation := range mutations {
+		if last[QName{NamespaceURI: mutation.NamespaceURI, LocalName: mutation.LocalName}] == i {
+			kept = append(kept, mutation)
+		}
+	}
+	return kept
+}
+
 // applyDeadPropertyMutationsTx applies mutations to the dead properties of
-// resourcePath in order, within the caller's transaction, which holds the
+// resourcePath as if in order, within the caller's transaction, which holds the
 // resource's path lock and was begun with DeadPropertyQuotaTxOptions. A write
 // that sets a property is held to the per-resource quotas
 // (CheckDeadPropertyMutations) before anything is written, and refused with a
-// *DeadPropertyQuotaError for the caller to roll back whole.
+// *DeadPropertyQuotaError for the caller to roll back whole. Every mutation is
+// checked, but only the last of each property is written, so repeating a
+// property costs no further statements.
 func applyDeadPropertyMutationsTx(ctx context.Context, tx queryExecContext, resourcePath string, mutations []DeadPropertyMutation) error {
 	resourcePath = strings.TrimSpace(resourcePath)
 	if resourcePath == "" {
@@ -460,7 +482,7 @@ func applyDeadPropertyMutationsTx(ctx context.Context, tx queryExecContext, reso
 			return err
 		}
 	}
-	for _, mutation := range mutations {
+	for _, mutation := range lastDeadPropertyMutations(mutations) {
 		if mutation.Remove {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM dav_dead_properties WHERE resource_path=$1 AND namespace_uri=$2 AND local_name=$3`, resourcePath, mutation.NamespaceURI, mutation.LocalName); err != nil {
 				return err
@@ -468,11 +490,12 @@ func applyDeadPropertyMutationsTx(ctx context.Context, tx queryExecContext, reso
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)
-VALUES ($1, $2, $3, $4)
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang)
+VALUES ($1, $2, $3, $4, NULLIF($5, ''))
 ON CONFLICT (resource_path, namespace_uri, local_name) DO UPDATE SET
     inner_xml=EXCLUDED.inner_xml,
-    updated_at=NOW()`, resourcePath, mutation.NamespaceURI, mutation.LocalName, mutation.InnerXML); err != nil {
+    lang=EXCLUDED.lang,
+    updated_at=NOW()`, resourcePath, mutation.NamespaceURI, mutation.LocalName, mutation.InnerXML, mutation.Lang); err != nil {
 			return err
 		}
 	}
@@ -515,7 +538,7 @@ SELECT m.from_path
 FROM unnest($1::text[]) WITH ORDINALITY AS m(from_path, position)
 CROSS JOIN LATERAL (
     SELECT COUNT(*) AS properties,
-           COALESCE(SUM(octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint + octet_length(d.inner_xml)::bigint), 0) AS octets,
+           COALESCE(SUM(octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint + octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0)), 0) AS octets,
            COALESCE(MAX(octet_length(d.namespace_uri) + octet_length(d.local_name)), 0) AS longest_name
     FROM dav_dead_properties d
     WHERE d.resource_path = m.from_path

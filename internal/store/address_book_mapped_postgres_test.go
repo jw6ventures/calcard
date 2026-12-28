@@ -24,7 +24,7 @@ func TestPostgres_AddressBookCreationRefusesARequestURIMappedWhileItWaited(t *te
 	if err := acquireDAVPathLockSet(ctx, tx, []string{segmentPath}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, f.userID, "A", nil, nil).Scan); err != nil {
+	if _, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, f.userID, "A", nil, nil, nil, nil).Scan); err != nil {
 		t.Fatal(err)
 	}
 

@@ -160,10 +160,10 @@ func wirePropertyName(name xml.Name) xml.Name {
 type prop struct {
 	// DisplayName, CalendarDescription, and AddressBookDesc are pointers so the
 	// property filter can distinguish three states explicitly (RFC 4918 §9.1):
-	// nil = absent (404), a pointer to "" = present-empty (200 empty element),
-	// and a pointer to a non-empty value = present (200). Presence must not be
+	// nil = absent (404), an empty value = present-empty (200 empty element),
+	// and a non-empty value = present (200). Presence must not be
 	// inferred from a Go zero value.
-	DisplayName                    *string                        `xml:"d:displayname,omitempty"`
+	DisplayName                    *langString                    `xml:"d:displayname,omitempty"`
 	ResourceType                   *resourceType                  `xml:"d:resourcetype,omitempty"`
 	GetETag                        string                         `xml:"d:getetag,omitempty"`
 	GetContentType                 string                         `xml:"d:getcontenttype,omitempty"`
@@ -173,7 +173,7 @@ type prop struct {
 	CalendarDescription            *langString                    `xml:"cal:calendar-description,omitempty"`
 	CalendarTimezone               *string                        `xml:"cal:calendar-timezone,omitempty"`
 	CalendarColor                  *string                        `xml:"ical:calendar-color,omitempty"`
-	AddressBookDesc                *string                        `xml:"card:addressbook-description,omitempty"`
+	AddressBookDesc                *langString                    `xml:"card:addressbook-description,omitempty"`
 	SupportedAddressData           *supportedAddressData          `xml:"card:supported-address-data,omitempty"`
 	AddressBookMaxResourceSize     string                         `xml:"card:max-resource-size,omitempty"`
 	SupportedCollationSet          *supportedCollationSet         `xml:"card:supported-collation-set,omitempty"`
@@ -257,10 +257,21 @@ type langString struct {
 }
 
 func (l langString) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
-	if l.Lang != "" {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xml:lang"}, Value: l.Lang})
+	return enc.EncodeElement(l.Value, withLangAttr(start, l.Lang))
+}
+
+// bareEmpty reports whether l is present with neither a value nor a language,
+// which an empty element says in full.
+func (l *langString) bareEmpty() bool {
+	return l != nil && l.Value == "" && l.Lang == ""
+}
+
+// withLangAttr is start declaring lang as its xml:lang, unless lang is empty.
+func withLangAttr(start xml.StartElement, lang string) xml.StartElement {
+	if lang != "" {
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xml:lang"}, Value: lang})
 	}
-	return enc.EncodeElement(l.Value, start)
+	return start
 }
 
 // langStringPtr builds a present property value; a nil lang means the value

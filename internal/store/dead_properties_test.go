@@ -25,15 +25,15 @@ func TestDeadPropertyRepositoryListsResourcesInOneQuery(t *testing.T) {
 	paths := []string{"/dav/calendars/1", "/dav/calendars/1/event"}
 	mock.ExpectQuery(`FROM dav_dead_properties`).
 		WithArgs(pq.Array(paths)).
-		WillReturnRows(sqlmock.NewRows([]string{"resource_path", "namespace_uri", "local_name", "inner_xml", "created_at", "updated_at"}).
-			AddRow(paths[0], "urn:test", "collection", "value", now, now).
-			AddRow(paths[1], "urn:test", "object", "<x>value</x>", now, now))
+		WillReturnRows(sqlmock.NewRows([]string{"resource_path", "namespace_uri", "local_name", "inner_xml", "lang", "created_at", "updated_at"}).
+			AddRow(paths[0], "urn:test", "collection", "value", "", now, now).
+			AddRow(paths[1], "urn:test", "object", "<x>value</x>", "de", now, now))
 
 	properties, err := (&deadPropertyRepo{pool: dbPool{db: db}}).ListByResources(context.Background(), paths)
 	if err != nil {
 		t.Fatalf("ListByResources() error = %v", err)
 	}
-	if len(properties) != 2 || properties[1].InnerXML != "<x>value</x>" {
+	if len(properties) != 2 || properties[1].InnerXML != "<x>value</x>" || properties[0].Lang != "" || properties[1].Lang != "de" {
 		t.Fatalf("ListByResources() = %#v", properties)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -41,7 +41,9 @@ func TestDeadPropertyRepositoryListsResourcesInOneQuery(t *testing.T) {
 	}
 }
 
-func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
+// Only the last mutation of each property is written, which leaves what
+// applying every one in order would.
+func TestDeadPropertyRepositoryWritesTheLastMutationOfEachProperty(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock.New() error = %v", err)
@@ -57,21 +59,20 @@ func TestDeadPropertyRepositoryAppliesMutationsInOrder(t *testing.T) {
 		"/dav/addressbooks/5/alice": true,
 	})
 	expectDeadPropertyUsage(mock, resourcePath, 0, 0)
-	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
-		WithArgs(resourcePath, "urn:test", "note", "first").
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM dav_dead_properties WHERE resource_path=$1 AND namespace_uri=$2 AND local_name=$3`)).
-		WithArgs(resourcePath, "urn:test", "note").
+		WithArgs(resourcePath, "urn:test", "dropped").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
-		WithArgs(resourcePath, "urn:test", "note", "last").
+		WithArgs(resourcePath, "urn:test", "note", "last", "de").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	err = (&deadPropertyRepo{pool: dbPool{db: db}}).Apply(context.Background(), resourcePath, []DeadPropertyMutation{
-		{NamespaceURI: "urn:test", LocalName: "note", InnerXML: "first"},
+		{NamespaceURI: "urn:test", LocalName: "note", InnerXML: "first", Lang: "en"},
+		{NamespaceURI: "urn:test", LocalName: "dropped", InnerXML: "set, then removed"},
 		{NamespaceURI: "urn:test", LocalName: "note", Remove: true},
-		{NamespaceURI: "urn:test", LocalName: "note", InnerXML: "last"},
+		{NamespaceURI: "urn:test", LocalName: "dropped", Remove: true},
+		{NamespaceURI: "urn:test", LocalName: "note", InnerXML: "last", Lang: "de"},
 	})
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
@@ -142,12 +143,12 @@ func TestPatchCalendarPropertiesRollsBackLiveChangeWhenDeadPropertyFails(t *test
 		"/dav/calendars/5": true,
 		collectionSegmentLockPath(CollectionKindCalendar, "Renamed"): true,
 	})
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6 AND name=$7 AND description IS NOT DISTINCT FROM $8 AND description_lang IS NOT DISTINCT FROM $9 AND timezone IS NOT DISTINCT FROM $10 AND color IS NOT DISTINCT FROM $11 AND ($12::timestamptz IS NULL OR updated_at=$12)`)).
-		WithArgs("Renamed", nil, nil, nil, nil, int64(5), "Calendar", nil, nil, nil, nil, read).
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, name_lang=$2, description=$3, description_lang=$4, timezone=$5, color=$6, updated_at=NOW() WHERE id=$7 AND name=$8 AND name_lang IS NOT DISTINCT FROM $9 AND description IS NOT DISTINCT FROM $10 AND description_lang IS NOT DISTINCT FROM $11 AND timezone IS NOT DISTINCT FROM $12 AND color IS NOT DISTINCT FROM $13 AND ($14::timestamptz IS NULL OR updated_at=$14)`)).
+		WithArgs("Renamed", nil, nil, nil, nil, nil, int64(5), "Calendar", nil, nil, nil, nil, nil, read).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectDeadPropertyUsage(mock, "/dav/calendars/5", 0, 0)
 	mock.ExpectExec(`INSERT INTO dav_dead_properties`).
-		WithArgs("/dav/calendars/5", "urn:test", "note", "value").
+		WithArgs("/dav/calendars/5", "urn:test", "note", "value", "").
 		WillReturnError(errors.New("dead property write failed"))
 	mock.ExpectRollback()
 
@@ -178,8 +179,8 @@ func TestPatchCollectionPropertiesRequireTheStateTheyRead(t *testing.T) {
 		{
 			name: "calendar", table: "calendars", parent: "/dav/calendars", path: "/dav/calendars/5", id: 5,
 			segmentLock: collectionSegmentLockPath(CollectionKindCalendar, "Renamed"),
-			update:      `UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6 AND name=$7 AND description IS NOT DISTINCT FROM $8 AND description_lang IS NOT DISTINCT FROM $9 AND timezone IS NOT DISTINCT FROM $10 AND color IS NOT DISTINCT FROM $11 AND ($12::timestamptz IS NULL OR updated_at=$12)`,
-			args:        []driver.Value{"Renamed", nil, nil, nil, nil, int64(5), "Calendar", nil, nil, nil, nil, read},
+			update:      `UPDATE calendars SET name=$1, name_lang=$2, description=$3, description_lang=$4, timezone=$5, color=$6, updated_at=NOW() WHERE id=$7 AND name=$8 AND name_lang IS NOT DISTINCT FROM $9 AND description IS NOT DISTINCT FROM $10 AND description_lang IS NOT DISTINCT FROM $11 AND timezone IS NOT DISTINCT FROM $12 AND color IS NOT DISTINCT FROM $13 AND ($14::timestamptz IS NULL OR updated_at=$14)`,
+			args:        []driver.Value{"Renamed", nil, nil, nil, nil, nil, int64(5), "Calendar", nil, nil, nil, nil, nil, read},
 			patch: func(st *Store) error {
 				return st.PatchCalendarProperties(context.Background(), 5, CalendarPatchBase{Properties: CalendarProperties{Name: "Calendar"}, UpdatedAt: &read}, CalendarProperties{Name: "Renamed"}, "/dav/calendars/5", dead, nil, nil)
 			},
@@ -188,11 +189,11 @@ func TestPatchCollectionPropertiesRequireTheStateTheyRead(t *testing.T) {
 			// A PROPPATCH sets an address book's display name, never its name,
 			// so it takes no naming lock.
 			name: "address book", table: "address_books", parent: "/dav/addressbooks", path: "/dav/addressbooks/6", id: 6,
-			update: `UPDATE address_books SET display_name=$1, description=$2, updated_at=NOW() WHERE id=$3 AND display_name IS NOT DISTINCT FROM $4 AND description IS NOT DISTINCT FROM $5 AND ($6::timestamptz IS NULL OR updated_at=$6)`,
-			args:   []driver.Value{"Contacts", description, int64(6), nil, nil, read},
+			update: `UPDATE address_books SET display_name=$1, display_name_lang=$2, description=$3, description_lang=$4, updated_at=NOW() WHERE id=$5 AND display_name IS NOT DISTINCT FROM $6 AND display_name_lang IS NOT DISTINCT FROM $7 AND description IS NOT DISTINCT FROM $8 AND description_lang IS NOT DISTINCT FROM $9 AND ($10::timestamptz IS NULL OR updated_at=$10)`,
+			args:   []driver.Value{"Contacts", nil, description, nil, int64(6), nil, nil, nil, nil, read},
 			patch: func(st *Store) error {
 				displayName := "Contacts"
-				return st.PatchAddressBookProperties(context.Background(), 6, AddressBookPatchBase{UpdatedAt: &read}, &displayName, &description, "/dav/addressbooks/6", dead, nil, nil)
+				return st.PatchAddressBookProperties(context.Background(), 6, AddressBookPatchBase{UpdatedAt: &read}, AddressBookProperties{DisplayName: &displayName, Description: &description}, "/dav/addressbooks/6", dead, nil, nil)
 			},
 		},
 	} {
@@ -297,12 +298,12 @@ func TestPatchCalendarPropertiesRequiresTheLockTokensItsIfHeaderHeldThrough(t *t
 				WithArgs(pq.Array(tc.lookups)).
 				WillReturnRows(tc.locks)
 			if tc.want == nil {
-				mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6 AND name=$7 AND description IS NOT DISTINCT FROM $8 AND description_lang IS NOT DISTINCT FROM $9 AND timezone IS NOT DISTINCT FROM $10 AND color IS NOT DISTINCT FROM $11 AND ($12::timestamptz IS NULL OR updated_at=$12)`)).
-					WithArgs("Renamed", nil, nil, nil, nil, int64(5), "Calendar", nil, nil, nil, nil, read).
+				mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, name_lang=$2, description=$3, description_lang=$4, timezone=$5, color=$6, updated_at=NOW() WHERE id=$7 AND name=$8 AND name_lang IS NOT DISTINCT FROM $9 AND description IS NOT DISTINCT FROM $10 AND description_lang IS NOT DISTINCT FROM $11 AND timezone IS NOT DISTINCT FROM $12 AND color IS NOT DISTINCT FROM $13 AND ($14::timestamptz IS NULL OR updated_at=$14)`)).
+					WithArgs("Renamed", nil, nil, nil, nil, nil, int64(5), "Calendar", nil, nil, nil, nil, nil, read).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				expectDeadPropertyUsage(mock, "/dav/calendars/5", 0, 0)
 				mock.ExpectExec(`INSERT INTO dav_dead_properties`).
-					WithArgs("/dav/calendars/5", "urn:test", "note", "value").
+					WithArgs("/dav/calendars/5", "urn:test", "note", "value", "").
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectCommit()
 			} else {
@@ -446,8 +447,8 @@ func TestAddressBookRepositoryListsCollectionAndObjectAccessibleBooks(t *testing
 	now := time.Now().UTC()
 	mock.ExpectQuery(`(?s)FROM address_books b.*SELECT a\.is_grant.*ORDER BY a\.ace_order, a\.id.*JOIN contacts c.*c\.object_acl_path=g0\.resource_path\b.*SELECT a\.is_grant.*ORDER BY a\.ace_order, a\.id`).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "description", "ctag", "created_at", "updated_at"}).
-			AddRow(int64(5), int64(9), "Shared", nil, nil, int64(2), now, now))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "display_name_lang", "description", "description_lang", "ctag", "created_at", "updated_at"}).
+			AddRow(int64(5), int64(9), "Shared", nil, nil, nil, nil, int64(2), now, now))
 
 	books, err := (&addressBookRepo{pool: dbPool{db: db}}).ListAccessible(context.Background(), 4)
 	if err != nil {
