@@ -201,10 +201,40 @@ jobs:
         uses: azure/setup-kubectl@v4
 
       - name: Set up Kind
+        id: kind
         uses: helm/kind-action@v1.10.0
         with:
           cluster_name: kind
           config: .github/kind-config.yaml
+
+      # Not retried: a second attempt would hide whatever the runner was
+      # holding, so the listeners and containers are reported instead.
+      - name: Report host listeners after a failed cluster creation
+        if: failure() && steps.kind.outcome == 'failure'
+        run: |
+          echo "== listening TCP sockets =="
+          sudo ss -ltnp || true
+          echo "== containers =="
+          docker ps -a || true
+
+      # The runner shares the "kind" Docker network with the node, and the
+      # ingress controller binds 80 and 443 on the node, so this address
+      # reaches the ingress on its default ports with nothing published on the
+      # runner. Host-to-container routing like this needs a Linux runner.
+      - name: Resolve the ingress address
+        run: |
+          set -euo pipefail
+          node=kind-control-plane
+          ingress_ip="$(docker inspect --format '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}' "${node}" || true)"
+          # Matched rather than tested for empty: Docker can print a
+          # placeholder such as "invalid IP" for an unassigned address.
+          if ! [[ "${ingress_ip}" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+            echo "::error::could not determine the IP of ${node} on the kind Docker network (got '${ingress_ip}')"
+            docker inspect --format '{{json .NetworkSettings}}' "${node}" || true
+            docker network inspect kind || true
+            exit 1
+          fi
+          echo "INGRESS_IP=${ingress_ip}" >> "${GITHUB_ENV}"
 
       - name: Build image for the cluster
         run: |
@@ -400,7 +430,7 @@ jobs:
       - name: DAV discovery and Basic authentication over HTTPS
         run: |
           set -euo pipefail
-          https() { curl -sS -k --resolve "${DAV_HOST}:443:127.0.0.1" "$@"; }
+          https() { curl -sS -k --resolve "${DAV_HOST}:443:${INGRESS_IP}" "$@"; }
 
           # helm --wait covers the application, not the controller having loaded
           # the new Ingress. Without this the first assertion below races that
@@ -465,8 +495,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "== the published port 80 does not serve /dav =="
-          headers="$(curl -sS -o /dev/null -D - --resolve "${DAV_HOST}:80:127.0.0.1" \
+          echo "== port 80 of the ingress does not serve /dav =="
+          headers="$(curl -sS -o /dev/null -D - --resolve "${DAV_HOST}:80:${INGRESS_IP}" \
             -X PROPFIND -H 'Depth: 0' -u "${DAV_USER}:${DAV_PASSWORD}" "http://${DAV_HOST}/dav/")"
           status="$(echo "${headers}" | grep -m1 '^HTTP/' || true)"
           case "${status}" in
@@ -479,17 +509,57 @@ jobs:
           # Service, with credentials that work over TLS, it must refuse Basic
           # and must not offer it in the challenge.
           echo "== the application refuses Basic on a cleartext transport =="
-          # -i rather than "-o /dev/null -D -": the body has to reach the file
+          probe=dav-cleartext-probe
+          trap 'kubectl delete pod "${probe}" --ignore-not-found --timeout=60s || true' EXIT
+
+          # A probe that yielded no response says nothing about the
+          # application, so it is reported as that and not as a security
+          # failure. It is not rerun: one execution, one verdict.
+          fail_without_response() {
+            echo "::error::the cleartext probe produced no response: $1"
+            kubectl describe pod "${probe}" --request-timeout=30s || true
+            echo "== probe logs =="
+            kubectl logs "${probe}" --request-timeout=30s || true
+            echo "== recent events =="
+            kubectl get events --sort-by=.metadata.creationTimestamp --request-timeout=30s | tail -n 50 || true
+            exit 1
+          }
+
+          # Not attached: attaching races the container's exit and can return
+          # without its output. The log is read once the pod has finished.
+          #
+          # -i rather than "-o /dev/null -D -": the body has to reach the log
           # for the multistatus assertion below to be capable of failing.
-          kubectl run dav-cleartext-probe \
-            --image=curlimages/curl:8.6.0 --restart=Never --quiet --rm --attach \
-            --command -- curl -sS -i \
+          kubectl run "${probe}" --request-timeout=30s \
+            --image=curlimages/curl:8.6.0 --restart=Never \
+            --command -- curl -sS -i --max-time 30 \
             -X PROPFIND -H 'Depth: 0' -u "${DAV_USER}:${DAV_PASSWORD}" \
-            "http://calcard/dav/" > cleartext-response.txt
+            "http://calcard/dav/" || fail_without_response "the pod could not be created"
+
+          # Polled because "kubectl wait" takes one target phase, and waiting
+          # for Succeeded would sit out the whole timeout on a Failed pod.
+          phase=""
+          deadline=$((SECONDS + 120))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            phase="$(kubectl get pod "${probe}" --request-timeout=10s -o jsonpath='{.status.phase}' || true)"
+            case "${phase}" in Succeeded|Failed) break ;; esac
+            sleep 1
+          done
+          if [ "${phase}" != "Succeeded" ]; then
+            fail_without_response "the pod's phase is '${phase}', want Succeeded within 120s"
+          fi
+
+          kubectl logs "${probe}" --request-timeout=30s > cleartext-response.txt \
+            || fail_without_response "its log could not be read"
+          if ! grep -q '^HTTP/' cleartext-response.txt; then
+            fail_without_response "its log has no HTTP status line"
+          fi
           cat cleartext-response.txt
-          # By match rather than by position: kubectl can write a line of its own
-          # into the attached output.
-          status="$(grep -m1 '^HTTP/' cleartext-response.txt || true)"
+          # The body has no final newline, and an ::error:: that does not start its
+          # own line is not recognised.
+          echo
+          # By match rather than by position: the log also carries curl's stderr.
+          status="$(grep -m1 '^HTTP/' cleartext-response.txt)"
           case "${status}" in
             *401*) ;;
             *) echo "::error::the application answered Basic over cleartext: ${status}"; exit 1 ;;

@@ -1,10 +1,11 @@
 # Kind cluster for the deployment gate.
 #
 # The ingress-nginx "kind" provider binds the controller to hostPort 80 and 443
-# on a node labelled ingress-ready, so the label is set here and the two ports
-# are published from the node container to the runner. Without the mappings the
-# workflow could reach the Service but not the ingress, which is the only path
-# the TLS assertions are about.
+# on a node labelled ingress-ready, so the label is set here. Those are ports of
+# the node container, and none are published to the runner: the workflow reaches
+# the ingress, which is the only path the TLS assertions are about, at the
+# node's address on the "kind" Docker network. Publishing 80 and 443 would make
+# cluster creation fail whenever something on the runner already holds them.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -15,10 +16,3 @@ nodes:
         nodeRegistration:
           kubeletExtraArgs:
             node-labels: "ingress-ready=true"
-    extraPortMappings:
-      - containerPort: 80
-        hostPort: 80
-        protocol: TCP
-      - containerPort: 443
-        hostPort: 443
-        protocol: TCP
