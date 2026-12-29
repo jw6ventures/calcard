@@ -176,3 +176,45 @@ func TestPostgres_ControlCharactersSurviveCopyAndMove(t *testing.T) {
 		}
 	}
 }
+
+// The SQL narrowing of a time-range read keeps a series whose instance in the
+// range a RANGE=THISANDFUTURE override governs, and the filter then judges that
+// instance by the override's content.
+func TestPostgres_QueryJudgesAGovernedInstanceByItsOverride(t *testing.T) {
+	h, _, user, calendars := postgresCalendarServer(t, 1)
+	collection := fmt.Sprintf("/dav/calendars/%d/", calendars[0].ID)
+	raw := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z", governedSeriesNewAlarm)).RawICAL
+	if rr := requestAsUser(h, user, http.MethodPut, collection+"governed.ics", raw, nil); rr.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d: %s", rr.Code, rr.Body.String())
+	}
+	for text, want := range map[string]bool{"New": true, "Old": false} {
+		body := strings.Replace(timeRangeQuery("20240605T000000Z", "20240606T000000Z"),
+			`"/></C:comp-filter>`, `"/>`+propTextFilter("SUMMARY", text)+`</C:comp-filter>`, 1)
+		rr := requestAsUser(h, user, "REPORT", collection, body, map[string]string{"Depth": "1"})
+		if rr.Code != http.StatusMultiStatus {
+			t.Fatalf("calendar-query for %s = %d: %s", text, rr.Code, rr.Body.String())
+		}
+		if got := strings.Contains(rr.Body.String(), "governed.ics"); got != want {
+			t.Errorf("SUMMARY %s on 5 June selected = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// A PUT stores a FREEBUSY whose quoted FBTYPE is no token, and free-busy
+// publishes it as BUSY over the bounds it read from a padded range.
+func TestPostgres_FreeBusyPublishesAStoredNonTokenTypeAsBusy(t *testing.T) {
+	h, _, user, calendars := postgresCalendarServer(t, 1)
+	collection := fmt.Sprintf("/dav/calendars/%d/", calendars[0].ID)
+	raw := buildCalendarObject(buildVFreeBusy("fb", "DTSTART:20240601T000000Z", "DTEND:20240602T000000Z",
+		`FREEBUSY;FBTYPE="X;Y:Z":20240601T100000Z/20240601T110000Z`))
+	if rr := requestAsUser(h, user, http.MethodPut, collection+"fb.ics", raw, nil); rr.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d: %s", rr.Code, rr.Body.String())
+	}
+	rr := requestAsUser(h, user, "REPORT", collection, freeBusyQuery(" 20240601T000000Z&#10;", "&#9;20240602T000000Z "), map[string]string{"Depth": "1"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("free-busy = %d: %s", rr.Code, rr.Body.String())
+	}
+	if want := "\r\nDTSTART:20240601T000000Z\r\nDTEND:20240602T000000Z\r\nFREEBUSY:20240601T100000Z/20240601T110000Z\r\n"; !strings.Contains(rr.Body.String(), want) {
+		t.Errorf("free-busy lacks %q:\n%s", want, rr.Body.String())
+	}
+}

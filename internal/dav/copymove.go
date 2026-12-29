@@ -449,6 +449,32 @@ func calendarCollectionMoveDepth(r *http.Request) error {
 	return nil
 }
 
+// moveDisclosesUnreadableSource reports whether a member MOVE would carry a
+// source its principal may not read out of the collection sourceID, where the
+// destination's ACL could let them read it. readErr is the DAV:read decision
+// at the source. Requiring DAV:read is deliberately stricter than RFC 3744
+// Appendix B, which asks a MOVE only for DAV:unbind and DAV:bind; a rename
+// within the collection discloses nothing and does not need it.
+//
+// Callers must answer such a MOVE exactly as one of an absent source, before
+// loading the source, answering from its ACL, or checking its locks and
+// conditional headers, so the refusal does not disclose that it exists. A
+// destination that does not resolve is therefore treated as another collection.
+func (h *DavServer) moveDisclosesUnreadableSource(ctx context.Context, req copyMoveRequest, sourceID int64, readErr error,
+	parseDestination func(context.Context, *store.User, string) (int64, string, bool, error)) (bool, error) {
+	if readErr == nil {
+		return false, nil
+	}
+	if !isPrivilegeRefusal(readErr) && !errors.Is(readErr, store.ErrNotFound) {
+		return false, readErr
+	}
+	destinationID, _, matched, err := parseDestination(ctx, req.user, req.destPath)
+	if err != nil && !collectionSegmentUnresolved(err) {
+		return false, err
+	}
+	return err != nil || !matched || destinationID != sourceID, nil
+}
+
 func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, req copyMoveRequest, srcCalID int64, srcUID string, retries int) {
 	user := req.user
 	aclGuard, err := h.aclGuard(r.Context(), user, req.srcPath, req.destPath)
@@ -457,7 +483,19 @@ func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	sourceParent := path.Dir(req.srcPath)
-	srcAccess, err := h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, req.srcPath)
+	_, readErr := h.loadCalendarWithPrivilege(r.Context(), user, srcCalID, req.srcPath, "read")
+	concealed, err := h.moveDisclosesUnreadableSource(r.Context(), req, srcCalID, readErr, h.parseCalendarResourcePath)
+	if err != nil {
+		writeResolutionError(w, err, "failed to resolve source")
+		return
+	}
+	// A concealed source is answered as an absent name is, by what the
+	// collection grants: its own ACL would tell the two apart.
+	accessPath := req.srcPath
+	if concealed {
+		accessPath = sourceParent
+	}
+	srcAccess, err := h.loadCalendarWithAnyPrivilege(r.Context(), user, srcCalID, accessPath)
 	if err != nil {
 		if errors.Is(err, errForbidden) {
 			http.Error(w, "source not found", http.StatusNotFound)
@@ -469,6 +507,10 @@ func (h *DavServer) moveCalendarEvent(w http.ResponseWriter, r *http.Request, re
 	srcCal := &srcAccess.Calendar
 	if err := h.requireCalendarPrivilege(r.Context(), user, srcCal, sourceParent, "unbind"); err != nil {
 		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, sourceParent, "unbind"))
+		return
+	}
+	if concealed {
+		http.Error(w, "source event not found", http.StatusNotFound)
 		return
 	}
 	src, err := h.store.Events.GetByResourceName(r.Context(), srcCalID, srcUID)
@@ -682,12 +724,27 @@ func (h *DavServer) moveContact(w http.ResponseWriter, r *http.Request, req copy
 		return
 	}
 	sourceParent := path.Dir(req.srcPath)
-	if err := h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, req.srcPath); err != nil {
+	readErr := h.requireAddressBookPrivilege(r.Context(), user, srcBook, req.srcPath, "read")
+	concealed, err := h.moveDisclosesUnreadableSource(r.Context(), req, srcBookID, readErr, h.parseAddressBookResourcePath)
+	if err != nil {
+		writeServerFailure(w, err, "failed to authorize source contact")
+		return
+	}
+	// As in moveCalendarEvent, a concealed source is answered as an absent name.
+	accessPath := req.srcPath
+	if concealed {
+		accessPath = sourceParent
+	}
+	if err := h.requireAnyAddressBookPrivilege(r.Context(), user, srcBook, accessPath); err != nil {
 		_ = writePrivilegeRequirementError(w, requirePrivatePrivilegeAt(err, sourceParent, "unbind"))
 		return
 	}
 	if err := h.requireAddressBookPrivilege(r.Context(), user, srcBook, sourceParent, "unbind"); err != nil {
 		_ = writePrivilegeRequirementError(w, requirePrivilegeAt(err, sourceParent, "unbind"))
+		return
+	}
+	if concealed {
+		http.Error(w, "source contact not found", http.StatusNotFound)
 		return
 	}
 	src, err := h.store.Contacts.GetByResourceName(r.Context(), srcBookID, srcUID)

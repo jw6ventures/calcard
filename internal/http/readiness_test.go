@@ -51,25 +51,33 @@ func TestReadinessProbeRunsOneCheckWhileTheDatabaseHangs(t *testing.T) {
 		wg.Go(expectUnready)
 	}
 	wg.Wait()
+
+	// ready stops waiting at the probe's budget, so only the check itself can
+	// show when the hung check has completed.
+	hung := probe.start(context.Background())
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("%d checks ran while the first was hung, want 1", got)
 	}
 
 	close(release)
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := probe.ready(context.Background()); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("probe never reported ready once the database answered")
-		}
-	}
-	if err := probe.ready(context.Background()); err != nil {
-		t.Fatalf("ready() = %v after the database answered", err)
+	awaitCheck(t, hung)
+	fresh := probe.start(context.Background())
+	awaitCheck(t, fresh)
+	if fresh.err != nil {
+		t.Fatalf("fresh check = %v after the database answered", fresh.err)
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("calls = %d, want a fresh check once the hung one returned", got)
+	}
+}
+
+// awaitCheck blocks until check completes, failing the test if it never does.
+func awaitCheck(t *testing.T, check *readinessCheck) {
+	t.Helper()
+	select {
+	case <-check.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("readiness check never completed")
 	}
 }
 

@@ -100,3 +100,47 @@ func TestPostgres_MultigetQueriesDoNotGrowWithHrefs(t *testing.T) {
 		}
 	}
 }
+
+// The collection names a multiget's hrefs carry are all resolved from one
+// read of the user's collections, so naming hundreds of collections costs no
+// more queries than naming ten.
+func TestPostgres_MultigetQueriesDoNotGrowWithCollectionNames(t *testing.T) {
+	database, queries := newDAVPostgresStoreCountingQueries(t)
+	ctx := t.Context()
+	user, err := database.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "Owner", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cal, err := database.Calendars.Create(ctx, store.Calendar{UserID: user.ID, Name: "Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := database.AddressBooks.Create(ctx, store.AddressBook{UserID: user.ID, Name: "Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewDavServer(Options{Store: database})
+
+	for _, collection := range []struct{ report, prefix, path string }{
+		{"calendar-multiget", calendarPrefix, calendarCollectionResourcePath(cal.ID) + "/"},
+		{"addressbook-multiget", addressBookPrefix, addressBookCollectionResourcePath(book.ID) + "/"},
+	} {
+		t.Run(collection.report, func(t *testing.T) {
+			queriesFor := func(count int) (int, string) {
+				t.Helper()
+				want := make([]multigetStatus, count)
+				for i := range want {
+					want[i] = multigetStatus{fmt.Sprintf("%s/none-%04d/x", collection.prefix, i), http.StatusNotFound}
+				}
+				queries.reset()
+				assertMultigetStatuses(t, h, user, collection.report, collection.path, want)
+				return queries.count(), queries.summary()
+			}
+			few, _ := queriesFor(10)
+			many, summary := queriesFor(500)
+			if many != few {
+				t.Errorf("queries = %d for 10 collection names, %d for 500; want no growth:\n%s", few, many, summary)
+			}
+		})
+	}
+}

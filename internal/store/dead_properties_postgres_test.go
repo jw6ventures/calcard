@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -317,7 +319,7 @@ func assertDeadPropertyPageReads(t *testing.T, pool *sql.DB, paths []string, aft
 	}
 	for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 		plan, raw := explainPlan(t, pool, planCacheMode, deadPropertyPageQuery,
-			"{"+strings.Join(paths, ",")+"}", "{}", "{}", true, 0, afterOrd, cursor.NamespaceURI, cursor.LocalName,
+			"{"+strings.Join(paths, ",")+"}", 0, afterOrd, cursor.NamespaceURI, cursor.LocalName,
 			DeadPropertyPageRows, false, DeadPropertyRowOverhead)
 		if read := deadPropertyRowsRead(plan); read == 0 || read > float64(maxRowsRead) {
 			t.Errorf("%s: a page after position %d %q read %v stored rows, want at most %d: %s", planCacheMode, afterOrd, cursor.LocalName, read, maxRowsRead, raw)
@@ -340,4 +342,437 @@ func deadPropertyRowsRead(plan map[string]any) float64 {
 		}
 	})
 	return read
+}
+
+// deadPropertyPageReferenceQuery is the page read deadPropertyPageQuery
+// replaced, with the languages added to both. It returns the pages its
+// replacement must; only the rows it reads to find them differ.
+const deadPropertyPageReferenceQuery = `
+WITH paths AS (
+	SELECT p.path, MIN(p.ord) AS ord
+	FROM unnest($1::text[]) WITH ORDINALITY AS p(path, ord)
+	GROUP BY p.path
+), candidates AS (
+	SELECT p.ord, d.resource_path, d.namespace_uri, d.local_name, d.size
+	FROM paths p
+	CROSS JOIN LATERAL (
+		(
+		SELECT d.resource_path, d.namespace_uri, d.local_name,
+		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0) END + $11::bigint AS size
+		FROM dav_dead_properties d
+		WHERE d.resource_path = p.path
+		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))
+		  AND p.ord = $6::bigint AND (d.namespace_uri, d.local_name) > ($7::text, $8::text)
+		ORDER BY d.namespace_uri, d.local_name
+		LIMIT $9::bigint + 1)
+		UNION ALL
+		(
+		SELECT d.resource_path, d.namespace_uri, d.local_name,
+		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0) END + $11::bigint AS size
+		FROM dav_dead_properties d
+		WHERE d.resource_path = p.path
+		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))
+		  AND p.ord > $6::bigint
+		ORDER BY d.namespace_uri, d.local_name
+		LIMIT $9::bigint + 1)
+	) d
+	WHERE p.ord >= $6::bigint
+	ORDER BY p.ord, d.namespace_uri, d.local_name
+	LIMIT $9::bigint + 1
+), sized AS (
+	SELECT c.*, SUM(c.size) OVER w AS through, ROW_NUMBER() OVER w AS n
+	FROM candidates c
+	WINDOW w AS (ORDER BY c.ord, c.namespace_uri, c.local_name ROWS UNBOUNDED PRECEDING)
+)
+SELECT s.resource_path, s.namespace_uri, s.local_name, d.created_at, d.updated_at, s.size,
+       (s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint)) AS fits,
+       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN d.inner_xml ELSE '' END,
+       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN COALESCE(d.lang, '') ELSE '' END
+FROM sized s
+JOIN dav_dead_properties d
+  ON d.resource_path = s.resource_path AND d.namespace_uri = s.namespace_uri AND d.local_name = s.local_name
+WHERE $5::bigint <= 0 OR s.through - s.size <= $5::bigint
+ORDER BY s.ord, s.namespace_uri, s.local_name`
+
+// deadPropertyLayout is a table of resources that each store propertiesEach
+// properties, beside one storing large of them when large is not zero.
+type deadPropertyLayout struct{ resources, propertiesEach, large int }
+
+func (l deadPropertyLayout) String() string {
+	return fmt.Sprintf("%d of %d and %d", l.resources, l.propertiesEach, l.large)
+}
+
+// seedDeadPropertyLayout stores layout under collection in an analyzed table
+// of its own, and returns the paths of its small resources and its large one.
+func seedDeadPropertyLayout(t *testing.T, layout deadPropertyLayout) (pool *sql.DB, small []string, large string) {
+	t.Helper()
+	pool = newPostgresPool(t)
+	collection := uniqueDAVCollectionPath("/dav/calendars")
+	seedDeadProperties(t, pool, collection+"/small-", layout.resources, layout.propertiesEach)
+	small = make([]string, layout.resources)
+	for i := range small {
+		small[i] = fmt.Sprintf("%s/small-%d", collection, i+1)
+	}
+	large = collection + "/large"
+	if _, err := pool.ExecContext(context.Background(), `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)
+SELECT $1, 'urn:example:', lpad(n::text, 6, '0'), 'v' FROM generate_series(1, $2::int) n`, large, layout.large); err != nil {
+		t.Fatalf("seed large resource: %v", err)
+	}
+	if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+	return pool, small, large
+}
+
+// assertDeadPropertyPage checks a page of every property of paths after the
+// given one: that it is truncated and holds the properties named, spelled
+// "<path> <local name>", and that it reads at most a page and its lookahead
+// row for each path from the cursor's on, and once more.
+func assertDeadPropertyPage(t *testing.T, pool *sql.DB, paths []string, after *DeadProperty, want []string) {
+	t.Helper()
+	page, err := New(pool).DeadProperties.ListByResourcesSelected(context.Background(), paths, nil, after, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(page.Properties))
+	for i, property := range page.Properties {
+		got[i] = property.ResourcePath + " " + property.LocalName
+	}
+	if !slices.Equal(got, want) || !page.Truncated {
+		t.Errorf("page = %v truncated=%v, want %v truncated", got, page.Truncated, want)
+	}
+	pathsRead := len(paths)
+	if after != nil {
+		pathsRead -= slices.Index(paths, after.ResourcePath)
+	}
+	assertDeadPropertyPageReads(t, pool, paths, after, (DeadPropertyPageRows+1)*(pathsRead+1))
+}
+
+// largeResourcePage spells the count properties of the large resource
+// seedDeadPropertyLayout stores that start at the one numbered first.
+func largeResourcePage(large string, first, count int) []string {
+	page := make([]string, count)
+	for i := range page {
+		page[i] = fmt.Sprintf("%s %06d", large, first+i)
+	}
+	return page
+}
+
+// smallResourceProperties spells the properties numbered from first of a small
+// resource seedDeadPropertyLayout stores.
+func smallResourceProperties(small string, first, propertiesEach int) []string {
+	var properties []string
+	for n := first; n <= propertiesEach; n++ {
+		properties = append(properties, fmt.Sprintf("%s p%d", small, n))
+	}
+	return properties
+}
+
+// A page that reaches a large resource from its start reads no more of it than
+// the page can hold, whatever PostgreSQL makes of the other resources: read
+// whole and sorted, it would cost every page all of its properties.
+func TestPostgres_DeadPropertyPageReadsALargeResourceInPart(t *testing.T) {
+	for _, layout := range []deadPropertyLayout{
+		{2000, 3, 50000}, {5000, 3, 50000}, {8000, 1, 50000}, {20000, 1, 50000}, {20000, 3, 50000},
+	} {
+		t.Run(layout.String(), func(t *testing.T) {
+			pool, small, large := seedDeadPropertyLayout(t, layout)
+			first := smallResourceProperties(small[0], 1, layout.propertiesEach)
+			rest := smallResourceProperties(small[0], 2, layout.propertiesEach)
+			onto := func(before []string) []string {
+				return append(slices.Clone(before), largeResourcePage(large, 1, DeadPropertyPageRows-len(before))...)
+			}
+			t.Run("first page, large first", func(t *testing.T) {
+				assertDeadPropertyPage(t, pool, []string{large, small[0]}, nil, onto(nil))
+			})
+			t.Run("first page, small first", func(t *testing.T) {
+				assertDeadPropertyPage(t, pool, []string{small[0], large}, nil, onto(first))
+			})
+			t.Run("cursor on an earlier path", func(t *testing.T) {
+				after := &DeadProperty{ResourcePath: small[0], NamespaceURI: "urn:example:", LocalName: "p1"}
+				assertDeadPropertyPage(t, pool, []string{small[0], large}, after, onto(rest))
+			})
+		})
+	}
+}
+
+// Where nearly every resource stores one property, PostgreSQL expects one row of
+// any path and takes the index it finds cheapest, whatever order it gives: each
+// index that leads with the path has to give a page of it in order.
+func TestPostgres_DeadPropertyPageIsReadInOrderFromEitherIndex(t *testing.T) {
+	for _, layout := range []deadPropertyLayout{{1000, 1, 600}, {7000, 1, 2000}, {9000, 1, 2000}} {
+		t.Run(layout.String(), func(t *testing.T) {
+			pool, _, large := seedDeadPropertyLayout(t, layout)
+			assertDeadPropertyPage(t, pool, []string{large}, nil, largeResourcePage(large, 1, DeadPropertyPageRows))
+		})
+	}
+}
+
+// The table is read in one pass only where it cannot hold more rows than a page
+// may read, however short their paths, names and values are.
+func TestPostgres_DeadPropertyPageOverCompactRowsStaysWithinItsBound(t *testing.T) {
+	pool := newPostgresPool(t)
+	const path = "/dav/"
+	if _, err := pool.ExecContext(context.Background(), `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name)
+SELECT $1, 'x:y', lpad(n::text, 3, '0') FROM generate_series(1, 540) n`, path); err != nil {
+		t.Fatalf("seed properties: %v", err)
+	}
+	if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, DeadPropertyPageRows)
+	for i := range want {
+		want[i] = fmt.Sprintf("%s %03d", path, i+1)
+	}
+	assertDeadPropertyPage(t, pool, []string{path}, nil, want)
+	// Paths that store nothing do not have the table read again for each.
+	assertDeadPropertyPage(t, pool, []string{path, "/dav/2/", "/dav/3/"}, nil, want)
+}
+
+// The rows of a page are each fetched once: looked up again by path alone, as
+// PostgreSQL does where nearly every resource stores one property, each would
+// cost all the properties of its resource.
+func TestPostgres_DeadPropertyPageFetchesEachRowOnce(t *testing.T) {
+	for _, layout := range []deadPropertyLayout{{20000, 1, 1000}, {20000, 1, 10000}} {
+		t.Run(layout.String(), func(t *testing.T) {
+			pool, small, large := seedDeadPropertyLayout(t, layout)
+			paths := []string{small[0], large}
+			t.Run("first page", func(t *testing.T) {
+				want := append(smallResourceProperties(small[0], 1, 1), largeResourcePage(large, 1, DeadPropertyPageRows-1)...)
+				assertDeadPropertyPage(t, pool, paths, nil, want)
+			})
+			t.Run("cursor inside the large resource", func(t *testing.T) {
+				after := &DeadProperty{ResourcePath: large, NamespaceURI: "urn:example:", LocalName: "000500"}
+				assertDeadPropertyPage(t, pool, paths, after, largeResourcePage(large, 501, DeadPropertyPageRows))
+			})
+		})
+	}
+}
+
+// A page over every member of a small collection, all the table stores, reads
+// the table a few times at most, not once for every member.
+func TestPostgres_DeadPropertyPageOverASmallCollectionReadsItAFewTimes(t *testing.T) {
+	for _, layout := range []deadPropertyLayout{
+		{200, 1, 0}, {200, 2, 0}, {500, 1, 0}, {500, 2, 0}, {600, 2, 0}, {2000, 3, 0},
+	} {
+		t.Run(layout.String(), func(t *testing.T) {
+			pool, small, _ := seedDeadPropertyLayout(t, layout)
+			assertDeadPropertyPageReads(t, pool, small, nil, 3*layout.resources*layout.propertiesEach)
+		})
+	}
+}
+
+// The page read returns what the one it replaced did, row for row, whatever it
+// is asked for: from a table small enough to read in one pass and from a larger
+// one, planned for its arguments and generically.
+func TestPostgres_DeadPropertyPagesMatchTheReferenceRead(t *testing.T) {
+	const readsPerTable = 150
+	for _, table := range []struct {
+		name                   string
+		otherResources         int
+		maxProperties, maxPath int
+	}{
+		{"one pass", 0, 12, 12},
+		{"index", 5000, 700, 8},
+	} {
+		t.Run(table.name, func(t *testing.T) {
+			random := rand.New(rand.NewPCG(52, uint64(table.otherResources)))
+			pool := newPostgresPool(t)
+			collection := uniqueDAVCollectionPath("/dav/calendars")
+			seedDeadProperties(t, pool, collection+"/other-", table.otherResources, 1)
+			paths := make([]string, table.maxPath)
+			for i := range paths {
+				paths[i] = fmt.Sprintf("%s/member-%d", collection, i)
+				// The last path stores nothing.
+				if i < len(paths)-1 {
+					seedRandomDeadProperties(t, pool, random, paths[i], 1+random.IntN(table.maxProperties))
+				}
+			}
+			if _, err := pool.ExecContext(context.Background(), `ANALYZE dav_dead_properties`); err != nil {
+				t.Fatal(err)
+			}
+			for range readsPerTable {
+				assertMatchesReferenceRead(t, pool, randomDeadPropertyRead(random, paths))
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
+}
+
+var (
+	randomDeadPropertyNamespaces = []string{"", "urn:a", "urn:B", "urn:b:"}
+	randomDeadPropertyLangs      = []string{"", "de", "zh-Hant-TW"}
+	randomDeadPropertyLocals     = []string{"p", "P", "p-", "\u00e9", "_p"}
+)
+
+func randomDeadPropertyName(random *rand.Rand, maxNumber int) QName {
+	return QName{
+		NamespaceURI: randomDeadPropertyNamespaces[random.IntN(len(randomDeadPropertyNamespaces))],
+		LocalName:    fmt.Sprintf("%s%d", randomDeadPropertyLocals[random.IntN(len(randomDeadPropertyLocals))], random.IntN(maxNumber)),
+	}
+}
+
+// seedRandomDeadProperties stores up to count properties on path, some with a
+// value too large to be stored in its row and most with a language.
+func seedRandomDeadProperties(t *testing.T, pool *sql.DB, random *rand.Rand, path string, count int) {
+	t.Helper()
+	var namespaces, locals, values, langs []string
+	for range count {
+		name := randomDeadPropertyName(random, count)
+		value := strings.Repeat("v", random.IntN(40))
+		if random.IntN(20) == 0 {
+			value = fmt.Sprintf("%x", random.Perm(3000))
+		}
+		namespaces, locals, values = append(namespaces, name.NamespaceURI), append(locals, name.LocalName), append(values, value)
+		langs = append(langs, randomDeadPropertyLangs[random.IntN(len(randomDeadPropertyLangs))])
+	}
+	if _, err := pool.ExecContext(context.Background(), `
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang, created_at, updated_at)
+SELECT $1, ns, local, value, NULLIF(lang, ''), NOW() - n * INTERVAL '1 minute', NOW() - n * INTERVAL '1 second'
+FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS v(ns, local, value, lang, n)
+ON CONFLICT DO NOTHING`, path, pq.Array(namespaces), pq.Array(locals), pq.Array(values), pq.Array(langs)); err != nil {
+		t.Fatalf("seed properties: %v", err)
+	}
+}
+
+// deadPropertyRead is what a caller asks listPage for.
+type deadPropertyRead struct {
+	paths     []string
+	names     []QName
+	after     *DeadProperty
+	maxBytes  int
+	namesOnly bool
+}
+
+// randomDeadPropertyRead asks for some of paths, which may repeat, as an
+// all-property, named or names-only read.
+func randomDeadPropertyRead(random *rand.Rand, paths []string) deadPropertyRead {
+	read := deadPropertyRead{}
+	for range 1 + random.IntN(len(paths)) {
+		read.paths = append(read.paths, paths[random.IntN(len(paths))])
+	}
+	switch random.IntN(3) {
+	case 0:
+		read.namesOnly = true
+	case 1:
+		for range 1 + random.IntN(60) {
+			read.names = append(read.names, randomDeadPropertyName(random, 12))
+		}
+	}
+	if random.IntN(2) == 0 {
+		name := randomDeadPropertyName(random, 100)
+		read.after = &DeadProperty{ResourcePath: read.paths[random.IntN(len(read.paths))], NamespaceURI: name.NamespaceURI, LocalName: name.LocalName}
+	}
+	switch random.IntN(4) {
+	case 0:
+		read.maxBytes = 1 + random.IntN(1000)
+	case 1:
+		read.maxBytes = 1 + random.IntN(60000)
+	case 2:
+		read.maxBytes = -1
+	}
+	return read
+}
+
+// assertMatchesReferenceRead checks that the store answers read with the page
+// the reference query gives, and that every column of every row the two queries
+// return, the lookahead row's among them, is the same.
+func assertMatchesReferenceRead(t *testing.T, pool *sql.DB, read deadPropertyRead) {
+	t.Helper()
+	ctx := context.Background()
+	namespaces, locals := make([]string, len(read.names)), make([]string, len(read.names))
+	for i, name := range read.names {
+		namespaces[i], locals[i] = name.NamespaceURI, name.LocalName
+	}
+	afterOrd, cursor := 0, DeadProperty{}
+	if read.after != nil {
+		afterOrd, cursor = slices.Index(read.paths, read.after.ResourcePath)+1, *read.after
+	}
+	maxBytes := max(read.maxBytes, 0)
+	reference := func(q interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	}) *sql.Rows {
+		rows, err := q.QueryContext(ctx, deadPropertyPageReferenceQuery, pq.Array(read.paths), pq.Array(namespaces), pq.Array(locals), read.names == nil,
+			maxBytes, afterOrd, cursor.NamespaceURI, cursor.LocalName, DeadPropertyPageRows, read.namesOnly, DeadPropertyRowOverhead)
+		if err != nil {
+			t.Fatalf("reference read: %v", err)
+		}
+		return rows
+	}
+
+	rows := reference(pool)
+	want, err := scanDeadPropertyPage(rows)
+	rows.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := New(pool).DeadProperties
+	var got DeadPropertyPage
+	if read.namesOnly {
+		got, err = repo.ListNamesByResources(ctx, read.paths, read.after, read.maxBytes)
+	} else {
+		got, err = repo.ListByResourcesSelected(ctx, read.paths, read.names, read.after, read.maxBytes)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v: page = %+v, want %+v", read, got, want)
+	}
+
+	query := deadPropertyPageQuery
+	args := []any{pq.Array(read.paths), maxBytes, afterOrd, cursor.NamespaceURI, cursor.LocalName, DeadPropertyPageRows, read.namesOnly, DeadPropertyRowOverhead}
+	if read.names != nil {
+		query, args = deadPropertyNamedPageQuery, append(args, pq.Array(namespaces), pq.Array(locals))
+	}
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	wantRows := rowTexts(t, reference(conn))
+	for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
+		if _, err := conn.ExecContext(ctx, `SET plan_cache_mode = `+planCacheMode); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.QueryContext(ctx, query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotRows := rowTexts(t, rows); !slices.Equal(gotRows, wantRows) {
+			t.Errorf("%s: %+v: rows = %q, want %q", planCacheMode, read, gotRows, wantRows)
+		}
+	}
+}
+
+// rowTexts spells every column of rows, and closes them.
+func rowTexts(t *testing.T, rows *sql.Rows) []string {
+	t.Helper()
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for rows.Next() {
+		values := make([]string, len(columns))
+		targets := make([]any, len(columns))
+		for i := range values {
+			targets[i] = &values[i]
+		}
+		if err := rows.Scan(targets...); err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, fmt.Sprintf("%q", values))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return texts
 }

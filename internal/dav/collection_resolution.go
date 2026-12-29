@@ -22,6 +22,15 @@ func collectionSegmentUnresolved(err error) bool {
 }
 
 func (h *DavServer) resolveAddressBookID(ctx context.Context, user *store.User, segment string) (int64, bool, error) {
+	return h.resolveAddressBookIDIn(ctx, user, segment, func() ([]store.AddressBook, error) {
+		return h.ownAddressBooks(ctx, user)
+	})
+}
+
+// resolveAddressBookIDIn is resolveAddressBookID matching a segment the
+// request has not resolved yet against the address books books returns, which
+// must be those user owns.
+func (h *DavServer) resolveAddressBookIDIn(ctx context.Context, user *store.User, segment string, books func() ([]store.AddressBook, error)) (int64, bool, error) {
 	if segment == "" {
 		return 0, false, nil
 	}
@@ -37,7 +46,11 @@ func (h *DavServer) resolveAddressBookID(ctx context.Context, user *store.User, 
 			return result.id, result.ok, result.err
 		}
 	}
-	book, err := h.loadAddressBookByName(ctx, user, segment)
+	owned, err := books()
+	var book *store.AddressBook
+	if err == nil {
+		book, err = addressBookBoundBy(owned, segment)
+	}
 	result := collectionResolutionResult{}
 	if err != nil {
 		if errors.Is(err, errAmbiguousAddressBook) {
@@ -58,6 +71,15 @@ func (h *DavServer) resolveAddressBookID(ctx context.Context, user *store.User, 
 }
 
 func (h *DavServer) resolveCalendarID(ctx context.Context, user *store.User, segment string) (int64, bool, error) {
+	return h.resolveCalendarIDIn(ctx, user, segment, func() ([]store.CalendarAccess, error) {
+		return h.accessibleCalendars(ctx, user)
+	})
+}
+
+// resolveCalendarIDIn is resolveCalendarID matching a segment the request has
+// not resolved yet against the calendars calendars returns, which must be
+// those user can access.
+func (h *DavServer) resolveCalendarIDIn(ctx context.Context, user *store.User, segment string, calendars func() ([]store.CalendarAccess, error)) (int64, bool, error) {
 	if segment == "" {
 		return 0, false, nil
 	}
@@ -76,7 +98,11 @@ func (h *DavServer) resolveCalendarID(ctx context.Context, user *store.User, seg
 			return result.id, result.ok, result.err
 		}
 	}
-	cal, err := h.loadCalendarByName(ctx, user, segment)
+	accessible, err := calendars()
+	var cal *store.CalendarAccess
+	if err == nil {
+		cal, err = calendarBoundBy(accessible, user, segment)
+	}
 	result := collectionResolutionResult{}
 	if err != nil {
 		if errors.Is(err, errAmbiguousCalendar) {

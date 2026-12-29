@@ -3,6 +3,7 @@ package dav
 import (
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,10 +25,11 @@ type prefilterCorpusCard struct {
 
 // prefilterCorpus covers what a pre-filter could get wrong: several FN and
 // EMAIL properties, group prefixes, lines folded inside the searched text
-// with each fold and line-break spelling, escaped characters, the LIKE
+// with each fold and line-break spelling, escaped characters in values
+// compared unescaped and as stored (escapedSearches), the LIKE
 // metacharacters, names whose Unicode case folding holds ASCII letters the
-// name does not (sharp s, dotted capital I, KELVIN SIGN, LONG S, ligatures,
-// j with caron), other non-ASCII names, blank and missing names.
+// name does not (sharp s, dotted capital I, KELVIN SIGN, LONG S, ligatures, j
+// with caron), other non-ASCII names, blank and missing names.
 var prefilterCorpus = []prefilterCorpusCard{
 	{"alice", buildVCard("3.0", "UID:alice", "FN:Alice Smith", "N:Smith;Alice;;;", "EMAIL;TYPE=WORK:alice@work.example", "EMAIL;TYPE=HOME:a.smith@home.example", "TEL;TYPE=CELL:+1 555 0100")},
 	{"bob", buildVCard("3.0", "UID:bob", "FN:Robert Jones", "FN:Bob Jones", "NICKNAME:Bobby", "EMAIL:bob@example.test")},
@@ -52,6 +54,93 @@ var prefilterCorpus = []prefilterCorpusCard{
 	{"no-fn", buildVCard("3.0", "UID:no-fn", "N:Nameless;Nora;;;", "ORG:Nora Org")},
 	{"params", buildVCard("3.0", "UID:params", `FN;LANGUAGE=en:Param Paula`, `EMAIL;TYPE="work,pref":paula@example.test`, "TEL;TYPE=WORK:+1 555 0199")},
 	{"x-prop", buildVCard("3.0", "UID:x-prop", "FN:Xavier", "X-SPOUSE:Zebulon Partner")},
+	{"escaped-text", buildVCard("3.0", "UID:escaped-text", `FN:Smith\, John`, `ORG:Acme\, Inc.;R&D`, `NOTE:line one\nline two\; end`, `URL:http\://example.test/a`, `X-SPOUSE:Doe\, Jane`)},
+	{"escaped-value-type", buildVCard("4.0", "UID:escaped-value-type", `FN;VALUE=uri:Roe\, Jane`, `BDAY;VALUE=text:circa 1800\, maybe`, `X-SPOUSE;VALUE=uri:Poe\, Jane`)},
+	{"escaped-grouped", buildVCard("3.0", "UID:escaped-grouped", `item1.FN:Grouped\, Name`, `item1.URL:http\://grouped.test/`)},
+	{"escaped-letter", buildVCard("3.0", "UID:escaped-letter", `FN:Sm\ith`, `NOTE:upper\Nbreak`)},
+	{"escaped-parameter", buildVCard("3.0", "UID:escaped-parameter", `FN;LANGUAGE=en\:Param\, Pat`)},
+	{"escaped-last", buildVCard("3.0", "UID:escaped-last", `FN:Lone\, End\`, `NOTE:next line`)},
+	{"escaped-last-space", buildVCard("3.0", "UID:escaped-last-space", `FN:Trimmed\, End\ `, `NOTE:next line`)},
+	{"escaped-fold-crlf", buildVCard("3.0", "UID:escaped-fold-crlf", "FN:Folded\\\r\n , Crlf")},
+	{"escaped-fold-lf", "BEGIN:VCARD\nVERSION:3.0\nUID:escaped-fold-lf\nFN:Folded\\\n\t, Lf\nEND:VCARD\n"},
+	{"escaped-fold-cr", "BEGIN:VCARD\rVERSION:3.0\rUID:escaped-fold-cr\rFN:Folded\\\r , Cr\rEND:VCARD\r"},
+}
+
+// escapedSearch is a search of one property for text, and whether each match
+// type, un-negated, finds the corpus card named card by it.
+type escapedSearch struct {
+	card, prop, text                       string
+	contains, equals, startsWith, endsWith bool
+}
+
+// escapedSearches are searches told apart by whether the value compared is
+// unescaped.
+var escapedSearches = []escapedSearch{
+	{"escaped-text", "FN", `Smith, John`, true, true, true, true},
+	{"escaped-text", "FN", `Smith\, John`, false, false, false, false},
+	{"escaped-text", "ORG", `Acme, Inc.`, true, false, true, false},
+	{"escaped-text", "ORG", `Acme, Inc.;R&D`, true, true, true, true},
+	{"escaped-text", "NOTE", `two; end`, true, false, false, true},
+	{"escaped-text", "NOTE", "one\nline", true, false, false, false},
+	{"escaped-text", "NOTE", `\`, false, false, false, false},
+	{"escaped-text", "NOTE", `nline`, false, false, false, false},
+	{"escaped-text", "URL", `http\://`, true, false, true, false},
+	{"escaped-text", "URL", `http://`, false, false, false, false},
+	{"escaped-text", "X-SPOUSE", `Doe, Jane`, true, true, true, true},
+	{"escaped-value-type", "BDAY", `1800, maybe`, true, false, false, true},
+	{"escaped-value-type", "FN", `Roe, Jane`, false, false, false, false},
+	{"escaped-value-type", "FN", `Roe\, Jane`, true, true, true, true},
+	{"escaped-value-type", "X-SPOUSE", `Poe, Jane`, false, false, false, false},
+	{"escaped-value-type", "X-SPOUSE", `Poe\, Jane`, true, true, true, true},
+	{"escaped-grouped", "FN", `Grouped, Name`, true, true, true, true},
+	{"escaped-grouped", "ITEM1.FN", `Grouped, Name`, true, true, true, true},
+	{"escaped-grouped", "URL", `http\://`, true, false, true, false},
+	{"escaped-grouped", "ITEM1.URL", `http://`, false, false, false, false},
+	{"escaped-letter", "FN", `smith`, true, true, true, true},
+	{"escaped-letter", "NOTE", "upper\nbreak", true, true, true, true},
+	{"escaped-parameter", "FN", `Param, Pat`, true, true, true, true},
+	{"escaped", "ORG", `back\slash`, true, false, true, false},
+	{"escaped", "ORG", `back\\slash`, false, false, false, false},
+	{"escaped", "ORG", `back\`, true, false, true, false},
+	{"escaped-last", "FN", `Lone, End\`, true, true, true, true},
+	{"escaped-last", "FN", `\`, true, false, false, true},
+	{"escaped-last-space", "FN", `Trimmed, End\`, true, true, true, true},
+	{"escaped-fold-crlf", "FN", `Folded, Crlf`, true, true, true, true},
+	{"escaped-fold-lf", "FN", `Folded, Lf`, true, true, true, true},
+	{"escaped-fold-cr", "FN", `Folded, Cr`, true, true, true, true},
+}
+
+// escapedSearchFilter is one filter of an escapedSearch and whether it matches
+// the search's card.
+type escapedSearchFilter struct {
+	xml     string
+	negated bool
+	matches bool
+}
+
+// filters is the search under every match type and collation, negated and not.
+func (s escapedSearch) filters() []escapedSearchFilter {
+	var text strings.Builder
+	if err := xml.EscapeText(&text, []byte(s.text)); err != nil {
+		panic(err)
+	}
+	var filters []escapedSearchFilter
+	for _, matchType := range []struct {
+		name    string
+		matches bool
+	}{{"contains", s.contains}, {"equals", s.equals}, {"starts-with", s.startsWith}, {"ends-with", s.endsWith}} {
+		for _, collation := range []string{"i;ascii-casemap", "i;unicode-casemap"} {
+			for _, negate := range []string{"no", "yes"} {
+				filters = append(filters, escapedSearchFilter{
+					xml: fmt.Sprintf(`<C:filter><C:prop-filter name="%s"><C:text-match collation="%s" match-type="%s" negate-condition="%s">%s</C:text-match></C:prop-filter></C:filter>`,
+						s.prop, collation, matchType.name, negate, text.String()),
+					negated: negate == "yes",
+					matches: matchType.matches != (negate == "yes"),
+				})
+			}
+		}
+	}
+	return filters
 }
 
 // prefilterFilters is every filter shape the pre-filter decides on: each
@@ -125,6 +214,11 @@ var prefilterFilters = func() []string {
 			props = append(props, textMatch(name, ` collation="i;unicode-casemap" match-type="contains"`, needle))
 		}
 		return anyOf(props...)
+	}
+	for _, search := range escapedSearches {
+		for _, filter := range search.filters() {
+			wrapped = append(wrapped, filter.xml)
+		}
 	}
 	return append(wrapped,
 		apple("jo"), apple("bob"), apple("555"), apple("strasse"), apple("josé"), apple("kel"),
@@ -232,6 +326,82 @@ func TestAddressBookQueryPrefilterAnswersTheExactFilter(t *testing.T) {
 	pushed := checkPrefilterAgainstExactFilter(t, h, roundTripOwner, syncRemovalBookMembers, cards)
 	if pushed == 0 || contacts.termPageLookupCount == 0 {
 		t.Fatalf("no query was pre-filtered (pushed=%d, term pages=%d); the corpus checks nothing", pushed, contacts.termPageLookupCount)
+	}
+}
+
+// A text-match is applied to the text a TEXT value represents and to any other
+// value as stored, and one that is not negated is pre-filtered either way.
+func TestTextMatchComparesTheUnescapedTextOfTextValues(t *testing.T) {
+	bodies := make(map[string]string, len(prefilterCorpus))
+	for _, card := range prefilterCorpus {
+		bodies[card.name] = card.body
+	}
+	for _, search := range escapedSearches {
+		body, ok := bodies[search.card]
+		if !ok {
+			t.Fatalf("the corpus holds no card %s", search.card)
+		}
+		for _, tc := range search.filters() {
+			filter := decodePrefilterFilter(t, tc.xml)
+			if got, err := contactMatchesCardFilter(t.Context(), store.Contact{RawVCard: body}, filter); err != nil || got != tc.matches {
+				t.Errorf("%s matches %s = %t, %v, want %t", tc.xml, search.card, got, err, tc.matches)
+			}
+			if terms, ok := cardFilterBodyTerms(filter); ok == tc.negated {
+				t.Errorf("%s pre-filters by %q, %t, want %t", tc.xml, terms, ok, !tc.negated)
+			}
+		}
+	}
+}
+
+// The in-memory store marks no card PostgreSQL would not: a body without a
+// backslash is searched only as stored, so a term ending in one is not found
+// there by the rest of it.
+func TestFakeTermPageSearchesUnescapedTextOnlyOfEscapedBodies(t *testing.T) {
+	for _, tc := range []struct {
+		fn, term string
+		want     bool
+	}{
+		{`FN:Smith John`, `john\`, false},
+		{`FN:Smith\, John\`, `smith, john\`, true},
+	} {
+		_, contacts, _ := newPrefilterFakeServer([]prefilterCorpusCard{{"card", buildVCard("3.0", "UID:card", tc.fn)}})
+		rows, err := contacts.ListMetadataForBookPageAfterWithTerms(t.Context(), 3, 0, 1, []string{tc.term})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("read %+v, %v, want the one card", rows, err)
+		}
+		if rows[0].MayHoldTerm != tc.want {
+			t.Errorf("%s with term %q: MayHoldTerm = %t, want %t", tc.fn, tc.term, rows[0].MayHoldTerm, tc.want)
+		}
+	}
+}
+
+// Every property a filter may name is classified as TEXT or not; one added to
+// supportedCardDAVFilterProps has to be added here too.
+func TestEveryFilterPropertyIsClassifiedAsTextOrNot(t *testing.T) {
+	text := []string{"ADR", "CATEGORIES", "EMAIL", "FN", "GENDER", "KIND", "N", "NICKNAME", "NOTE", "ORG", "PRODID", "ROLE", "TEL", "TITLE", "TZ", "UID", "XML"}
+	notText := []string{"ANNIVERSARY", "BDAY", "CALADRURI", "CALURI", "CLIENTPIDMAP", "FBURL", "GEO", "IMPP", "KEY", "LANG", "LOGO", "MEMBER", "PHOTO", "RELATED", "REV", "SOUND", "SOURCE", "URL"}
+	classified := nameSet(slices.Concat(text, notText)...)
+	if !maps.Equal(classified, supportedCardDAVFilterProps) || len(classified) != len(text)+len(notText) {
+		t.Errorf("classified properties %v are not each of the supported ones %v once", classified, supportedCardDAVFilterProps)
+	}
+	check := func(name string, params map[string][]string, want bool) {
+		t.Helper()
+		if got := isCardTextProperty(&vcardProperty{Name: name, Params: params}); got != want {
+			t.Errorf("%s with parameters %v is TEXT = %t, want %t", name, params, got, want)
+		}
+	}
+	for _, group := range []struct {
+		names []string
+		text  bool
+	}{{append(text, "X-SPOUSE"), true}, {notText, false}} {
+		for _, name := range group.names {
+			for _, name := range []string{name, "ITEM1." + name} {
+				check(name, nil, group.text)
+				check(name, map[string][]string{"TYPE": {"TEXT"}}, group.text)
+				check(name, map[string][]string{"VALUE": {"Text"}}, true)
+				check(name, map[string][]string{"VALUE": {"uri"}}, false)
+			}
+		}
 	}
 }
 
@@ -409,6 +579,9 @@ func TestCardFilterBodyTerms(t *testing.T) {
 			[]string{"kfi", "\u0130", "\u212A", "\uFB00", "\uFB01", "\uFB02", "\uFB03", "\uFB04"}},
 		{"anyof unions and dedupes", `<C:prop-filter name="FN"><C:text-match>zeb</C:text-match></C:prop-filter><C:prop-filter name="NICKNAME"><C:text-match>ZEB</C:text-match></C:prop-filter>`, []string{"zeb"}},
 		{"ascii-casemap keeps non-ASCII", `<C:prop-filter name="FN"><C:text-match collation="i;ascii-casemap">josé</C:text-match></C:prop-filter>`, []string{"JOSé"}},
+		{"text a value may escape", `<C:prop-filter name="FN"><C:text-match collation="i;ascii-casemap">Smith, John</C:text-match></C:prop-filter>`, []string{"SMITH, JOHN"}},
+		{"line break", "<C:prop-filter name=\"NOTE\"><C:text-match collation=\"i;ascii-casemap\">one\nline</C:text-match></C:prop-filter>", []string{"ONE\nLINE"}},
+		{"backslash", `<C:prop-filter name="URL"><C:text-match collation="i;ascii-casemap">http\:</C:text-match></C:prop-filter>`, []string{`HTTP\:`}},
 		{"unicode non-ASCII", `<C:prop-filter name="FN"><C:text-match>josé</C:text-match></C:prop-filter>`, nil},
 		{"negated", `<C:prop-filter name="FN"><C:text-match negate-condition="yes">zeb</C:text-match></C:prop-filter>`, nil},
 		{"empty text", `<C:prop-filter name="FN"><C:text-match>  </C:text-match></C:prop-filter>`, nil},

@@ -8,15 +8,17 @@ import (
 	"testing"
 
 	"github.com/jw6ventures/calcard/internal/ical"
+	"github.com/jw6ventures/calcard/internal/vcard"
 	"github.com/lib/pq"
 )
 
 // ListMetadataForBookPageAfterWithTerms marks a contact by whether its body,
 // unfolded as vcard.ContentLines unfolds it and with its ASCII letters
-// lowercased, contains a term lowercased the same way -- nothing more: every
-// fold spelling unfolds, a line break that is no fold does not, LIKE's
-// metacharacters are matched as written, and no non-ASCII letter is folded,
-// whatever the database's locale would make of it.
+// lowercased, contains a term lowercased the same way, as stored or with its
+// escapes undone -- nothing more: every fold spelling unfolds, a line break
+// that is no fold does not, LIKE's metacharacters are matched as written, and
+// no non-ASCII letter is folded, whatever the database's locale would make of
+// it.
 func TestPostgres_ContactTermPageMatchesTheUnfoldedASCIILowercasedBody(t *testing.T) {
 	f := newContactBatchFixture(t)
 	ctx := t.Context()
@@ -54,6 +56,30 @@ func TestPostgres_ContactTermPageMatchesTheUnfoldedASCIILowercasedBody(t *testin
 		{"FN:Stra\u00DFe", []string{"\u212A", "\u00DF"}, true},
 		{"FN:Kurt", []string{"k"}, true},
 		{"FN:Kurt", []string{"K", "\u00DF"}, true},
+		{`FN:Smith\, John`, []string{"Smith, John"}, true},
+		{`FN:Smith\, John`, []string{`Smith\, John`}, true},
+		{`FN:Smith\, John`, []string{"Smith John"}, false},
+		{`FN:Sm\ith`, []string{"smith"}, true},
+		{`FN:Stra\ße\, 1`, []string{"straße, 1"}, true},
+		{`FN:100\%\, sure`, []string{"100%, sure"}, true},
+		{`FN:1000\, sure`, []string{"100%, sure"}, false},
+		{`URL:http\://example.test/`, []string{`http\://`}, true},
+		{`NOTE:line one\nline two`, []string{"one\nline"}, true},
+		{`NOTE:line one\Nline two`, []string{"one\nline"}, true},
+		{`NOTE:line one\, line two`, []string{"one\nline"}, false},
+		{`ORG:Back\\slash`, []string{`back\slash`}, true},
+		{`ORG:Back\\, slash`, []string{`back\, slash`}, true},
+		{`ORG:Back\\\, slash`, []string{`back\, slash`}, true},
+		{`ORG:Back\\nslash`, []string{`back\nslash`}, true},
+		{`FN:Lone\, End\`, []string{`lone, end\`}, true},
+		{`FN:Lone\, End\` + "\r\nNOTE:next", []string{"endnote"}, false},
+		{`FN:Trimmed\, End\ `, []string{`trimmed, end\`}, true},
+		{`FN:Smith\, John`, []string{`zzz\`}, false},
+		{"FN:Smith John", []string{`\`}, false},
+		{"FN:Smith John", []string{`john\`}, false},
+		{"FN:Smith\\\r\n , John", []string{"smith, john"}, true},
+		{"FN:Smith\\\n , John", []string{"smith, john"}, true},
+		{"FN:Smith\\\r\t, John", []string{"smith, john"}, true},
 	}
 	ids := make([]int64, len(tests))
 	for i, tc := range tests {
@@ -194,7 +220,7 @@ func contactTermRowsJudged(t *testing.T, pool *sql.DB, settings []string, bookID
 	}
 	defer tx.ExecContext(ctx, `DEALLOCATE term_page`)
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, fmt.Sprintf(`EXPLAIN (ANALYZE, VERBOSE, TIMING OFF, COSTS OFF, FORMAT JSON) EXECUTE term_page(%d, 0, %d, '{%%zzz%%}', '')`, bookID, limit)).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf(`EXPLAIN (ANALYZE, VERBOSE, TIMING OFF, COSTS OFF, FORMAT JSON) EXECUTE term_page(%d, 0, %d, '{%%zzz%%}', '{%%zzz%%}', '')`, bookID, limit)).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var plans []struct {
@@ -222,37 +248,65 @@ func contactTermRowsJudged(t *testing.T, pool *sql.DB, settings []string, bookID
 // string of up to seven characters drawn from a letter, CR, LF, space and
 // tab, it gives the unfolded lines joined by LF.
 func TestPostgres_ContactUnfoldedBodyUnfoldsAsUnfoldLines(t *testing.T) {
-	pool := newPostgresPool(t)
-	inputs := []string{""}
-	for frontier := []string{""}; len(frontier[0]) < 7; {
+	inputs := bodiesDrawnFrom([]string{"a", "\r", "\n", " ", "\t"}, 7)
+	checkBodyExpression(t, contactUnfoldedBody, inputs, func(body string) string {
+		return strings.Join(ical.UnfoldLines(body), "\n")
+	})
+}
+
+// contactUnescapedBody unescapes each unfolded line exactly as
+// vcard.UnescapeText does, but for spelling the line breaks that makes n: over
+// every string of up to six characters drawn from both spellings of an escaped
+// line break, a comma, a non-ASCII letter, a backslash, a line break and a
+// space, it gives those lines joined by LF.
+func TestPostgres_ContactUnescapedBodyUnescapesAsUnescapeText(t *testing.T) {
+	inputs := bodiesDrawnFrom([]string{"n", "N", ",", "ß", `\`, "\n", " "}, 6)
+	checkBodyExpression(t, `replace(`+contactUnescapedBody+`, 'N', 'n')`, inputs, func(body string) string {
+		lines := ical.UnfoldLines(body)
+		for i, line := range lines {
+			lines[i] = strings.NewReplacer("\n", "n", "N", "n").Replace(vcard.UnescapeText(line))
+		}
+		return strings.Join(lines, "\n")
+	})
+}
+
+// bodiesDrawnFrom is every string of up to length of chars, after a letter
+// that keeps UnfoldLines from trimming leading whitespace, which the unfolding
+// of a stored card, whose first line is BEGIN, never meets.
+func bodiesDrawnFrom(chars []string, length int) []string {
+	bodies := []string{"X"}
+	frontier := bodies
+	for range length {
 		var next []string
 		for _, prefix := range frontier {
-			for _, c := range []string{"a", "\r", "\n", " ", "\t"} {
+			for _, c := range chars {
 				next = append(next, prefix+c)
 			}
 		}
-		inputs = append(inputs, next...)
+		bodies = append(bodies, next...)
 		frontier = next
 	}
-	// A leading letter keeps UnfoldLines from trimming leading whitespace,
-	// which the unfolding of a stored card, whose first line is BEGIN, never
-	// meets.
-	for i := range inputs {
-		inputs[i] = "X" + inputs[i]
-	}
-	rows, err := pool.QueryContext(t.Context(), `SELECT `+contactUnfoldedBody+` FROM unnest($1::text[]) WITH ORDINALITY AS u(raw_vcard, n) ORDER BY n`, pq.Array(inputs))
+	return bodies
+}
+
+// checkBodyExpression checks that the SQL expression over raw_vcard gives what
+// want gives for each of inputs.
+func checkBodyExpression(t *testing.T, expression string, inputs []string, want func(body string) string) {
+	t.Helper()
+	pool := newPostgresPool(t)
+	rows, err := pool.QueryContext(t.Context(), `SELECT `+expression+` FROM unnest($1::text[]) WITH ORDINALITY AS u(raw_vcard, n) ORDER BY n`, pq.Array(inputs))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	i := 0
 	for ; rows.Next(); i++ {
-		var unfolded string
-		if err := rows.Scan(&unfolded); err != nil {
+		var got string
+		if err := rows.Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-		if want := strings.Join(ical.UnfoldLines(inputs[i]), "\n"); unfolded != want {
-			t.Fatalf("%q unfolds to %q; ical.UnfoldLines gives %q", inputs[i], unfolded, want)
+		if expected := want(inputs[i]); got != expected {
+			t.Fatalf("%q is read as %q, want %q", inputs[i], got, expected)
 		}
 	}
 	if err := rows.Err(); err != nil {

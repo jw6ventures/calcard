@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/jw6ventures/calcard/internal/store"
 )
@@ -330,6 +331,9 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 	if target := parsedDAVTarget(ctx, cleanPath); target.Valid && target.Domain == davPathAddressBook && target.Resource {
 		targetResourceName = target.ResourceName
 	}
+	books := sync.OnceValues(func() ([]store.AddressBook, error) {
+		return h.ownAddressBooks(ctx, user)
+	})
 	return answerMultiget(ctx, h, multigetSpec[store.Contact]{
 		hrefs:          hrefs,
 		collectionHref: requestCollectionHref(cleanPath),
@@ -337,7 +341,7 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 			return h.resolveAddressBookHrefForRequest(href, request)
 		},
 		segmentNames: func(ctx context.Context, segment string) (bool, error) {
-			return h.addressBookSegmentNames(ctx, user, segment, book.ID)
+			return h.addressBookSegmentNames(ctx, user, segment, book.ID, books)
 		},
 		memberNames: func(ctx context.Context, memberSegments []string) (map[string]string, error) {
 			return h.resolveMemberNames(ctx, davPathAddressBook, book.ID, memberSegments)
@@ -361,11 +365,11 @@ func (h *DavServer) addressBookMultiGetReport(ctx context.Context, user *store.U
 }
 
 // addressBookSegmentNames reports whether segment names the address book
-// bookID; an absent or ambiguous segment names none. resolveAddressBookID
-// memoizes through the request state, so a multiget of hundreds of hrefs
-// resolves each segment once.
-func (h *DavServer) addressBookSegmentNames(ctx context.Context, user *store.User, segment string, bookID int64) (bool, error) {
-	id, ok, err := h.resolveAddressBookID(ctx, user, segment)
+// bookID; an absent or ambiguous segment names none. The hrefs of one multiget
+// share books, so that their segments, however many differ, cost one read of
+// user's address books.
+func (h *DavServer) addressBookSegmentNames(ctx context.Context, user *store.User, segment string, bookID int64, books func() ([]store.AddressBook, error)) (bool, error) {
+	id, ok, err := h.resolveAddressBookIDIn(ctx, user, segment, books)
 	if err != nil {
 		if collectionSegmentUnresolved(err) {
 			return false, nil

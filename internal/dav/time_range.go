@@ -71,6 +71,9 @@ type matcherIndexes struct {
 	observances map[string]*ical.IndexedTimezoneObservances
 	// skippedTimes holds the local times each clock an alarm repeats on skips.
 	skippedTimes map[skippedTimesKey]skippedTimes
+	// described holds up to maxHeldDescribedSeries recurrence sets, each
+	// divided among the components describing its instances.
+	described map[seriesRangeKey]*describedSeries
 }
 
 func newCalendarTimeRangeMatcher(raw string, root *icalNode, zone floatingZone) calendarTimeRangeMatcher {
@@ -407,18 +410,14 @@ func (m calendarTimeRangeMatcher) componentSetInTimeRange(node, parent *icalNode
 	}
 	master := m.recurrenceMaster(node, parent)
 	return m.anyInstanceMatches(node, master, start, end, func(instance recurrenceInstance) bool {
-		content, enclosing := node, parent
-		shift := instance.shift
-		if master != nil {
-			occurrence := instanceTiming(m, m.root, master, instance)
-			if node == master {
-				content = occurrence
-			} else {
-				enclosing = occurrence
-			}
-			shift = noShift
+		if master == nil {
+			return m.componentInTimeRange(node, parent, start, end, instance.shift)
 		}
-		return m.componentInTimeRange(content, enclosing, start, end, shift)
+		occurrence := instanceTiming(m, m.root, master, instance)
+		if node == master {
+			return m.componentInTimeRange(occurrence, parent, start, end, noShift)
+		}
+		return m.componentInTimeRange(node, occurrence, start, end, noShift)
 	})
 }
 
