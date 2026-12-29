@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -675,5 +676,47 @@ func TestFreeBusyStoredPeriodsAreBoundedAcrossTheReport(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "number-of-matches-within-limits") {
 		t.Fatalf("refusal carries no DAV:number-of-matches-within-limits postcondition: %.500s", rr.Body.String())
+	}
+}
+
+// The bounds are read past the whitespace a client pads its time-range with,
+// and the response states the instants read rather than the attribute text,
+// whose padding would malform the content lines.
+func TestFreeBusyWritesTheBoundsItParsed(t *testing.T) {
+	for name, attributes := range map[string][2]string{
+		"unpadded":       {"20240601T000000Z", "20240602T000000Z"},
+		"spaces":         {"  20240601T000000Z ", " 20240602T000000Z  "},
+		"tabs and lines": {"&#9;20240601T000000Z&#13;&#10;", "&#13;&#10;&#9;20240602T000000Z&#10;"},
+		"literal lines":  {"\n20240601T000000Z\n", "\t20240602T000000Z\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := freeBusyCalendarServer()
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", freeBusyQuery(attributes[0], attributes[1]), &store.User{ID: 1}))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("free-busy-query = %d, want 200: %s", rr.Code, rr.Body.String())
+			}
+			body := rr.Body.String()
+			var bounds []string
+			for _, line := range strings.Split(strings.TrimSuffix(body, "\r\n"), "\r\n") {
+				if line == "" || strings.ContainsAny(line, "\r\n\t") || line[0] == ' ' {
+					t.Errorf("blank, broken or continuation line %q in:\n%q", line, body)
+				}
+				if strings.HasPrefix(line, "DTSTART") || strings.HasPrefix(line, "DTEND") {
+					bounds = append(bounds, line)
+				}
+			}
+			if want := []string{"DTSTART:20240601T000000Z", "DTEND:20240602T000000Z"}; !slices.Equal(bounds, want) {
+				t.Errorf("bounds = %q, want %q", bounds, want)
+			}
+		})
+	}
+}
+
+// A bound the request leaves out is one the response does not state.
+func TestFreeBusyOmitsABoundTheRequestOmits(t *testing.T) {
+	body := newFreeBusyAccumulator(&timeRange{End: " 20240602T000000Z "}).text()
+	if strings.Contains(body, "DTSTART") || !strings.Contains(body, "\r\nDTEND:20240602T000000Z\r\n") {
+		t.Errorf("want DTEND alone in:\n%s", body)
 	}
 }
