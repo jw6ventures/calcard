@@ -217,10 +217,7 @@ func (m calendarTimeRangeMatcher) visitRecurrenceSet(node, master *icalNode, sta
 		return nil, true, true
 	}
 	window := m.occurrenceWindow(master, dtstart)
-	scanStart, scanEnd := start, end
-	if lead := m.alarmScanLead(node, window.LongestOn(m.clock(dtstart))); lead > 0 {
-		scanStart, scanEnd = start.Add(-lead), end.Add(lead)
-	}
+	scanStart, scanEnd := m.instanceScanRange(node, dtstart, window, start, end)
 	// Inclusive candidate bounds can add an instance at each endpoint that the
 	// component-specific test excludes. The output budget is checked after that test.
 	answers, err := ical.VisitRecurrenceInstancesAndSlots(m.raw, master.name, dtstart.instant, window,
@@ -255,6 +252,17 @@ func (m calendarTimeRangeMatcher) visitRecurrenceSet(node, master *icalNode, sta
 	// apart: §9.9 needs only one instance, while the §9.6.5 expansion owes the
 	// whole set and refuses the resource on the same signal.
 	return answers, true, !truncated
+}
+
+// instanceScanRange is [start, end] widened by as far as an alarm node fires
+// from the instance it belongs to, in a series starting at dtstart whose
+// occurrences last window.
+func (m calendarTimeRangeMatcher) instanceScanRange(node *icalNode, dtstart icalTimeValue, window ical.Duration, start, end time.Time) (time.Time, time.Time) {
+	lead := m.alarmScanLead(node, window.LongestOn(m.clock(dtstart)))
+	if lead <= 0 {
+		return start, end
+	}
+	return start.Add(-lead), end.Add(lead)
 }
 
 func (m calendarTimeRangeMatcher) hasRecurrenceSet(node *icalNode) bool {

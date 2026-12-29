@@ -1623,3 +1623,246 @@ func filterMatches(t testing.TB, event store.Event, filter *calFilter, zone floa
 	}
 	return matched
 }
+
+const (
+	governedSeriesOldAlarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:OldAlarm\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+	governedSeriesNewAlarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:NewAlarm\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+)
+
+// governedSeries is a daily event on 1-10 June 2024 at 09:00Z summarized Old,
+// beside the given components.
+func governedSeries(components ...string) store.Event {
+	master := buildVEvent("governed", "DTSTART:20240601T090000Z", "DTEND:20240601T100000Z",
+		"RRULE:FREQ=DAILY;COUNT=10", "SUMMARY:Old", governedSeriesOldAlarm)
+	return store.Event{ID: 1, CalendarID: 1, UID: "governed", ResourceName: "governed", ETag: "e",
+		RawICAL: buildCalendarObject(append([]string{master}, components...)...)}
+}
+
+// governedSeriesOverride is a RANGE=THISANDFUTURE override of governedSeries
+// from 3 June on, summarized New.
+func governedSeriesOverride(lines ...string) string {
+	return buildVEvent("governed", append([]string{"RECURRENCE-ID;RANGE=THISANDFUTURE:20240603T090000Z",
+		"DTSTART:20240603T090000Z", "SUMMARY:New"}, lines...)...)
+}
+
+// dayRange is the time-range element covering one day of June 2024.
+func dayRange(day int) string {
+	return fmt.Sprintf(`<C:time-range start="202406%02dT000000Z" end="202406%02dT000000Z"/>`, day, day+1)
+}
+
+func propTextFilter(name, text string) string {
+	return `<C:prop-filter name="` + name + `"><C:text-match>` + text + `</C:text-match></C:prop-filter>`
+}
+
+// calendarQuerySelects reports whether a calendar-query REPORT whose VEVENT
+// comp-filter holds content returns event.
+func calendarQuerySelects(t *testing.T, event store.Event, content string) bool {
+	t.Helper()
+	h, events := freeBusyCalendarServer()
+	events.events = map[string]*store.Event{"1:" + event.UID: &event}
+	body := `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop>` +
+		`<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">` + content +
+		`</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", body, &store.User{ID: 1}))
+	if rr.Code != http.StatusMultiStatus {
+		t.Fatalf("calendar-query = %d, want 207: %s", rr.Code, rr.Body.String())
+	}
+	return strings.Contains(rr.Body.String(), event.ResourceName+".ics")
+}
+
+// An instance of a recurrence set satisfies a time-range together with content
+// conditions only through the component describing it: its own override, else
+// the RANGE=THISANDFUTURE override governing it, else the master.
+func TestFilterJudgesAnInstanceByTheComponentDescribingIt(t *testing.T) {
+	summary := func(day int, text string) string { return dayRange(day) + propTextFilter("SUMMARY", text) }
+	shapes := map[string]func(day int, text string) string{
+		"comp time-range and prop-filter": summary,
+		"comp time-range and nested alarm": func(day int, text string) string {
+			return dayRange(day) + `<C:comp-filter name="VALARM">` + propTextFilter("DESCRIPTION", text+"Alarm") + `</C:comp-filter>`
+		},
+		"alarm time-range": func(day int, text string) string {
+			return `<C:comp-filter name="VALARM">` + dayRange(day) + propTextFilter("DESCRIPTION", text+"Alarm") + `</C:comp-filter>`
+		},
+		"prop time-range and prop-filter": func(day int, text string) string {
+			return `<C:prop-filter name="DTSTART">` + dayRange(day) + `</C:prop-filter>` + propTextFilter("SUMMARY", text)
+		},
+	}
+	event := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z", governedSeriesNewAlarm))
+	for shape, content := range shapes {
+		for day, describing := range map[int]string{2: "Old", 3: "New", 5: "New", 10: "New"} {
+			for _, text := range []string{"Old", "New"} {
+				t.Run(fmt.Sprintf("%s/%d June/%s", shape, day, text), func(t *testing.T) {
+					if got, want := calendarQuerySelects(t, event, content(day, text)), text == describing; got != want {
+						t.Errorf("selected = %v, want %v", got, want)
+					}
+				})
+			}
+		}
+	}
+
+	alarmless := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z"))
+	nested := governedSeries(
+		governedSeriesOverride("DTEND:20240603T100000Z"),
+		buildVEvent("governed", "RECURRENCE-ID:20240605T090000Z", "DTSTART:20240605T090000Z", "DTEND:20240605T100000Z", "SUMMARY:Single"),
+		buildVEvent("governed", "RECURRENCE-ID;RANGE=THISANDFUTURE:20240607T090000Z", "DTSTART:20240607T090000Z", "DTEND:20240607T100000Z", "SUMMARY:Last"),
+	)
+	moved := governedSeries(buildVEvent("governed", "RECURRENCE-ID;RANGE=THISANDFUTURE:20240603T090000Z",
+		"DTSTART:20240604T080000Z", "DTEND:20240604T090000Z", "SUMMARY:New"))
+	notGenerated := governedSeries(buildVEvent("governed", "RECURRENCE-ID;RANGE=THISANDFUTURE:20240620T090000Z",
+		"DTSTART:20240620T090000Z", "DTEND:20240620T100000Z", "SUMMARY:Alone"))
+	inheritsLength := governedSeries(governedSeriesOverride())
+	alarmRange := func(day int) string { return `<C:comp-filter name="VALARM">` + dayRange(day) + `</C:comp-filter>` }
+	endRange := func(day int) string { return `<C:prop-filter name="DTEND">` + dayRange(day) + `</C:prop-filter>` }
+
+	for _, tt := range []struct {
+		name    string
+		event   store.Event
+		content string
+		want    bool
+	}{
+		{"master alarm before the override", alarmless, alarmRange(2), true},
+		{"override without an alarm, on its slot", alarmless, alarmRange(3), false},
+		{"override without an alarm, later", alarmless, alarmRange(5), false},
+
+		{"single-instance override by itself", nested, summary(5, "Single"), true},
+		{"single-instance override not by the governing one", nested, summary(5, "New"), false},
+		{"single-instance override not by the master", nested, summary(5, "Old"), false},
+		{"slot before a single-instance override", nested, summary(4, "New"), true},
+		{"slot after a single-instance override", nested, summary(6, "New"), true},
+		{"slot after a single-instance override, by it", nested, summary(6, "Single"), false},
+		{"latest governing override", nested, summary(9, "Last"), true},
+		{"superseded governing override", nested, summary(9, "New"), false},
+
+		{"moved instance where it falls", moved, summary(6, "New"), true},
+		{"slot the move left empty", moved, summary(3, "New"), false},
+		{"last moved instance", moved, summary(11, "New"), true},
+
+		{"override naming no generated slot", notGenerated, summary(20, "Alone"), true},
+		{"override naming no generated slot does not reach later", notGenerated, summary(22, "Alone"), false},
+
+		{"no time-range, master text", nested, propTextFilter("SUMMARY", "Old"), true},
+		{"no time-range, override text", nested, propTextFilter("SUMMARY", "New"), true},
+		{"time-range alone on a governed instance", nested, dayRange(9), true},
+		{"end of a governed instance of inherited length", inheritsLength, endRange(5), true},
+		{"end of a governed instance of inherited length and text", inheritsLength, endRange(5) + propTextFilter("SUMMARY", "New"), true},
+		{"end of no instance", inheritsLength, endRange(11), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := calendarQuerySelects(t, tt.event, tt.content); got != tt.want {
+				t.Errorf("selected = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// An expansion that settles nothing about a governed instance keeps the
+// resource, whichever component the text belongs to.
+func TestFilterKeepsAGovernedSeriesItCannotSettle(t *testing.T) {
+	event := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z"))
+	filter := calFilterOverVEvent(compFilter{
+		TimeRange:  &timeRange{Start: "20240605T000000Z", End: "20240606T000000Z"},
+		PropFilter: []propFilter{{Name: "SUMMARY", TextMatch: &textMatch{Text: "Old"}}},
+	})
+
+	unsupported := event
+	unsupported.RawICAL = strings.Replace(event.RawICAL, "RRULE:FREQ=DAILY;COUNT=10", "RRULE:FREQ=FORTNIGHTLY", 1)
+	if !filterMatches(t, unsupported, filter, floatingZone{}) {
+		t.Error("a series whose rule is unsupported was left out")
+	}
+	for _, tt := range []struct {
+		units int
+		want  bool
+	}{{1, true}, {reportWorkBudget, false}} {
+		keep, err := calendarFilterKeeps(event, filter, floatingZone{}, ical.NewRequestWork(t.Context(), tt.units))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if keep != tt.want {
+			t.Errorf("on a budget of %d units, kept = %v, want %v", tt.units, keep, tt.want)
+		}
+	}
+}
+
+// Text no component of a series holds rules it out without expanding it, so a
+// search over an open-ended range leaves the request's budget to the resources
+// that hold the text.
+func TestFilterDoesNotExpandASeriesItsTextRulesOut(t *testing.T) {
+	event := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z"))
+	event.RawICAL = strings.Replace(event.RawICAL, ";COUNT=10", "", 1)
+	filter := calFilterOverVEvent(compFilter{
+		TimeRange:  &timeRange{Start: "20240605T000000Z"},
+		PropFilter: []propFilter{{Name: "SUMMARY", TextMatch: &textMatch{Text: "Absent"}}},
+	})
+	pool := ical.NewRequestWork(t.Context(), 1)
+	keep, err := calendarFilterKeeps(event, filter, floatingZone{}, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keep || pool.Exhausted() {
+		t.Errorf("kept = %v, exhausted = %v, want neither", keep, pool.Exhausted())
+	}
+}
+
+// A task's governed instances have the DUE their override gives them, and none
+// when it gives none: only a VEVENT override inherits its series' length.
+func TestFilterJudgesAGovernedTaskByItsOverride(t *testing.T) {
+	due := func(day int) *calFilter {
+		return &calFilter{CompFilter: compFilter{Name: "VCALENDAR", CompFilter: []compFilter{{
+			Name: "VTODO",
+			PropFilter: []propFilter{{Name: "DUE", TimeRange: &timeRange{
+				Start: fmt.Sprintf("202406%02dT000000Z", day), End: fmt.Sprintf("202406%02dT000000Z", day+1)}}},
+		}}}}
+	}
+	for _, tt := range []struct {
+		name        string
+		overrideEnd []string
+		day         int
+		want        bool
+	}{
+		{"master's own instance", nil, 2, true},
+		{"governed, override without DUE", nil, 5, false},
+		{"governed, override with DUE", []string{"DUE:20240603T110000Z"}, 5, true},
+		{"governed, override with DURATION", []string{"DURATION:PT2H"}, 5, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			event := store.Event{UID: "task", RawICAL: buildCalendarObject(
+				buildVTodo("task", "DTSTART:20240601T090000Z", "DUE:20240601T100000Z", "RRULE:FREQ=DAILY;COUNT=10"),
+				buildVTodo("task", append([]string{"RECURRENCE-ID;RANGE=THISANDFUTURE:20240603T090000Z", "DTSTART:20240603T090000Z"}, tt.overrideEnd...)...))}
+			if got := filterMatches(t, event, due(tt.day), floatingZone{}); got != tt.want {
+				t.Errorf("selected = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Judging a series by the component describing each instance spends work in
+// proportion to its RANGE=THISANDFUTURE overrides, not to their square: the
+// set is expanded once for all the alarms that reach the range alike.
+func TestFilterWorkIsNotQuadraticInThisAndFutureOverrides(t *testing.T) {
+	const overrides = 400
+	start := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
+	components := []string{buildVEvent("many", "DTSTART:20240101T090000Z", "DURATION:PT1H",
+		fmt.Sprintf("RRULE:FREQ=DAILY;COUNT=%d", overrides+1), "SUMMARY:Old", governedSeriesOldAlarm)}
+	for i := range overrides {
+		slot := start.AddDate(0, 0, i+1).Format("20060102T150405Z")
+		components = append(components, buildVEvent("many", "RECURRENCE-ID;RANGE=THISANDFUTURE:"+slot,
+			"DTSTART:"+slot, "DURATION:PT1H", "SUMMARY:New", governedSeriesNewAlarm))
+	}
+	event := store.Event{UID: "many", RawICAL: buildCalendarObject(components...)}
+	tr := &timeRange{Start: "20240101T000000Z", End: "20270101T000000Z"}
+	filter := calFilterOverVEvent(compFilter{TimeRange: tr, CompFilter: []compFilter{{
+		Name: "VALARM", TimeRange: tr,
+		PropFilter: []propFilter{{Name: "DESCRIPTION", TextMatch: &textMatch{Text: "Absent"}}},
+	}}})
+
+	// Expanding the set for each override's alarm would spend over a million.
+	pool := ical.NewRequestWork(t.Context(), 200_000)
+	keep, err := calendarFilterKeeps(event, filter, floatingZone{}, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pool.Exhausted() || keep {
+		t.Errorf("exhausted = %v, kept = %v, want neither", pool.Exhausted(), keep)
+	}
+}

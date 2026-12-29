@@ -184,11 +184,11 @@ func (p *freeBusyAccumulator) text() string {
 	sb.WriteString(fmt.Sprintf("DTSTAMP:%s\r\n", now.Format("20060102T150405Z")))
 
 	if tr := p.tr; tr != nil {
-		if tr.Start != "" {
-			sb.WriteString(fmt.Sprintf("DTSTART:%s\r\n", tr.Start))
+		if tr.hasStart() {
+			sb.WriteString(fmt.Sprintf("DTSTART:%s\r\n", p.rangeStart.UTC().Format("20060102T150405Z")))
 		}
-		if tr.End != "" {
-			sb.WriteString(fmt.Sprintf("DTEND:%s\r\n", tr.End))
+		if tr.hasEnd() {
+			sb.WriteString(fmt.Sprintf("DTEND:%s\r\n", p.rangeEnd.UTC().Format("20060102T150405Z")))
 		}
 	}
 
