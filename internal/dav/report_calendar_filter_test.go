@@ -1759,36 +1759,80 @@ func TestFilterJudgesAnInstanceByTheComponentDescribingIt(t *testing.T) {
 // An expansion that settles nothing about a governed instance keeps the
 // resource, whichever component the text belongs to.
 func TestFilterKeepsAGovernedSeriesItCannotSettle(t *testing.T) {
-	override := governedSeriesOverride("DTEND:20240603T100000Z")
+	event := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z"))
 	filter := calFilterOverVEvent(compFilter{
-		TimeRange:  &timeRange{Start: "20240605T000000Z", End: "20240606T000000Z"},
-		PropFilter: []propFilter{{Name: "SUMMARY", TextMatch: &textMatch{Text: "Absent"}}},
-	})
-	oldText := calFilterOverVEvent(compFilter{
 		TimeRange:  &timeRange{Start: "20240605T000000Z", End: "20240606T000000Z"},
 		PropFilter: []propFilter{{Name: "SUMMARY", TextMatch: &textMatch{Text: "Old"}}},
 	})
 
-	unsupported := governedSeries(override)
-	unsupported.RawICAL = strings.Replace(unsupported.RawICAL, "RRULE:FREQ=DAILY;COUNT=10", "RRULE:FREQ=FORTNIGHTLY", 1)
-	if !filterMatches(t, unsupported, oldText, floatingZone{}) {
+	unsupported := event
+	unsupported.RawICAL = strings.Replace(event.RawICAL, "RRULE:FREQ=DAILY;COUNT=10", "RRULE:FREQ=FORTNIGHTLY", 1)
+	if !filterMatches(t, unsupported, filter, floatingZone{}) {
 		t.Error("a series whose rule is unsupported was left out")
 	}
+	for _, tt := range []struct {
+		units int
+		want  bool
+	}{{1, true}, {reportWorkBudget, false}} {
+		keep, err := calendarFilterKeeps(event, filter, floatingZone{}, ical.NewRequestWork(t.Context(), tt.units))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if keep != tt.want {
+			t.Errorf("on a budget of %d units, kept = %v, want %v", tt.units, keep, tt.want)
+		}
+	}
+}
 
-	event := governedSeries(override)
-	keep, err := calendarFilterKeeps(event, filter, floatingZone{}, ical.NewRequestWork(t.Context(), 1))
+// Text no component of a series holds rules it out without expanding it, so a
+// search over an open-ended range leaves the request's budget to the resources
+// that hold the text.
+func TestFilterDoesNotExpandASeriesItsTextRulesOut(t *testing.T) {
+	event := governedSeries(governedSeriesOverride("DTEND:20240603T100000Z"))
+	event.RawICAL = strings.Replace(event.RawICAL, ";COUNT=10", "", 1)
+	filter := calFilterOverVEvent(compFilter{
+		TimeRange:  &timeRange{Start: "20240605T000000Z"},
+		PropFilter: []propFilter{{Name: "SUMMARY", TextMatch: &textMatch{Text: "Absent"}}},
+	})
+	pool := ical.NewRequestWork(t.Context(), 1)
+	keep, err := calendarFilterKeeps(event, filter, floatingZone{}, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !keep {
-		t.Error("a series judged on a spent budget was left out")
+	if keep || pool.Exhausted() {
+		t.Errorf("kept = %v, exhausted = %v, want neither", keep, pool.Exhausted())
 	}
-	keep, err = calendarFilterKeeps(event, filter, floatingZone{}, ical.NewRequestWork(t.Context(), reportWorkBudget))
-	if err != nil {
-		t.Fatal(err)
+}
+
+// A task's governed instances have the DUE their override gives them, and none
+// when it gives none: only a VEVENT override inherits its series' length.
+func TestFilterJudgesAGovernedTaskByItsOverride(t *testing.T) {
+	due := func(day int) *calFilter {
+		return &calFilter{CompFilter: compFilter{Name: "VCALENDAR", CompFilter: []compFilter{{
+			Name: "VTODO",
+			PropFilter: []propFilter{{Name: "DUE", TimeRange: &timeRange{
+				Start: fmt.Sprintf("202406%02dT000000Z", day), End: fmt.Sprintf("202406%02dT000000Z", day+1)}}},
+		}}}}
 	}
-	if keep {
-		t.Error("a series holding no matching component was kept")
+	for _, tt := range []struct {
+		name        string
+		overrideEnd []string
+		day         int
+		want        bool
+	}{
+		{"master's own instance", nil, 2, true},
+		{"governed, override without DUE", nil, 5, false},
+		{"governed, override with DUE", []string{"DUE:20240603T110000Z"}, 5, true},
+		{"governed, override with DURATION", []string{"DURATION:PT2H"}, 5, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			event := store.Event{UID: "task", RawICAL: buildCalendarObject(
+				buildVTodo("task", "DTSTART:20240601T090000Z", "DUE:20240601T100000Z", "RRULE:FREQ=DAILY;COUNT=10"),
+				buildVTodo("task", append([]string{"RECURRENCE-ID;RANGE=THISANDFUTURE:20240603T090000Z", "DTSTART:20240603T090000Z"}, tt.overrideEnd...)...))}
+			if got := filterMatches(t, event, due(tt.day), floatingZone{}); got != tt.want {
+				t.Errorf("selected = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

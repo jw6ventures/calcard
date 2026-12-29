@@ -141,6 +141,13 @@ func matchesCompFilter(matcher calendarTimeRangeMatcher, parent *icalNode, candi
 }
 
 func compFilterBodyMatches(matcher calendarTimeRangeMatcher, parent, node *icalNode, filter *compFilter) bool {
+	// Properties come first: text the component does not hold settles the filter
+	// without expanding its recurrence set.
+	for i := range filter.PropFilter {
+		if !matchesPropFilter(matcher, parent, node, &filter.PropFilter[i]) {
+			return false
+		}
+	}
 	if filter.TimeRange != nil {
 		start, end, ok := calendarTimeRangeBounds(filter.TimeRange)
 		if !ok {
@@ -155,11 +162,6 @@ func compFilterBodyMatches(matcher calendarTimeRangeMatcher, parent, node *icalN
 			inRange = matcher.describedSetInTimeRange
 		}
 		if !inRange(node, parent, start, end) {
-			return false
-		}
-	}
-	for i := range filter.PropFilter {
-		if !matchesPropFilter(matcher, parent, node, &filter.PropFilter[i]) {
 			return false
 		}
 	}
