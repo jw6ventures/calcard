@@ -226,9 +226,10 @@ func freeBusyStandaloneEventInterval(candidate freeBusyCandidate, node *icalNode
 // freeBusyStoredType is the FBTYPE a stored FREEBUSY property is read under.
 // RFC 5545 §3.2.9 admits only a token there and has a type nobody recognizes
 // treated as BUSY, which is what any other value is: published as written, one
-// holding a delimiter would malform the response.
+// holding a delimiter would malform the response, and one padded with spaces
+// names no type, FREE included.
 func freeBusyStoredType(property icalProperty) string {
-	fbType := strings.TrimSpace(property.parameters["FBTYPE"])
+	fbType := property.parameters["FBTYPE"]
 	if fbType == "" || strings.ContainsFunc(fbType, notICalendarTokenRune) {
 		return freeBusyBusy
 	}
