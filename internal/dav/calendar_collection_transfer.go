@@ -9,7 +9,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/jw6ventures/calcard/internal/acl"
 	"github.com/jw6ventures/calcard/internal/ical"
 	"github.com/jw6ventures/calcard/internal/store"
 )
@@ -191,6 +190,7 @@ func (h *DavServer) transferCalendarCollection(w http.ResponseWriter, r *http.Re
 		Members:              members,
 		LockPreconditions:    lockPreconditions,
 		ExpectedACL:          aclGuard,
+		AuthorizeMembers:     preflight.authorize,
 		RevalidateMembers:    preflight.revalidate,
 	}
 	defer invalidateDAVRequestState(r.Context())
@@ -382,30 +382,33 @@ func (h *DavServer) preflightCalendarCollectionMembers(ctx context.Context, user
 		}
 		preflight.collectionACL = entries[calendarCollectionResourcePath(source.ID)]
 	}
-	members, failures, err := preflight.check(ctx, events, entries, func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
+	readable, unreadable := preflight.readableMembers(events, entries)
+	members, failures, err := preflight.checkBodies(ctx, readable, func(ctx context.Context, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
 		return h.store.Events.ReadBodies(ctx, source.ID, ids, maxBytes)
 	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return members, failures, preflight, nil
+	return members, append(unreadable, failures...), preflight, nil
 }
 
-// revalidate is the transfer's RevalidateMembers: it checks the members that
-// changed after the preflight read them, under the transfer's locks, against
-// the ACL entries the transaction read at their paths.
-func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []store.Event, memberACL []store.ACLEntry, readBodies store.CalendarBodyReader) ([]store.CalendarCollectionMember, error) {
-	var entries map[string][]store.ACLEntry
-	if p.operation == store.CalendarCollectionCopy {
-		entries = map[string][]store.ACLEntry{calendarCollectionResourcePath(p.source.ID): p.collectionACL}
-		for _, entry := range memberACL {
-			entries[entry.ResourcePath] = append(entries[entry.ResourcePath], entry)
-		}
-		for resourcePath := range entries {
-			acl.SortEntries(entries[resourcePath])
-		}
+// authorize is the transfer's AuthorizeMembers: it decides a COPY's read
+// privilege on every stored member again, under the transfer's locks, from the
+// ACL entries the transaction read at their paths.
+func (p *calendarCollectionPreflight) authorize(stored []store.Event, memberACL []store.ACLEntry) error {
+	entries := groupACLEntriesByPath(memberACL, len(stored)+1)
+	entries[calendarCollectionResourcePath(p.source.ID)] = p.collectionACL
+	if _, failures := p.readableMembers(stored, entries); len(failures) != 0 {
+		return calendarCollectionMemberFailures(failures)
 	}
-	members, failures, err := p.check(ctx, changed, entries, readBodies)
+	return nil
+}
+
+// revalidate is the transfer's RevalidateMembers: it checks the bodies of the
+// members that changed after the preflight read them, under the transfer's
+// locks. authorize has decided that they may be read.
+func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []store.Event, readBodies store.CalendarBodyReader) ([]store.CalendarCollectionMember, error) {
+	members, failures, err := p.checkBodies(ctx, changed, readBodies)
 	if err != nil {
 		return nil, err
 	}
@@ -415,20 +418,17 @@ func (p *calendarCollectionPreflight) revalidate(ctx context.Context, changed []
 	return members, nil
 }
 
-// check validates events as members of the transfer, deciding a COPY's read
-// privilege on each from entries, the ACL stored at the source and at each
-// event's path. A member with no URL of its own goes with the collection on
-// the collection's terms (calendarCollectionTransferDecision), under its
-// stored name unchanged. Bodies are read a bounded batch at a time, and only
-// their hashes kept. A member deleted or renamed since events was read is left
-// out: entries does not decide it, and the store hands whatever is stored in
-// its place to revalidate.
-func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.Event, entries map[string][]store.ACLEntry, readBodies store.CalendarBodyReader) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, error) {
+// checkBodies validates the bodies of readable, the members the transfer may
+// read, as members of the transfer, each under its stored name unchanged.
+// Bodies are read a bounded batch at a time, and only their hashes kept. A
+// member deleted or renamed since readable was read is left out: the store
+// hands whatever is stored in its place to authorize and revalidate.
+func (p *calendarCollectionPreflight) checkBodies(ctx context.Context, readable []store.Event, readBodies store.CalendarBodyReader) ([]store.CalendarCollectionMember, []calendarCollectionMemberFailure, error) {
 	// One pool serves every member this check reads, so the recurrence and
 	// observance work of the whole collection is bounded, not each member's
 	// alone.
-	pool := ical.NewRequestWork(ctx, transferWorkBudget(len(events)))
-	readable, failures := p.readableMembers(events, entries)
+	pool := ical.NewRequestWork(ctx, transferWorkBudget(len(readable)))
+	var failures []calendarCollectionMemberFailure
 	members := make([]store.CalendarCollectionMember, 0, len(readable))
 	for len(readable) > 0 {
 		ids := make([]int64, min(len(readable), multistatusPageSize))
@@ -463,7 +463,10 @@ func (p *calendarCollectionPreflight) check(ctx context.Context, events []store.
 }
 
 // readableMembers splits events into those the transfer may read and a failure
-// for each a COPY may not. A MOVE needs no read privilege on its members.
+// for each a COPY may not, deciding each from entries, the ACL stored at the
+// source and at each event's path. A member with no URL of its own goes with
+// the collection on the collection's terms (calendarCollectionTransferDecision).
+// A MOVE needs no read privilege on its members.
 func (p *calendarCollectionPreflight) readableMembers(events []store.Event, entries map[string][]store.ACLEntry) ([]store.Event, []calendarCollectionMemberFailure) {
 	if p.operation != store.CalendarCollectionCopy {
 		return events, nil

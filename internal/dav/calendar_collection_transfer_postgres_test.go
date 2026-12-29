@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -858,6 +859,152 @@ func TestPostgres_CalendarCollectionCopyChecksMembersAddedAfterThePreflight(t *t
 				t.Fatalf("copy holds %+v, want late-1 under an ETag of its own", copied)
 			}
 		})
+	}
+}
+
+// bodyReadMutation runs mutate once, right after the first read of
+// calendarID's bodies: a collection transfer's preflight decides every
+// member's read privilege before that read, and its transaction begins after.
+type bodyReadMutation struct {
+	store.EventRepository
+	calendarID int64
+	mutate     func() error
+	done       bool
+}
+
+func (r *bodyReadMutation) ReadBodies(ctx context.Context, calendarID int64, ids []int64, maxBytes int) (store.MemberBodies[store.Event], error) {
+	bodies, err := r.EventRepository.ReadBodies(ctx, calendarID, ids, maxBytes)
+	if err == nil && calendarID == r.calendarID && !r.done {
+		r.done = true
+		if err := r.mutate(); err != nil {
+			return store.MemberBodies[store.Event]{}, err
+		}
+	}
+	return bodies, err
+}
+
+// A member's ACL can change without its row's ETag or body changing, so a
+// guest's COPY decides its read privilege on every member again once its
+// transaction holds the source: a denial committed after the preflight refuses
+// the COPY and leaves the destination as it was, and an ACL that still grants
+// read fails nothing.
+func TestPostgres_CalendarCollectionCopyRechecksMemberACLAfterThePreflight(t *testing.T) {
+	for _, change := range []struct {
+		name    string
+		entries func(guest string) []store.ACLEntry
+		refused bool
+	}{
+		{name: "unchanged"},
+		{name: "still granted", entries: func(guest string) []store.ACLEntry {
+			return []store.ACLEntry{{PrincipalHref: guest, IsGrant: true, Privilege: "read"}}
+		}},
+		{name: "denied", refused: true, entries: func(guest string) []store.ACLEntry {
+			return []store.ACLEntry{{PrincipalHref: guest, IsGrant: false, Privilege: "read"}}
+		}},
+	} {
+		for _, overwrite := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/overwrite=%t", change.name, overwrite), func(t *testing.T) {
+				db := newDAVPostgresStore(t)
+				ctx := t.Context()
+				owner, err := db.Users.UpsertOAuthUser(ctx, "owner", "owner@example.test", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				guest, err := db.Users.UpsertOAuthUser(ctx, "guest", "guest@example.test", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				source, err := db.Calendars.Create(ctx, store.Calendar{UserID: owner.ID, Name: "Shared"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				addEvent := func(calendarID int64, name string) {
+					t.Helper()
+					raw := buildCalendarObject(buildVEvent(name, "SUMMARY:"+name))
+					if _, err := db.Events.Upsert(ctx, store.Event{CalendarID: calendarID, UID: name, ResourceName: name, ETag: "e-" + name, RawICAL: raw}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				addEvent(source.ID, "open")
+				addEvent(source.ID, "private")
+				guestHref := acl.PrincipalHref(guest.ID)
+				root := calendarCollectionResourcePath(source.ID)
+				if err := db.ACLEntries.SetACL(ctx, root, []store.ACLEntry{{PrincipalHref: guestHref, IsGrant: true, Privilege: "read"}}); err != nil {
+					t.Fatal(err)
+				}
+				slug := "guest-copy"
+				var replaced *store.Calendar
+				if overwrite {
+					if replaced, err = db.Calendars.Create(ctx, store.Calendar{UserID: guest.ID, Name: "Existing", Slug: &slug}); err != nil {
+						t.Fatal(err)
+					}
+					addEvent(replaced.ID, "existing")
+				}
+
+				repo := db.Events
+				mutation := &bodyReadMutation{EventRepository: repo, calendarID: source.ID, mutate: func() error {
+					if change.entries == nil {
+						return nil
+					}
+					return db.ACLEntries.SetACL(ctx, root+"/private", change.entries(guestHref))
+				}}
+				db.Events = mutation
+				h := NewDavServer(Options{Store: db})
+				req := httptest.NewRequest("COPY", root+"/", nil)
+				req.Header.Set("Destination", "/dav/calendars/"+slug+"/")
+				req.Header.Set("Depth", "infinity")
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, req.WithContext(auth.WithUser(ctx, guest)))
+
+				if !mutation.done {
+					t.Fatal("the COPY read no source bodies, so the ACL never changed under it")
+				}
+				if stored, err := repo.GetByResourceName(ctx, source.ID, "private"); err != nil || stored == nil || stored.ETag != "e-private" {
+					t.Fatalf("source member after the COPY = %+v, %v; want its ETag unchanged", stored, err)
+				}
+				calendars, err := db.Calendars.ListByUser(ctx, guest.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if change.refused {
+					if rr.Code != http.StatusMultiStatus || !strings.Contains(rr.Body.String(), root+"/private.ics") || strings.Contains(rr.Body.String(), root+"/open.ics") {
+						t.Errorf("COPY of a member denied after the preflight = %d, want 207 naming only it: %s", rr.Code, rr.Body.String())
+					}
+					if !overwrite {
+						if len(calendars) != 0 {
+							t.Fatalf("guest holds %d calendars after a refused COPY, want none", len(calendars))
+						}
+						return
+					}
+					if len(calendars) != 1 || calendars[0].ID != replaced.ID || calendars[0].Name != "Existing" {
+						t.Fatalf("guest holds %+v after a refused COPY, want calendar %d as it was", calendars, replaced.ID)
+					}
+					assertCalendarMemberNames(t, repo, replaced.ID, "existing")
+					return
+				}
+				wantStatus := http.StatusCreated
+				if overwrite {
+					wantStatus = http.StatusNoContent
+				}
+				if rr.Code != wantStatus || len(calendars) != 1 {
+					t.Fatalf("COPY = %d leaving %d calendars, want %d leaving the copy: %s", rr.Code, len(calendars), wantStatus, rr.Body.String())
+				}
+				assertCalendarMemberNames(t, repo, calendars[0].ID, "open", "private")
+			})
+		}
+	}
+}
+
+func assertCalendarMemberNames(t *testing.T, events store.EventRepository, calendarID int64, want ...string) {
+	t.Helper()
+	stored, err := events.ListForCalendar(t.Context(), calendarID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := memberNames(stored, eventResourceName)
+	slices.Sort(names)
+	if !slices.Equal(names, want) {
+		t.Errorf("calendar %d holds %v, want %v", calendarID, names, want)
 	}
 }
 

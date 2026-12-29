@@ -112,6 +112,16 @@ type CalendarCollectionTransfer struct {
 	// checks read.
 	ExpectedACL *ACLGuard
 
+	// AuthorizeMembers, when set, decides whether a Depth: infinity COPY may
+	// read the source's members, and returns the error the transfer fails with
+	// if it may not. It is called once the transfer's locks, which exclude
+	// every ACL write to the source and its members, are held, with every
+	// stored member, without its body, and the ACL entries stored at their
+	// paths. A member's ACL changes without the member changing, so matching
+	// Members does not show that a member may still be read. It must not reach
+	// the database.
+	AuthorizeMembers func(stored []Event, acl []ACLEntry) error
+
 	// RevalidateMembers, when set, lets a transfer of the source's members
 	// proceed from the members stored once its locks are held instead of
 	// failing because they differ from Members. Those locks keep every member
@@ -120,12 +130,13 @@ type CalendarCollectionTransfer struct {
 	// the destination as it stands: neither ExpectedSourceCTag nor the CTag of
 	// ExpectedDestination is compared, while the destination's identity still
 	// is. It is called with each stored member that Members does not match
-	// exactly, without its body, and the ACL entries stored at those members'
-	// paths, and returns each of them as a member to transfer, or an error
-	// that the transfer fails with. It runs while the collection's writers
-	// wait on the transaction, so it must reach the database only through
-	// readBodies, which reads the changed members' bodies in the transaction.
-	RevalidateMembers func(ctx context.Context, changed []Event, acl []ACLEntry, readBodies CalendarBodyReader) ([]CalendarCollectionMember, error)
+	// exactly, without its body, and returns each of them as a member to
+	// transfer, or an error that the transfer fails with. It does not decide
+	// whether they may be read, which AuthorizeMembers does. It runs while the
+	// collection's writers wait on the transaction, so it must reach the
+	// database only through readBodies, which reads the changed members'
+	// bodies in the transaction.
+	RevalidateMembers func(ctx context.Context, changed []Event, readBodies CalendarBodyReader) ([]CalendarCollectionMember, error)
 }
 
 // CalendarCollectionTransferResult reports the resulting collection, if the
@@ -708,6 +719,11 @@ func lockCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, calendarID
 		return nil, err
 	}
 	exact := transfer.Operation != CalendarCollectionCopy || transfer.Depth != "0"
+	if transfer.Operation == CalendarCollectionCopy && transfer.Depth != "0" && transfer.AuthorizeMembers != nil {
+		if err := authorizeCalendarCollectionMembersTx(ctx, tx, stored, transfer); err != nil {
+			return nil, err
+		}
+	}
 	members := transfer.Members
 	if exact && transfer.RevalidateMembers != nil {
 		if members, err = revalidateCalendarCollectionMembersTx(ctx, tx, stored, transfer); err != nil {
@@ -742,6 +758,24 @@ func selectCalendarMembersForUpdate(ctx context.Context, tx *sql.Tx, calendarID 
 	}, calendarID)
 }
 
+// authorizeCalendarCollectionMembersTx fails with the error transfer's
+// AuthorizeMembers returns for stored and the ACL entries at their paths. The
+// caller holds the source's DAV path lock, which every ACL write to a member
+// takes, so the entries cannot change again before the transfer commits.
+func authorizeCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stored []storedCalendarMember, transfer CalendarCollectionTransfer) error {
+	events := make([]Event, len(stored))
+	paths := make([]string, len(stored))
+	for i, member := range stored {
+		events[i] = member.Event
+		paths[i] = MemberStatePath(transfer.SourceStatePath, storedResourceName(member.Event))
+	}
+	entries, err := aclEntriesTx(ctx, tx, paths)
+	if err != nil {
+		return err
+	}
+	return transfer.AuthorizeMembers(events, entries)
+}
+
 // revalidateCalendarCollectionMembersTx returns stored as members, in stored
 // order: each of transfer's Members that still matches its stored row as it
 // is, and the rest as transfer's RevalidateMembers returns them.
@@ -751,11 +785,9 @@ func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stor
 		supplied[member.ID] = member
 	}
 	var changed []Event
-	var changedPaths []string
 	for _, event := range stored {
 		if member, ok := supplied[event.ID]; !ok || !calendarCollectionMemberMatches(event, member) {
 			changed = append(changed, event.Event)
-			changedPaths = append(changedPaths, MemberStatePath(transfer.SourceStatePath, storedResourceName(event.Event)))
 		}
 	}
 	if len(changed) == 0 && len(stored) == len(transfer.Members) {
@@ -763,11 +795,7 @@ func revalidateCalendarCollectionMembersTx(ctx context.Context, tx *sql.Tx, stor
 	}
 	revalidated := make(map[int64]CalendarCollectionMember, len(changed))
 	if len(changed) != 0 {
-		entries, err := aclEntriesTx(ctx, tx, changedPaths)
-		if err != nil {
-			return nil, err
-		}
-		members, err := transfer.RevalidateMembers(ctx, changed, entries, func(ctx context.Context, ids []int64, maxBytes int) (MemberBodies[Event], error) {
+		members, err := transfer.RevalidateMembers(ctx, changed, func(ctx context.Context, ids []int64, maxBytes int) (MemberBodies[Event], error) {
 			return readEventBodies(ctx, newTxReader(tx), transfer.SourceID, ids, maxBytes)
 		})
 		if err != nil {
@@ -830,7 +858,7 @@ func calendarCollectionStateMatches(expected CalendarCollectionState, calendar *
 // RemovedCalendarCollectionMembers is the RevalidateMembers of a DELETE, which
 // stores none of the members it removes and so takes each changed member as
 // it is stored.
-func RemovedCalendarCollectionMembers(_ context.Context, changed []Event, _ []ACLEntry, _ CalendarBodyReader) ([]CalendarCollectionMember, error) {
+func RemovedCalendarCollectionMembers(_ context.Context, changed []Event, _ CalendarBodyReader) ([]CalendarCollectionMember, error) {
 	members := make([]CalendarCollectionMember, 0, len(changed))
 	for _, event := range changed {
 		members = append(members, CalendarCollectionMember{
