@@ -87,15 +87,20 @@ func TestCalendarDataExpandScalesWithManyThisAndFutureOverrides(t *testing.T) {
 }
 
 // alarmQueryServer holds the override fixture with n overrides and an alarm
-// firing n/2 days before each instance.
+// firing n/2 days before each instance. Every override carries the alarm the
+// master does, since an instance has only those of the component describing it.
 func alarmQueryServer(n int) *DavServer {
+	lead := fmt.Sprintf("P%dD", n/2)
+	alarm := "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:reminder\r\nTRIGGER:-" + lead + "\r\nEND:VALARM\r\n"
+	raw := strings.ReplaceAll(thisAndFutureOverridesObject(n, lead, false), alarm, "")
+	raw = strings.ReplaceAll(raw, "END:VEVENT\r\n", alarm+"END:VEVENT\r\n")
 	calRepo := &fakeCalendarRepo{accessible: []store.CalendarAccess{
 		{Calendar: store.Calendar{ID: 1, UserID: 1, Name: "Work"}, Editor: true},
 	}}
 	return &DavServer{store: &store.Store{Calendars: calRepo, Events: &fakeEventRepo{events: map[string]*store.Event{
 		"1:overridden": {
 			CalendarID: 1, UID: "overridden", ResourceName: "overridden", ETag: "e1",
-			RawICAL: thisAndFutureOverridesObject(n, fmt.Sprintf("P%dD", n/2), false),
+			RawICAL: raw,
 		},
 	}}}}
 }

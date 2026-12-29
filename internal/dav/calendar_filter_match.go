@@ -146,7 +146,15 @@ func compFilterBodyMatches(matcher calendarTimeRangeMatcher, parent, node *icalN
 		if !ok {
 			return false
 		}
-		if !matcher.componentSetInTimeRange(node, parent, start, end) {
+		// Time-range alone asks whether any instance of the set reaches the
+		// range; with conditions on content beside it, or scoped to an alarm,
+		// which is content of its instance, only an instance node describes
+		// answers for node.
+		inRange := matcher.componentSetInTimeRange
+		if node.name == "VALARM" || len(filter.PropFilter) > 0 || len(filter.CompFilter) > 0 {
+			inRange = matcher.describedSetInTimeRange
+		}
+		if !inRange(node, parent, start, end) {
 			return false
 		}
 	}
