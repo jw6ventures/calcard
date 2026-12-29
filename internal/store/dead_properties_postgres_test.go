@@ -345,8 +345,8 @@ func deadPropertyRowsRead(plan map[string]any) float64 {
 }
 
 // deadPropertyPageReferenceQuery is the page read deadPropertyPageQuery
-// replaced. It takes the same arguments and returns the pages its replacement
-// must; only the rows it reads to find them differ.
+// replaced, with the languages added to both. It returns the pages its
+// replacement must; only the rows it reads to find them differ.
 const deadPropertyPageReferenceQuery = `
 WITH paths AS (
 	SELECT p.path, MIN(p.ord) AS ord
@@ -359,7 +359,7 @@ WITH paths AS (
 		(
 		SELECT d.resource_path, d.namespace_uri, d.local_name,
 		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
-		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0) END + $11::bigint AS size
 		FROM dav_dead_properties d
 		WHERE d.resource_path = p.path
 		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))
@@ -370,7 +370,7 @@ WITH paths AS (
 		(
 		SELECT d.resource_path, d.namespace_uri, d.local_name,
 		       octet_length(d.resource_path)::bigint + octet_length(d.namespace_uri)::bigint + octet_length(d.local_name)::bigint
-		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint END + $11::bigint AS size
+		       + CASE WHEN $10::boolean THEN 0 ELSE octet_length(d.inner_xml)::bigint + COALESCE(octet_length(d.lang), 0) END + $11::bigint AS size
 		FROM dav_dead_properties d
 		WHERE d.resource_path = p.path
 		  AND ($4::boolean OR (d.namespace_uri, d.local_name) IN (SELECT n.ns, n.local FROM unnest($2::text[], $3::text[]) AS n(ns, local)))
@@ -388,7 +388,8 @@ WITH paths AS (
 )
 SELECT s.resource_path, s.namespace_uri, s.local_name, d.created_at, d.updated_at, s.size,
        (s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint)) AS fits,
-       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN d.inner_xml ELSE '' END
+       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN d.inner_xml ELSE '' END,
+       CASE WHEN NOT $10::boolean AND s.n <= $9::bigint AND ($5::bigint <= 0 OR s.through <= $5::bigint) THEN COALESCE(d.lang, '') ELSE '' END
 FROM sized s
 JOIN dav_dead_properties d
   ON d.resource_path = s.resource_path AND d.namespace_uri = s.namespace_uri AND d.local_name = s.local_name
@@ -606,6 +607,7 @@ func TestPostgres_DeadPropertyPagesMatchTheReferenceRead(t *testing.T) {
 
 var (
 	randomDeadPropertyNamespaces = []string{"", "urn:a", "urn:B", "urn:b:"}
+	randomDeadPropertyLangs      = []string{"", "de", "zh-Hant-TW"}
 	randomDeadPropertyLocals     = []string{"p", "P", "p-", "\u00e9", "_p"}
 )
 
@@ -617,10 +619,10 @@ func randomDeadPropertyName(random *rand.Rand, maxNumber int) QName {
 }
 
 // seedRandomDeadProperties stores up to count properties on path, some with a
-// value too large to be stored in its row.
+// value too large to be stored in its row and most with a language.
 func seedRandomDeadProperties(t *testing.T, pool *sql.DB, random *rand.Rand, path string, count int) {
 	t.Helper()
-	var namespaces, locals, values []string
+	var namespaces, locals, values, langs []string
 	for range count {
 		name := randomDeadPropertyName(random, count)
 		value := strings.Repeat("v", random.IntN(40))
@@ -628,12 +630,13 @@ func seedRandomDeadProperties(t *testing.T, pool *sql.DB, random *rand.Rand, pat
 			value = fmt.Sprintf("%x", random.Perm(3000))
 		}
 		namespaces, locals, values = append(namespaces, name.NamespaceURI), append(locals, name.LocalName), append(values, value)
+		langs = append(langs, randomDeadPropertyLangs[random.IntN(len(randomDeadPropertyLangs))])
 	}
 	if _, err := pool.ExecContext(context.Background(), `
-INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, created_at, updated_at)
-SELECT $1, ns, local, value, NOW() - n * INTERVAL '1 minute', NOW() - n * INTERVAL '1 second'
-FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS v(ns, local, value, n)
-ON CONFLICT DO NOTHING`, path, pq.Array(namespaces), pq.Array(locals), pq.Array(values)); err != nil {
+INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang, created_at, updated_at)
+SELECT $1, ns, local, value, NULLIF(lang, ''), NOW() - n * INTERVAL '1 minute', NOW() - n * INTERVAL '1 second'
+FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS v(ns, local, value, lang, n)
+ON CONFLICT DO NOTHING`, path, pq.Array(namespaces), pq.Array(locals), pq.Array(values), pq.Array(langs)); err != nil {
 		t.Fatalf("seed properties: %v", err)
 	}
 }

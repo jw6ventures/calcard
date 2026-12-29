@@ -42,7 +42,7 @@ func (f *fakeAddressBookRepo) ListByUser(ctx context.Context, userID int64) ([]s
 func (f *fakeAddressBookRepo) Create(ctx context.Context, book store.AddressBook) (*store.AddressBook, error) {
 	return nil, nil
 }
-func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
+func (f *fakeAddressBookRepo) UpdateProperties(ctx context.Context, id int64, props store.AddressBookProperties) error {
 	return nil
 }
 func (f *fakeAddressBookRepo) Delete(ctx context.Context, userID, id int64) error { return nil }

@@ -237,7 +237,7 @@ func TestFilterAddressObjectPropfindResponseBranches(t *testing.T) {
 func TestFilterPrincipalPropfindResponseSupportsMixedRequests(t *testing.T) {
 	resp := response{Href: "/dav/principals/1/", Propstat: []propstat{{
 		Prop: prop{
-			DisplayName:             stringPtr("User One"),
+			DisplayName:             langStringPtr("User One", nil),
 			ResourceType:            &resourceType{Principal: &struct{}{}},
 			CurrentUserPrincipal:    &hrefProp{Href: "/dav/principals/1/"},
 			CurrentUserPrincipalURL: &hrefProp{Href: "/dav/principals/1/"},
@@ -287,9 +287,9 @@ func TestFilterPrincipalPropfindResponseSupportsMixedRequests(t *testing.T) {
 func TestFilterAddressBookCollectionPropfindResponseSupportsMixedRequests(t *testing.T) {
 	resp := response{Href: "/dav/addressbooks/5/", Propstat: []propstat{{
 		Prop: prop{
-			DisplayName:                stringPtr("Contacts"),
+			DisplayName:                langStringPtr("Contacts", nil),
 			ResourceType:               &resourceType{Collection: &struct{}{}, AddressBook: &struct{}{}},
-			AddressBookDesc:            stringPtr("Shared contacts"),
+			AddressBookDesc:            langStringPtr("Shared contacts", nil),
 			SupportedAddressData:       supportedAddressDataProp(),
 			AddressBookMaxResourceSize: "1024",
 			SupportedCollationSet:      supportedCollationSetProp(),
@@ -331,7 +331,7 @@ func TestFilterAddressBookCollectionPropfindResponseSupportsMixedRequests(t *tes
 func TestFilterCalendarCollectionPropfindResponseSupportsMixedRequests(t *testing.T) {
 	resp := response{Href: "/dav/calendars/1/", Propstat: []propstat{{
 		Prop: prop{
-			DisplayName:             stringPtr("Calendar"),
+			DisplayName:             langStringPtr("Calendar", nil),
 			ResourceType:            &resourceType{Collection: &struct{}{}, Calendar: &struct{}{}},
 			CalendarDescription:     langStringPtr("Primary calendar", nil),
 			CalendarTimezone:        stringPtr("BEGIN:VTIMEZONE\r\nEND:VTIMEZONE\r\n"),

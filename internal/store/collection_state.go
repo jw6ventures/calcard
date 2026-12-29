@@ -47,7 +47,8 @@ func collectionOfPath(resourcePath string) (table string, id int64, ok bool) {
 
 // RenameCalendarAndState renames the calendar of userID as a PROPPATCH of its
 // display name does: only the name, and the colour when setColor is set, are
-// written, so a property a client changed meanwhile is kept, and the rename is
+// written, so a property a client changed meanwhile is kept. A new name has no
+// language, so that of the name it replaces is cleared. The rename is
 // refused with ErrLockConflict, in the transaction that writes it, when
 // lockPreconditions fail.
 func (s *Store) RenameCalendarAndState(ctx context.Context, userID, calendarID int64, name string, color *string, setColor bool, lockPreconditions []LockPrecondition) error {
@@ -84,9 +85,9 @@ func (s *Store) RenameCalendarAndState(ctx context.Context, userID, calendarID i
 		}
 		var result sql.Result
 		if setColor {
-			result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, color=$2, updated_at=NOW() WHERE id=$3 AND user_id=$4`, name, color, calendarID, userID)
+			result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, `+keepUnchangedNameLang+`, color=$2, updated_at=NOW() WHERE id=$3 AND user_id=$4`, name, color, calendarID, userID)
 		} else {
-			result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`, name, calendarID, userID)
+			result, err = tx.ExecContext(ctx, `UPDATE calendars SET name=$1, `+keepUnchangedNameLang+`, updated_at=NOW() WHERE id=$2 AND user_id=$3`, name, calendarID, userID)
 		}
 		if err != nil {
 			return err

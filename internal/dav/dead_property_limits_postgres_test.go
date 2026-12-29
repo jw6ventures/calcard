@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jw6ventures/calcard/internal/config"
 	"github.com/jw6ventures/calcard/internal/store"
 )
 
@@ -158,7 +159,12 @@ func TestPostgres_DeadPropertyQuotasRefuseTheWholeUpdate(t *testing.T) {
 		body := strings.Replace(strings.Replace(emptyPropertiesPatch(0, store.MaxDeadPropertiesPerResource+1),
 			`<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">`, `<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:x">`, 1),
 			`</D:propertyupdate>`, `</C:mkcalendar>`, 1)
-		rr := serveDirectAs(h, owner, "MKCALENDAR", "/dav/calendars/crowded/", "", body)
+		// The default bound on instructions sits at the quota, so it is lifted
+		// for the quota itself to answer.
+		cfg := &config.Config{}
+		cfg.DAV.MaxRequestedProperties = math.MaxInt
+		unbounded := NewDavServer(Options{Store: database, Config: cfg})
+		rr := serveDirectAs(unbounded, owner, "MKCALENDAR", "/dav/calendars/crowded/", "", body)
 		response := decodeMultistatus(t, rr).responseForHref(t, "/dav/calendars/crowded")
 		response.assertPropStatus(t, qn("urn:x", "p00000"), http.StatusInsufficientStorage)
 		calendars, err := database.Calendars.ListByUser(ctx, owner.ID)

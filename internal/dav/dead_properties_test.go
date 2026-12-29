@@ -104,7 +104,7 @@ func (f *fakeDeadPropertyRepo) page(paths []string, names []store.QName, after *
 				continue
 			}
 			if namesOnly {
-				property.InnerXML = ""
+				property.InnerXML, property.Lang = "", ""
 			}
 			size := store.DeadPropertyReadSize(property)
 			if len(page.Properties) == store.DeadPropertyPageRows || (maxBytes > 0 && total+size > maxBytes) {
@@ -300,7 +300,7 @@ func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mut
 	var usage store.DeadPropertyUsage
 	for _, property := range current {
 		usage.Count++
-		usage.Bytes += int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML))
+		usage.Bytes += int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML, property.Lang))
 	}
 	existing := make(map[store.QName]int64)
 	next := make(map[string]store.DeadProperty, len(current))
@@ -310,7 +310,7 @@ func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mut
 	for _, mutation := range mutations {
 		key := mutation.NamespaceURI + "\x00" + mutation.LocalName
 		if property, ok := current[key]; ok {
-			existing[store.QName{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName}] = int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML))
+			existing[store.QName{NamespaceURI: property.NamespaceURI, LocalName: property.LocalName}] = int64(store.DeadPropertyStoredSize(property.NamespaceURI, property.LocalName, property.InnerXML, property.Lang))
 		}
 		if mutation.Remove {
 			delete(next, key)
@@ -321,6 +321,7 @@ func (f *fakeDeadPropertyRepo) Apply(_ context.Context, resourcePath string, mut
 			NamespaceURI: mutation.NamespaceURI,
 			LocalName:    mutation.LocalName,
 			InnerXML:     mutation.InnerXML,
+			Lang:         mutation.Lang,
 		}
 	}
 	if slices.ContainsFunc(mutations, func(mutation store.DeadPropertyMutation) bool { return !mutation.Remove }) {

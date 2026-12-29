@@ -19,6 +19,16 @@ END $$;
 -- the book. Existing books keep none and are shown by their name.
 ALTER TABLE address_books ADD COLUMN IF NOT EXISTS display_name TEXT;
 
+-- The xml:lang RFC 4918 section 4.3 requires a server to return with the
+-- property value it was set with, as calendars.description_lang holds it for a
+-- calendar's description. NULL means no language, which is all that is known
+-- of the values stored before. An earlier release still running against this
+-- schema neither reads nor copies them.
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS name_lang TEXT;
+ALTER TABLE address_books ADD COLUMN IF NOT EXISTS display_name_lang TEXT;
+ALTER TABLE address_books ADD COLUMN IF NOT EXISTS description_lang TEXT;
+ALTER TABLE dav_dead_properties ADD COLUMN IF NOT EXISTS lang TEXT;
+
 -- A transaction that writes many contacts of one address book can set
 -- calcard.defer_address_book_ctag to the book's id and move the CTag once
 -- itself, as increment_calendar_ctag lets one do for a calendar; db.sql

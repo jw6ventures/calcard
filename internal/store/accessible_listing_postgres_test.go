@@ -17,7 +17,7 @@ import (
 // these return for every user.
 var (
 	referenceListAccessibleCalendarsQuery = `
-SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
+SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
        u.primary_email as owner_email,
        CASE WHEN c.user_id = $1 THEN FALSE ELSE TRUE END as shared,
        CASE WHEN c.user_id = $1 THEN TRUE ELSE ` + calendarACLBooleanExpr("$1", "read", "all") + ` END as can_read,
@@ -52,7 +52,7 @@ LIMIT $2
 `
 
 	referenceListAccessibleAddressBooksQuery = `
-SELECT b.id, b.user_id, b.name, b.display_name, b.description, b.ctag, b.created_at, b.updated_at
+SELECT b.id, b.user_id, b.name, b.display_name, b.display_name_lang, b.description, b.description_lang, b.ctag, b.created_at, b.updated_at
 FROM address_books b
 WHERE b.user_id=$1
    OR (
@@ -97,8 +97,8 @@ func compareAccessibleCalendarRows(t *testing.T, pool *sql.DB, userID int64) {
 	t.Helper()
 	want := queryRowStrings(t, pool, referenceListAccessibleCalendarsQuery, userID)
 	got := queryRowStrings(t, pool, listAccessibleCalendarsQuery, userID)
-	// ORDER BY shared, name: columns 13 and 2.
-	assertEqualModuloTies(t, "calendar rows", got, want, func(row []string) string { return row[13] + "\x00" + row[2] })
+	// ORDER BY shared, name: columns 14 and 2.
+	assertEqualModuloTies(t, "calendar rows", got, want, func(row []string) string { return row[14] + "\x00" + row[2] })
 }
 
 func compareAccessibleCalendars(t *testing.T, s *Store, pool *sql.DB, userID int64) {
@@ -115,14 +115,15 @@ func compareAccessibleCalendars(t *testing.T, s *Store, pool *sql.DB, userID int
 	var want []string
 	for rows.Next() {
 		var c CalendarAccess
-		var slug, description, descriptionLang, timezone, color sql.NullString
+		var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 		var components []byte
 		if err := rows.Scan(
-			&c.ID, &c.UserID, &c.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt, &c.OwnerEmail, &c.Shared,
+			&c.ID, &c.UserID, &c.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt, &c.OwnerEmail, &c.Shared,
 			&c.Privileges.Read, &c.Privileges.ReadFreeBusy, &c.Privileges.Write, &c.Privileges.WriteContent, &c.Privileges.WriteProperties, &c.Privileges.Bind, &c.Privileges.Unbind,
 		); err != nil {
 			t.Fatal(err)
 		}
+		c.NameLang = nullableString(nameLang)
 		c.Slug, c.Description, c.DescriptionLang, c.Timezone, c.Color = nullableString(slug), nullableString(description), nullableString(descriptionLang), nullableString(timezone), nullableString(color)
 		c.PrivilegesResolved = true
 		c.Privileges = c.Privileges.Normalized()
@@ -145,8 +146,8 @@ func compareAccessibleCalendars(t *testing.T, s *Store, pool *sql.DB, userID int
 
 // calendarAccessString leads with the listing's sort key so ties group on it.
 func calendarAccessString(c CalendarAccess, components string) string {
-	return fmt.Sprintf("%t\x00%s|id=%d user=%d slug=%s desc=%s lang=%s tz=%s color=%s components=%s ctag=%d created=%s updated=%s owner=%s editor=%t resolved=%t privileges=%+v",
-		c.Shared, c.Name, c.ID, c.UserID, stringPointer(c.Slug), stringPointer(c.Description), stringPointer(c.DescriptionLang), stringPointer(c.Timezone), stringPointer(c.Color),
+	return fmt.Sprintf("%t\x00%s|id=%d user=%d namelang=%s slug=%s desc=%s lang=%s tz=%s color=%s components=%s ctag=%d created=%s updated=%s owner=%s editor=%t resolved=%t privileges=%+v",
+		c.Shared, c.Name, c.ID, c.UserID, stringPointer(c.NameLang), stringPointer(c.Slug), stringPointer(c.Description), stringPointer(c.DescriptionLang), stringPointer(c.Timezone), stringPointer(c.Color),
 		components, c.CTag, c.CreatedAt.UTC().Format(time.RFC3339Nano), c.UpdatedAt.UTC().Format(time.RFC3339Nano), c.OwnerEmail, c.Editor, c.PrivilegesResolved, c.Privileges)
 }
 

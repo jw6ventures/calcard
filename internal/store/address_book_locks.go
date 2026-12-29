@@ -54,7 +54,7 @@ func (s *Store) CreateAddressBookAndState(ctx context.Context, book AddressBook,
 	if err := requestURIMappedTx(ctx, tx, book.UserID, book.Name); err != nil {
 		return nil, err
 	}
-	created, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, book.UserID, book.Name, book.DisplayName, book.Description).Scan)
+	created, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, book.UserID, book.Name, book.DisplayName, book.DisplayNameLang, book.Description, book.DescriptionLang).Scan)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,8 @@ func (s *Store) createAddressBookFallback(ctx context.Context, book AddressBook,
 
 // SetAddressBookDisplayNameAndState sets the display name of userID's address
 // book, as the UI renames one: the label it is shown by and its
-// DAV:displayname. The book keeps its name, the URL segment CardDAV clients
+// DAV:displayname. A new display name has no language, so that of the one it
+// replaces is cleared. The book keeps its name, the URL segment CardDAV clients
 // reach it at. The write is refused with ErrLockConflict, in the transaction
 // that makes it, when lockPreconditions fail, as a PROPPATCH of the display
 // name is.
@@ -127,7 +128,11 @@ func (s *Store) SetAddressBookDisplayNameAndState(ctx context.Context, userID, a
 		if book == nil || book.UserID != userID {
 			return ErrNotFound
 		}
-		return s.AddressBooks.UpdateProperties(ctx, addressBookID, &displayName, book.Description)
+		props := book.Properties()
+		if !sameOptionalText(props.DisplayName, &displayName) {
+			props.DisplayName, props.DisplayNameLang = &displayName, nil
+		}
+		return s.AddressBooks.UpdateProperties(ctx, addressBookID, props)
 	}
 	tx, err := s.BeginTx(ctx, pathLockedTxOptions())
 	if err != nil {
@@ -137,7 +142,7 @@ func (s *Store) SetAddressBookDisplayNameAndState(ctx context.Context, userID, a
 	if err := validateLockPreconditionsTx(ctx, tx, lockPreconditions, addressBookCollectionLockPath(addressBookID)); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE address_books SET display_name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`, displayName, addressBookID, userID)
+	result, err := tx.ExecContext(ctx, `UPDATE address_books SET display_name=$1, display_name_lang=CASE WHEN display_name=$1 THEN display_name_lang END, updated_at=NOW() WHERE id=$2 AND user_id=$3`, displayName, addressBookID, userID)
 	if err != nil {
 		return err
 	}

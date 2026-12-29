@@ -38,11 +38,13 @@ type expandedXMLPropertyItem struct {
 }
 
 type expandedXMLPropertyValue struct {
+	// lang is the xml:lang of the property element the items stood in.
+	lang  string
 	items []expandedXMLPropertyItem
 }
 
 func (v expandedXMLPropertyValue) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
-	if err := enc.EncodeToken(start); err != nil {
+	if err := enc.EncodeToken(withLangAttr(start, v.lang)); err != nil {
 		return err
 	}
 	for _, item := range v.items {
@@ -472,17 +474,18 @@ func (h *DavServer) expandXMLPropertyValue(ctx context.Context, r *http.Request,
 		return expandedXMLPropertyValue{}, false, err
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(encoded))
+	var value expandedXMLPropertyValue
 	for {
 		token, err := decoder.Token()
 		if err != nil {
 			return expandedXMLPropertyValue{}, false, err
 		}
-		if _, ok := token.(xml.StartElement); ok {
+		if start, ok := token.(xml.StartElement); ok {
+			value.lang = inScopeLang(start, "")
 			break
 		}
 	}
 
-	var value expandedXMLPropertyValue
 	expanded := false
 	// A value may hold elements of the property's own name, so the property
 	// ends at the end tag met with no element of its value still open.

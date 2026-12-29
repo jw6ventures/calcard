@@ -52,8 +52,8 @@ func TestFilterPropfindThreeStatePresence(t *testing.T) {
 			name: "displayname", href: "/dav/calendars/1/", rtype: calType, element: "d:displayname",
 			sel:              propertySelection{DisplayName: &struct{}{}},
 			absent:           func(p *prop) { p.DisplayName = nil },
-			empty:            func(p *prop) { p.DisplayName = stringPtr("") },
-			nonEmpty:         func(p *prop) { p.DisplayName = stringPtr("Work") },
+			empty:            func(p *prop) { p.DisplayName = langStringPtr("", nil) },
+			nonEmpty:         func(p *prop) { p.DisplayName = langStringPtr("Work", nil) },
 			nonEmptyContains: "<d:displayname>Work</d:displayname>",
 		},
 		{
@@ -84,8 +84,8 @@ func TestFilterPropfindThreeStatePresence(t *testing.T) {
 			name: "addressbook-description", href: "/dav/addressbooks/1/", rtype: bookType, element: "card:addressbook-description",
 			sel:              propertySelection{AddressBookDesc: &struct{}{}},
 			absent:           func(p *prop) { p.AddressBookDesc = nil },
-			empty:            func(p *prop) { p.AddressBookDesc = stringPtr("") },
-			nonEmpty:         func(p *prop) { p.AddressBookDesc = stringPtr("Team contacts") },
+			empty:            func(p *prop) { p.AddressBookDesc = langStringPtr("", nil) },
+			nonEmpty:         func(p *prop) { p.AddressBookDesc = langStringPtr("Team contacts", nil) },
 			nonEmptyContains: "<card:addressbook-description>Team contacts</card:addressbook-description>",
 		},
 	}
@@ -213,14 +213,14 @@ func TestStatusOKPropDisplayNamePresence(t *testing.T) {
 	if dn := statusOKProp("", rtype).Prop.DisplayName; dn != nil {
 		t.Fatalf("statusOKProp: empty name must leave DisplayName nil, got %q", *dn)
 	}
-	if dn := statusOKProp("Work", rtype).Prop.DisplayName; dn == nil || *dn != "Work" {
+	if dn := statusOKProp("Work", rtype).Prop.DisplayName; dn == nil || dn.Value != "Work" {
 		t.Fatalf("statusOKProp: expected DisplayName \"Work\", got %#v", dn)
 	}
 
 	if dn := statusOKPropWithExtras("", rtype, "/dav/principals/1/", true, false).Prop.DisplayName; dn != nil {
 		t.Fatalf("statusOKPropWithExtras: empty name must leave DisplayName nil, got %q", *dn)
 	}
-	if dn := statusOKPropWithExtras("Work", rtype, "/dav/principals/1/", true, false).Prop.DisplayName; dn == nil || *dn != "Work" {
+	if dn := statusOKPropWithExtras("Work", rtype, "/dav/principals/1/", true, false).Prop.DisplayName; dn == nil || dn.Value != "Work" {
 		t.Fatalf("statusOKPropWithExtras: expected DisplayName \"Work\", got %#v", dn)
 	}
 }
@@ -294,7 +294,7 @@ func TestPrincipalResponseDisplayNameNonEmpty(t *testing.T) {
 	}
 	resp := principalResponse("/dav/principals/7/", user, user)
 	dn := resp.Propstat[0].Prop.DisplayName
-	if dn == nil || strings.TrimSpace(*dn) == "" {
+	if dn == nil || strings.TrimSpace(dn.Value) == "" {
 		t.Fatalf("expected principal response to carry a non-empty displayname, got %#v", dn)
 	}
 }

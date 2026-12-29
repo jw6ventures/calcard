@@ -270,7 +270,7 @@ func sharedCalendarCandidateIDsExpr(userParam string) string {
 }
 
 func (r *calendarRepo) ListByUser(ctx context.Context, userID int64) ([]Calendar, error) {
-	const q = `SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE user_id=$1 ORDER BY created_at`
+	const q = `SELECT id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE user_id=$1 ORDER BY created_at`
 	defer observeDB(ctx, "calendars.list_by_user")()
 	rows, err := r.pool.QueryContext(ctx, q, userID)
 	if err != nil {
@@ -281,11 +281,12 @@ func (r *calendarRepo) ListByUser(ctx context.Context, userID int64) ([]Calendar
 	var result []Calendar
 	for rows.Next() {
 		var c Calendar
-		var slug, description, descriptionLang, timezone, color sql.NullString
+		var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 		var components pq.StringArray
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
+		c.NameLang = nullableString(nameLang)
 		c.Slug = nullableString(slug)
 		c.Description = nullableString(description)
 		c.DescriptionLang = nullableString(descriptionLang)
@@ -298,17 +299,18 @@ func (r *calendarRepo) ListByUser(ctx context.Context, userID int64) ([]Calendar
 }
 
 func (r *calendarRepo) GetByID(ctx context.Context, id int64) (*Calendar, error) {
-	const q = `SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1`
+	const q = `SELECT id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1`
 	defer observeDB(ctx, "calendars.get_by_id")()
 	var c Calendar
-	var slug, description, descriptionLang, timezone, color sql.NullString
+	var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 	var components pq.StringArray
-	if err := r.pool.QueryRowContext(ctx, q, id).Scan(&c.ID, &c.UserID, &c.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := r.pool.QueryRowContext(ctx, q, id).Scan(&c.ID, &c.UserID, &c.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	c.NameLang = nullableString(nameLang)
 	c.Slug = nullableString(slug)
 	c.Description = nullableString(description)
 	c.DescriptionLang = nullableString(descriptionLang)
@@ -319,7 +321,7 @@ func (r *calendarRepo) GetByID(ctx context.Context, id int64) (*Calendar, error)
 }
 
 var listAccessibleCalendarsQuery = `
-SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
+SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
        u.primary_email as owner_email,
        CASE WHEN c.user_id = $1 THEN FALSE ELSE TRUE END as shared,
        CASE WHEN c.user_id = $1 THEN TRUE ELSE ` + calendarACLBooleanExpr("$1", "read", "all") + ` END as can_read,
@@ -358,14 +360,15 @@ func (r *calendarRepo) ListAccessible(ctx context.Context, userID int64) ([]Cale
 	var result []CalendarAccess
 	for rows.Next() {
 		var c CalendarAccess
-		var slug, description, descriptionLang, timezone, color sql.NullString
+		var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 		var components pq.StringArray
 		if err := rows.Scan(
-			&c.ID, &c.UserID, &c.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt, &c.OwnerEmail, &c.Shared,
+			&c.ID, &c.UserID, &c.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt, &c.OwnerEmail, &c.Shared,
 			&c.Privileges.Read, &c.Privileges.ReadFreeBusy, &c.Privileges.Write, &c.Privileges.WriteContent, &c.Privileges.WriteProperties, &c.Privileges.Bind, &c.Privileges.Unbind,
 		); err != nil {
 			return nil, err
 		}
+		c.NameLang = nullableString(nameLang)
 		c.Slug = nullableString(slug)
 		c.Description = nullableString(description)
 		c.DescriptionLang = nullableString(descriptionLang)
@@ -382,7 +385,7 @@ func (r *calendarRepo) ListAccessible(ctx context.Context, userID int64) ([]Cale
 
 func (r *calendarRepo) GetAccessible(ctx context.Context, calendarID, userID int64) (*CalendarAccess, error) {
 	q := `
-SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
+SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,
        u.primary_email as owner_email,
        CASE WHEN c.user_id = $2 THEN FALSE ELSE TRUE END as shared,
        CASE WHEN c.user_id = $2 THEN TRUE ELSE ` + calendarACLBooleanExpr("$2", "read", "all") + ` END as can_read,
@@ -406,10 +409,10 @@ WHERE c.id = $1
 `
 	defer observeDB(ctx, "calendars.get_accessible")()
 	var c CalendarAccess
-	var slug, description, descriptionLang, timezone, color sql.NullString
+	var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 	var components pq.StringArray
 	if err := r.pool.QueryRowContext(ctx, q, calendarID, userID).Scan(
-		&c.ID, &c.UserID, &c.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt, &c.OwnerEmail, &c.Shared,
+		&c.ID, &c.UserID, &c.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &c.CTag, &c.CreatedAt, &c.UpdatedAt, &c.OwnerEmail, &c.Shared,
 		&c.Privileges.Read, &c.Privileges.ReadFreeBusy, &c.Privileges.Write, &c.Privileges.WriteContent, &c.Privileges.WriteProperties, &c.Privileges.Bind, &c.Privileges.Unbind,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -417,6 +420,7 @@ WHERE c.id = $1
 		}
 		return nil, err
 	}
+	c.NameLang = nullableString(nameLang)
 	c.Slug = nullableString(slug)
 	c.Description = nullableString(description)
 	c.DescriptionLang = nullableString(descriptionLang)
@@ -429,7 +433,7 @@ WHERE c.id = $1
 	return &c, nil
 }
 
-const createCalendarQuery = `INSERT INTO calendars (user_id, name, slug, description, description_lang, timezone, color, supported_components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at`
+const createCalendarQuery = `INSERT INTO calendars (user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at`
 
 func (r *calendarRepo) Create(ctx context.Context, cal Calendar) (*Calendar, error) {
 	if err := inReadSnapshot(ctx); err != nil {
@@ -455,16 +459,17 @@ func (r *calendarRepo) Create(ctx context.Context, cal Calendar) (*Calendar, err
 }
 
 func createCalendarTx(ctx context.Context, tx queryExecContext, cal Calendar) (*Calendar, error) {
-	row := tx.QueryRowContext(ctx, createCalendarQuery, cal.UserID, cal.Name, cal.Slug, cal.Description, cal.DescriptionLang, cal.Timezone, cal.Color, nullableStringArray(cal.SupportedComponents))
+	row := tx.QueryRowContext(ctx, createCalendarQuery, cal.UserID, cal.Name, cal.NameLang, cal.Slug, cal.Description, cal.DescriptionLang, cal.Timezone, cal.Color, nullableStringArray(cal.SupportedComponents))
 	var created Calendar
-	var slug, description, descriptionLang, timezone, color sql.NullString
+	var nameLang, slug, description, descriptionLang, timezone, color sql.NullString
 	var components pq.StringArray
-	if err := row.Scan(&created.ID, &created.UserID, &created.Name, &slug, &description, &descriptionLang, &timezone, &color, &components, &created.CTag, &created.CreatedAt, &created.UpdatedAt); err != nil {
+	if err := row.Scan(&created.ID, &created.UserID, &created.Name, &nameLang, &slug, &description, &descriptionLang, &timezone, &color, &components, &created.CTag, &created.CreatedAt, &created.UpdatedAt); err != nil {
 		if isCalendarSlugConflict(err) {
 			return nil, ErrConflict
 		}
 		return nil, err
 	}
+	created.NameLang = nullableString(nameLang)
 	created.Slug = nullableString(slug)
 	created.Description = nullableString(description)
 	created.DescriptionLang = nullableString(descriptionLang)
@@ -474,20 +479,25 @@ func createCalendarTx(ctx context.Context, tx queryExecContext, cal Calendar) (*
 	return &created, nil
 }
 
+// keepUnchangedNameLang keeps the language of a calendar's name in an UPDATE
+// that sets the name to $1 and knows no language for it, unless the name
+// changes: a language belongs to the value it was set with.
+const keepUnchangedNameLang = `name_lang=CASE WHEN name=$1 THEN name_lang END`
+
 func (r *calendarRepo) Update(ctx context.Context, userID, id int64, name string, description, timezone, color *string) error {
-	const q = `UPDATE calendars SET name=$1, description=$2, timezone=$3, color=$4, updated_at=NOW() WHERE id=$5 AND user_id=$6`
+	const q = `UPDATE calendars SET name=$1, ` + keepUnchangedNameLang + `, description=$2, timezone=$3, color=$4, updated_at=NOW() WHERE id=$5 AND user_id=$6`
 	defer observeDB(ctx, "calendars.update")()
 	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), name, q, name, description, timezone, color, id, userID)
 }
 
 func (r *calendarRepo) UpdateProperties(ctx context.Context, id int64, props CalendarProperties) error {
-	const q = `UPDATE calendars SET name=$1, description=$2, description_lang=$3, timezone=$4, color=$5, updated_at=NOW() WHERE id=$6`
+	const q = `UPDATE calendars SET name=$1, name_lang=$2, description=$3, description_lang=$4, timezone=$5, color=$6, updated_at=NOW() WHERE id=$7`
 	defer observeDB(ctx, "calendars.update_properties")()
-	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), props.Name, q, props.Name, props.Description, props.DescriptionLang, props.Timezone, props.Color, id)
+	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), props.Name, q, props.Name, props.NameLang, props.Description, props.DescriptionLang, props.Timezone, props.Color, id)
 }
 
 func (r *calendarRepo) Rename(ctx context.Context, userID, id int64, name string) error {
-	const q = `UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`
+	const q = `UPDATE calendars SET name=$1, ` + keepUnchangedNameLang + `, updated_at=NOW() WHERE id=$2 AND user_id=$3`
 	defer observeDB(ctx, "calendars.rename")()
 	return renameCalendar(ctx, r.pool, calendarCollectionLockPath(id), name, q, name, id, userID)
 }
@@ -1217,17 +1227,19 @@ func isEventIdentityConflict(err error) bool {
 }
 
 // addressBookColumns are the columns scanAddressBook reads, in its order.
-const addressBookColumns = `id, user_id, name, display_name, description, ctag, created_at, updated_at`
+const addressBookColumns = `id, user_id, name, display_name, display_name_lang, description, description_lang, ctag, created_at, updated_at`
 
 // scanAddressBook reads one row of addressBookColumns through scan.
 func scanAddressBook(scan func(dest ...any) error) (AddressBook, error) {
 	var book AddressBook
-	var displayName, description sql.NullString
-	if err := scan(&book.ID, &book.UserID, &book.Name, &displayName, &description, &book.CTag, &book.CreatedAt, &book.UpdatedAt); err != nil {
+	var displayName, displayNameLang, description, descriptionLang sql.NullString
+	if err := scan(&book.ID, &book.UserID, &book.Name, &displayName, &displayNameLang, &description, &descriptionLang, &book.CTag, &book.CreatedAt, &book.UpdatedAt); err != nil {
 		return AddressBook{}, err
 	}
 	book.DisplayName = nullableString(displayName)
+	book.DisplayNameLang = nullableString(displayNameLang)
 	book.Description = nullableString(description)
+	book.DescriptionLang = nullableString(descriptionLang)
 	return book, nil
 }
 
@@ -1253,7 +1265,7 @@ func (r *addressBookRepo) ListByUser(ctx context.Context, userID int64) ([]Addre
 
 func (r *addressBookRepo) ListAccessible(ctx context.Context, userID int64) ([]AddressBook, error) {
 	q := `
-SELECT b.id, b.user_id, b.name, b.display_name, b.description, b.ctag, b.created_at, b.updated_at
+SELECT b.id, b.user_id, b.name, b.display_name, b.display_name_lang, b.description, b.description_lang, b.ctag, b.created_at, b.updated_at
 FROM address_books b
 WHERE b.id IN (
           SELECT owned.id FROM address_books owned WHERE owned.user_id = $1
@@ -1315,7 +1327,7 @@ func (r *addressBookRepo) GetByID(ctx context.Context, id int64) (*AddressBook, 
 	return &book, nil
 }
 
-const createAddressBookQuery = `INSERT INTO address_books (user_id, name, display_name, description) VALUES ($1, $2, $3, $4) RETURNING ` + addressBookColumns
+const createAddressBookQuery = `INSERT INTO address_books (user_id, name, display_name, display_name_lang, description, description_lang) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ` + addressBookColumns
 
 func (r *addressBookRepo) Create(ctx context.Context, book AddressBook) (*AddressBook, error) {
 	if err := inReadSnapshot(ctx); err != nil {
@@ -1330,7 +1342,7 @@ func (r *addressBookRepo) Create(ctx context.Context, book AddressBook) (*Addres
 	if err := lockAddressBookCreationTx(ctx, tx, book.UserID); err != nil {
 		return nil, err
 	}
-	created, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, book.UserID, book.Name, book.DisplayName, book.Description).Scan)
+	created, err := scanCreatedAddressBook(tx.QueryRowContext(ctx, createAddressBookQuery, book.UserID, book.Name, book.DisplayName, book.DisplayNameLang, book.Description, book.DescriptionLang).Scan)
 	if err != nil {
 		return nil, err
 	}
@@ -1368,12 +1380,12 @@ func scanCreatedAddressBook(scan func(dest ...any) error) (*AddressBook, error) 
 	return &created, nil
 }
 
-// UpdateProperties sets the book's display name and description, as a
-// PROPPATCH does; the book keeps its name and so its URL.
-func (r *addressBookRepo) UpdateProperties(ctx context.Context, id int64, displayName, description *string) error {
-	const q = `UPDATE address_books SET display_name=$1, description=$2, updated_at=NOW() WHERE id=$3`
+// UpdateProperties sets the book's display name and description, with their
+// languages, as a PROPPATCH does; the book keeps its name and so its URL.
+func (r *addressBookRepo) UpdateProperties(ctx context.Context, id int64, props AddressBookProperties) error {
+	const q = `UPDATE address_books SET display_name=$1, display_name_lang=$2, description=$3, description_lang=$4, updated_at=NOW() WHERE id=$5`
 	defer observeDB(ctx, "address_books.update_properties")()
-	res, err := r.pool.ExecContext(ctx, q, displayName, description, id)
+	res, err := r.pool.ExecContext(ctx, q, props.DisplayName, props.DisplayNameLang, props.Description, props.DescriptionLang, id)
 	if err != nil {
 		return err
 	}

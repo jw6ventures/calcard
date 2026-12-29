@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+
+	"github.com/jw6ventures/calcard/internal/store"
 )
 
 // errMkcolBodyType is a MKCOL body whose root element is not DAV:mkcol. RFC
@@ -47,13 +49,6 @@ func (r *mkcolRequest) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) er
 	})
 }
 
-// mkcolProperties is what an extended MKCOL sets on the address book it
-// creates.
-type mkcolProperties struct {
-	displayName *string
-	description *string
-}
-
 // mkcolRefusals are the properties of an extended MKCOL body the server cannot
 // set, by the condition their DAV:propstat names.
 type mkcolRefusals struct {
@@ -76,17 +71,20 @@ func (r mkcolRefusals) names() []xml.Name {
 // segment, and the display name is stored apart. A body setting a property
 // the server cannot set is refused whole, and nothing is created (RFC 5689
 // §3).
-func (h *DavServer) readMkcolRequest(w http.ResponseWriter, r *http.Request) (mkcolProperties, bool) {
+func (h *DavServer) readMkcolRequest(w http.ResponseWriter, r *http.Request) (store.AddressBookProperties, bool) {
 	if r.Body == nil || r.Body == http.NoBody {
-		return mkcolProperties{}, true
+		return store.AddressBookProperties{}, true
 	}
 	body, err := readDAVBody(w, r, maxDAVBodyBytes)
 	if err != nil {
 		writeBodyReadError(w, err)
-		return mkcolProperties{}, false
+		return store.AddressBookProperties{}, false
 	}
 	if len(body) == 0 {
-		return mkcolProperties{}, true
+		return store.AddressBookProperties{}, true
+	}
+	if h.refusePropertyUpdatePastLimit(w, r, body) {
+		return store.AddressBookProperties{}, false
 	}
 	var request mkcolRequest
 	if err := safeUnmarshalXMLContext(r.Context(), body, &request); err != nil {
@@ -95,20 +93,20 @@ func (h *DavServer) readMkcolRequest(w http.ResponseWriter, r *http.Request) (mk
 		} else {
 			h.writePropertyBodyError(w, r, err, "invalid MKCOL body")
 		}
-		return mkcolProperties{}, false
+		return store.AddressBookProperties{}, false
 	}
 	properties, refused := applyMkcolProperties(request.Properties)
 	if len(refused.names()) != 0 {
 		h.writeMkcolRefused(w, request.Properties, refused)
-		return mkcolProperties{}, false
+		return store.AddressBookProperties{}, false
 	}
 	return properties, true
 }
 
 // applyMkcolProperties applies the body's properties in document order,
 // collecting those an address book cannot be created with.
-func applyMkcolProperties(requested []proppatchProperty) (mkcolProperties, mkcolRefusals) {
-	var properties mkcolProperties
+func applyMkcolProperties(requested []proppatchProperty) (store.AddressBookProperties, mkcolRefusals) {
+	var properties store.AddressBookProperties
 	var refused mkcolRefusals
 	for _, property := range requested {
 		switch property.Name {
@@ -119,17 +117,19 @@ func applyMkcolProperties(requested []proppatchProperty) (mkcolProperties, mkcol
 		case davQName("displayname"):
 			// A display name that is empty or white space names nothing a
 			// client could show, as a PROPPATCH of one is refused.
-			if property.HasElement || property.Text == "" {
+			if property.HasElement || property.Text == "" || !validLanguageTag(property.Lang) {
 				refused.other = append(refused.other, property.Name)
 				continue
 			}
-			properties.displayName = stringPtr(property.Text)
+			properties.DisplayName = stringPtr(property.Text)
+			properties.DisplayNameLang = patchedLang(property, false)
 		case cardDAVQName("addressbook-description"):
-			if property.HasElement {
+			if property.HasElement || !validLanguageTag(property.Lang) {
 				refused.other = append(refused.other, property.Name)
 				continue
 			}
-			properties.description = stringPtr(property.Text)
+			properties.Description = stringPtr(property.Text)
+			properties.DescriptionLang = patchedLang(property, false)
 		default:
 			if _, protected := protectedLiveProperties[property.Name]; protected {
 				if _, settable := settableLiveProperties[property.Name]; !settable {

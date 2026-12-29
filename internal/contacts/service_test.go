@@ -38,10 +38,12 @@ func (f *fakeAB) ListByUser(_ context.Context, userID int64) ([]store.AddressBoo
 func (f *fakeAB) Create(context.Context, store.AddressBook) (*store.AddressBook, error) {
 	return nil, nil
 }
-func (f *fakeAB) Update(context.Context, int64, int64, string, *string) error     { return nil }
-func (f *fakeAB) UpdateProperties(context.Context, int64, *string, *string) error { return nil }
-func (f *fakeAB) Rename(context.Context, int64, int64, string) error              { return nil }
-func (f *fakeAB) Delete(context.Context, int64, int64) error                      { return nil }
+func (f *fakeAB) Update(context.Context, int64, int64, string, *string) error { return nil }
+func (f *fakeAB) UpdateProperties(context.Context, int64, store.AddressBookProperties) error {
+	return nil
+}
+func (f *fakeAB) Rename(context.Context, int64, int64, string) error { return nil }
+func (f *fakeAB) Delete(context.Context, int64, int64) error         { return nil }
 
 type fakeContacts struct{ items map[string]store.Contact } // key bookID:uid
 
@@ -95,7 +97,7 @@ func pageFakeDeadProperties(properties []store.DeadProperty, names []store.QName
 			continue
 		}
 		if namesOnly {
-			property.InnerXML = ""
+			property.InnerXML, property.Lang = "", ""
 		}
 		size := store.DeadPropertyReadSize(property)
 		if len(page.Properties) == store.DeadPropertyPageRows || (maxBytes > 0 && total+size > maxBytes) {

@@ -175,10 +175,10 @@ func TestCalendarRepoCreateAndOwnerScopedMutations(t *testing.T) {
 
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{collectionSegmentLockPath(CollectionKindCalendar, "Primary"): true})
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO calendars (user_id, name, slug, description, description_lang, timezone, color, supported_components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at`)).
-		WithArgs(int64(4), "Primary", nil, &description, nil, &timezone, &color, nil).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
-			AddRow(int64(10), int64(4), "Primary", nil, description, nil, timezone, color, nil, int64(3), now, now))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO calendars (user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at`)).
+		WithArgs(int64(4), "Primary", nil, nil, &description, nil, &timezone, &color, nil).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
+			AddRow(int64(10), int64(4), "Primary", nil, nil, description, nil, timezone, color, nil, int64(3), now, now))
 	mock.ExpectCommit()
 
 	created, err := repo.Create(context.Background(), Calendar{
@@ -196,7 +196,7 @@ func TestCalendarRepoCreateAndOwnerScopedMutations(t *testing.T) {
 	}
 
 	expectCalendarRenameLocks(mock, "/dav/calendars/10", "Renamed")
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, description=$2, timezone=$3, color=$4, updated_at=NOW() WHERE id=$5 AND user_id=$6`)).
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, name_lang=CASE WHEN name=$1 THEN name_lang END, description=$2, timezone=$3, color=$4, updated_at=NOW() WHERE id=$5 AND user_id=$6`)).
 		WithArgs("Renamed", &description, &timezone, &color, int64(10), int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -205,7 +205,7 @@ func TestCalendarRepoCreateAndOwnerScopedMutations(t *testing.T) {
 	}
 
 	expectCalendarRenameLocks(mock, "/dav/calendars/99", "Renamed Again")
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, updated_at=NOW() WHERE id=$2 AND user_id=$3`)).
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE calendars SET name=$1, name_lang=CASE WHEN name=$1 THEN name_lang END, updated_at=NOW() WHERE id=$2 AND user_id=$3`)).
 		WithArgs("Renamed Again", int64(99), int64(4)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
@@ -254,7 +254,7 @@ func TestCalendarRepoAccessQueriesReturnNilWhenMissing(t *testing.T) {
 
 	repo := &calendarRepo{pool: dbPool{db: db}}
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, name_lang, slug, description, description_lang, timezone, color, supported_components, ctag, created_at, updated_at FROM calendars WHERE id=$1`)).
 		WithArgs(int64(404)).
 		WillReturnError(sql.ErrNoRows)
 	got, err := repo.GetByID(context.Background(), 404)
@@ -266,7 +266,7 @@ func TestCalendarRepoAccessQueriesReturnNilWhenMissing(t *testing.T) {
 	}
 
 	mock.ExpectQuery(`(?s)`+
-		regexp.QuoteMeta(`SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,`)+
+		regexp.QuoteMeta(`SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,`)+
 		`.*acl_entries.*`+
 		regexp.QuoteMeta(`FROM calendars c`)+
 		`.*`+
@@ -296,11 +296,11 @@ func TestCalendarAccessibleReposUseACLs(t *testing.T) {
 	calendarRepo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*acl_entries.*ORDER BY shared, name`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*acl_entries.*ORDER BY shared, name`).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(1), int64(4), "Owned", nil, nil, nil, nil, nil, nil, int64(1), now, now, "owner@example.com", false, true, true, true, true, true, true, true).
-			AddRow(int64(2), int64(9), "Shared", "shared", "Desc", nil, "UTC", "#123456", nil, int64(3), now, now, "other@example.com", true, true, false, false, false, false, true, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(1), int64(4), "Owned", nil, nil, nil, nil, nil, nil, nil, int64(1), now, now, "owner@example.com", false, true, true, true, true, true, true, true).
+			AddRow(int64(2), int64(9), "Shared", nil, "shared", "Desc", nil, "UTC", "#123456", nil, int64(3), now, now, "other@example.com", true, true, false, false, false, false, true, false))
 
 	accessible, err := calendarRepo.ListAccessible(context.Background(), 4)
 	if err != nil {
@@ -350,10 +350,10 @@ func TestCalendarAccessibleReposIncludeReadFreeBusyOnlyCalendars(t *testing.T) {
 	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id IN \(\s*SELECT owned.id FROM calendars owned WHERE owned.user_id = \$1.*read-free-busy.*ORDER BY shared, name`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id IN \(\s*SELECT owned.id FROM calendars owned WHERE owned.user_id = \$1.*read-free-busy.*ORDER BY shared, name`).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(7), int64(9), "Busy Only", nil, nil, nil, nil, nil, nil, int64(5), now, now, "owner@example.com", true, false, true, false, false, false, false, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(7), int64(9), "Busy Only", nil, nil, nil, nil, nil, nil, nil, int64(5), now, now, "owner@example.com", true, false, true, false, false, false, false, false))
 
 	accessible, err := repo.ListAccessible(context.Background(), 4)
 	if err != nil {
@@ -372,10 +372,10 @@ func TestCalendarAccessibleReposIncludeReadFreeBusyOnlyCalendars(t *testing.T) {
 		t.Fatalf("ListAccessible() editor = true, want false")
 	}
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id = \$1.*read-free-busy.*`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id = \$1.*read-free-busy.*`).
 		WithArgs(int64(7), int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(7), int64(9), "Busy Only", nil, nil, nil, nil, nil, nil, int64(5), now, now, "owner@example.com", true, false, true, false, false, false, false, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(7), int64(9), "Busy Only", nil, nil, nil, nil, nil, nil, nil, int64(5), now, now, "owner@example.com", true, false, true, false, false, false, false, false))
 
 	got, err := repo.GetAccessible(context.Background(), 7, 4)
 	if err != nil {
@@ -406,10 +406,10 @@ func TestCalendarAccessibleReposIncludeBindOnlyCalendars(t *testing.T) {
 	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id IN \(\s*SELECT owned.id FROM calendars owned WHERE owned.user_id = \$1.*bind.*ORDER BY shared, name`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id IN \(\s*SELECT owned.id FROM calendars owned WHERE owned.user_id = \$1.*bind.*ORDER BY shared, name`).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(8), int64(9), "Inbox", nil, nil, nil, nil, nil, nil, int64(6), now, now, "owner@example.com", true, false, false, false, false, false, true, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(8), int64(9), "Inbox", nil, nil, nil, nil, nil, nil, nil, int64(6), now, now, "owner@example.com", true, false, false, false, false, false, true, false))
 
 	accessible, err := repo.ListAccessible(context.Background(), 4)
 	if err != nil {
@@ -428,10 +428,10 @@ func TestCalendarAccessibleReposIncludeBindOnlyCalendars(t *testing.T) {
 		t.Fatalf("ListAccessible() editor = true, want false")
 	}
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id = \$1.*bind.*`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id = \$1.*bind.*`).
 		WithArgs(int64(8), int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(8), int64(9), "Inbox", nil, nil, nil, nil, nil, nil, int64(6), now, now, "owner@example.com", true, false, false, false, false, false, true, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(8), int64(9), "Inbox", nil, nil, nil, nil, nil, nil, nil, int64(6), now, now, "owner@example.com", true, false, false, false, false, false, true, false))
 
 	got, err := repo.GetAccessible(context.Background(), 8, 4)
 	if err != nil {
@@ -462,10 +462,10 @@ func TestCalendarAccessibleReposIncludeObjectGrantedCalendars(t *testing.T) {
 	repo := &calendarRepo{pool: dbPool{db: db}}
 	now := time.Now().UTC()
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*JOIN events e.*e.object_acl_path = g0.resource_path\b.*ORDER BY shared, name`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*JOIN events e.*e.object_acl_path = g0.resource_path\b.*ORDER BY shared, name`).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(12), int64(9), "Object Shared", nil, nil, nil, nil, nil, nil, int64(7), now, now, "owner@example.com", true, false, false, false, false, false, false, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(12), int64(9), "Object Shared", nil, nil, nil, nil, nil, nil, nil, int64(7), now, now, "owner@example.com", true, false, false, false, false, false, false, false))
 
 	accessible, err := repo.ListAccessible(context.Background(), 4)
 	if err != nil {
@@ -478,10 +478,10 @@ func TestCalendarAccessibleReposIncludeObjectGrantedCalendars(t *testing.T) {
 		t.Fatalf("ListAccessible() privileges = %#v, want no collection privileges for object-only grant", accessible[0].Privileges)
 	}
 
-	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id = \$1.*JOIN events e.*e.object_acl_path = g0.resource_path\b`).
+	mock.ExpectQuery(`(?s)SELECT c.id, c.user_id, c.name, c.name_lang, c.slug, c.description, c.description_lang, c.timezone, c.color, c.supported_components, c.ctag, c.created_at, c.updated_at,.*FROM calendars c.*WHERE c.id = \$1.*JOIN events e.*e.object_acl_path = g0.resource_path\b`).
 		WithArgs(int64(12), int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
-			AddRow(int64(12), int64(9), "Object Shared", nil, nil, nil, nil, nil, nil, int64(7), now, now, "owner@example.com", true, false, false, false, false, false, false, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at", "owner_email", "shared", "can_read", "can_read_free_busy", "can_write", "can_write_content", "can_write_properties", "can_bind", "can_unbind"}).
+			AddRow(int64(12), int64(9), "Object Shared", nil, nil, nil, nil, nil, nil, nil, int64(7), now, now, "owner@example.com", true, false, false, false, false, false, false, false))
 
 	got, err := repo.GetAccessible(context.Background(), 12, 4)
 	if err != nil {
@@ -847,10 +847,10 @@ func TestEventAndAddressBookListQueries(t *testing.T) {
 		t.Fatalf("ListRecentByUser() direct grant = %#v", recent)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, display_name, description, ctag, created_at, updated_at FROM address_books WHERE user_id=$1 ORDER BY created_at`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, name, display_name, display_name_lang, description, description_lang, ctag, created_at, updated_at FROM address_books WHERE user_id=$1 ORDER BY created_at`)).
 		WithArgs(int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "description", "ctag", "created_at", "updated_at"}).
-			AddRow(int64(1), int64(4), "Contacts", nil, nil, int64(1), now, now))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "display_name_lang", "description", "description_lang", "ctag", "created_at", "updated_at"}).
+			AddRow(int64(1), int64(4), "Contacts", nil, nil, nil, nil, int64(1), now, now))
 	books, err := bookRepo.ListByUser(context.Background(), 4)
 	if err != nil {
 		t.Fatalf("ListByUser() error = %v", err)
@@ -1237,12 +1237,12 @@ func TestStoreCreateCalendarAndStateRunsInSingleTransaction(t *testing.T) {
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{collectionSegmentLockPath(CollectionKindCalendar, "Work"): true})
 	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
-		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
-			AddRow(int64(12), int64(4), "Work", nil, nil, nil, nil, nil, nil, int64(1), now, now))
+		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil, nil).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
+			AddRow(int64(12), int64(4), "Work", nil, nil, nil, nil, nil, nil, nil, int64(1), now, now))
 	expectDeadPropertyUsage(mock, "/dav/calendars/12", 0, 0)
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
-		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang)`)).
+		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep", "").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/calendars/12").
@@ -1292,7 +1292,7 @@ func TestStoreCreateCalendarAndStateMapsSlugConflict(t *testing.T) {
 		WithArgs(int64(4), "work").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
-		WithArgs(int64(4), "Work", &slug, nil, nil, nil, nil, nil).
+		WithArgs(int64(4), "Work", nil, &slug, nil, nil, nil, nil, nil).
 		WillReturnError(&pq.Error{Code: "23505", Constraint: "calendars_slug_ci_unique"})
 	mock.ExpectRollback()
 
@@ -1596,12 +1596,12 @@ func TestStoreCreateCalendarAndStateRollsBackDeadPropertiesWhenLockRebindFails(t
 	mock.ExpectBegin()
 	expectDAVPathLocks(mock, map[string]bool{collectionSegmentLockPath(CollectionKindCalendar, "Work"): true})
 	mock.ExpectQuery(regexp.QuoteMeta(createCalendarQuery)).
-		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
-			AddRow(int64(12), int64(4), "Work", nil, nil, nil, nil, nil, nil, int64(1), now, now))
+		WithArgs(int64(4), "Work", nil, nil, nil, nil, nil, nil, nil).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "name_lang", "slug", "description", "description_lang", "timezone", "color", "supported_components", "ctag", "created_at", "updated_at"}).
+			AddRow(int64(12), int64(4), "Work", nil, nil, nil, nil, nil, nil, nil, int64(1), now, now))
 	expectDeadPropertyUsage(mock, "/dav/calendars/12", 0, 0)
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml)`)).
-		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep").
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO dav_dead_properties (resource_path, namespace_uri, local_name, inner_xml, lang)`)).
+		WithArgs("/dav/calendars/12", "urn:example:custom", "note", "keep", "").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).
 		WithArgs("/dav/calendars/12").
@@ -2260,9 +2260,9 @@ func TestStoreCreateAddressBookAndStateRechecksLocksAndRebindsThem(t *testing.T)
 				now := time.Now()
 				mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM address_books WHERE user_id=$1 AND name=$2)`)).WithArgs(int64(1), "NewBook").
 					WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-				mock.ExpectQuery(regexp.QuoteMeta(createAddressBookQuery)).WithArgs(int64(1), "NewBook", nil, nil).
-					WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "description", "ctag", "created_at", "updated_at"}).
-						AddRow(int64(9), int64(1), "NewBook", nil, nil, int64(1), now, now))
+				mock.ExpectQuery(regexp.QuoteMeta(createAddressBookQuery)).WithArgs(int64(1), "NewBook", nil, nil, nil, nil).
+					WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "display_name", "display_name_lang", "description", "description_lang", "ctag", "created_at", "updated_at"}).
+						AddRow(int64(9), int64(1), "NewBook", nil, nil, nil, nil, int64(1), now, now))
 				mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM locks WHERE resource_path=$1 AND expires_at > clock_timestamp()`)).WithArgs("/dav/addressbooks/9").
 					WillReturnResult(sqlmock.NewResult(0, 0))
 				mock.ExpectExec(regexp.QuoteMeta(`UPDATE locks SET resource_path=$1 WHERE resource_path=$2 AND expires_at > clock_timestamp()`)).WithArgs("/dav/addressbooks/9", pendingPath).
@@ -3053,6 +3053,28 @@ func TestCalendarPropertyColumnsMigration(t *testing.T) {
 			t.Fatalf("ReadFile(%s) error = %v", path, err)
 		}
 		for _, want := range expected {
+			if !strings.Contains(string(contents), want) {
+				t.Errorf("%s is missing %q", path, want)
+			}
+		}
+	}
+}
+
+// The migration and the baseline schema both add the columns the languages of
+// property values are kept in, each nullable and without a default, so no
+// stored row is rewritten.
+func TestPropertyLanguageColumnsMigration(t *testing.T) {
+	for _, path := range []string{"../../migrations/v1.3.0.sql", "../../db.sql"} {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) error = %v", path, err)
+		}
+		for _, want := range []string{
+			"ALTER TABLE calendars ADD COLUMN IF NOT EXISTS name_lang TEXT;",
+			"ALTER TABLE address_books ADD COLUMN IF NOT EXISTS display_name_lang TEXT;",
+			"ALTER TABLE address_books ADD COLUMN IF NOT EXISTS description_lang TEXT;",
+			"ALTER TABLE dav_dead_properties ADD COLUMN IF NOT EXISTS lang TEXT;",
+		} {
 			if !strings.Contains(string(contents), want) {
 				t.Errorf("%s is missing %q", path, want)
 			}

@@ -263,7 +263,7 @@ func TestPostgres_PendingAddressBookLockRefusedOnceTheBookAppears(t *testing.T) 
 			}
 
 			holder, pid := f.hold(f.baseDB, pending)
-			f.exec(holder, createAddressBookQuery, f.userID, "Book", nil, nil)
+			f.exec(holder, createAddressBookQuery, f.userID, "Book", nil, nil, nil, nil)
 			err := f.whileHeld(holder, pid, nil, func() error {
 				_, err := s.CreateLockAndState(ctx, lock, nil, nil)
 				return err
@@ -594,7 +594,7 @@ func TestPostgres_DefaultAddressBookFindsOneCreatedWhileItWaits(t *testing.T) {
 	ctx := context.Background()
 	f := newLockStateFixture(t)
 	holder, pid := f.hold(f.baseDB, pendingAddressBookLockPathPrefix(f.userID)+"Contacts")
-	f.exec(holder, createAddressBookQuery, f.userID, "Contacts", nil, nil)
+	f.exec(holder, createAddressBookQuery, f.userID, "Contacts", nil, nil, nil, nil)
 	if err := f.whileHeld(holder, pid, nil, func() error { return f.base.ensureDefaultAddressBook(ctx, f.userID) }); err != nil {
 		t.Fatalf("ensureDefaultAddressBook() after a concurrent MKCOL of Contacts = %v, want nil", err)
 	}
@@ -1258,7 +1258,7 @@ func TestPostgres_WriteKeepingACollectionsNameTakesNoNamingLock(t *testing.T) {
 		}},
 		{name: "address book PROPPATCH", kind: CollectionKindAddressBook, write: func(ctx context.Context, f *lockStateFixture, id int64) error {
 			label := "Everyone"
-			return f.base.PatchAddressBookProperties(ctx, id, AddressBookPatchBase{}, &label, nil, addressBookCollectionLockPath(id), nil, nil, nil)
+			return f.base.PatchAddressBookProperties(ctx, id, AddressBookPatchBase{}, AddressBookProperties{DisplayName: &label}, addressBookCollectionLockPath(id), nil, nil, nil)
 		}},
 		{name: "address book display name set by the UI", kind: CollectionKindAddressBook, write: func(ctx context.Context, f *lockStateFixture, id int64) error {
 			return f.base.SetAddressBookDisplayNameAndState(ctx, f.userID, id, "Everyone", nil)

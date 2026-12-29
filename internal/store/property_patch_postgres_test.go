@@ -67,12 +67,12 @@ func TestPostgres_CollectionPropertyPatchFailsOverPropertyWritesOnly(t *testing.
 				if err != nil || book == nil {
 					f.t.Fatalf("read address book %d: %v", id, err)
 				}
-				return book.UpdatedAt, AddressBookPatchBase{DisplayName: book.DisplayName, Description: book.Description}
+				return book.UpdatedAt, AddressBookPatchBase{Properties: book.Properties()}
 			},
 			patch: func(f *lockStateFixture, id int64, base any, pin *time.Time, label string) error {
 				read := base.(AddressBookPatchBase)
 				read.UpdatedAt = pin
-				return f.base.PatchAddressBookProperties(ctx, id, read, &label, read.Description, addressBookCollectionLockPath(id), nil, nil, nil)
+				return f.base.PatchAddressBookProperties(ctx, id, read, AddressBookProperties{DisplayName: &label, Description: read.Properties.Description}, addressBookCollectionLockPath(id), nil, nil, nil)
 			},
 			member: func(f *lockStateFixture, id int64, name string) error {
 				_, err := f.base.Contacts.Upsert(ctx, Contact{AddressBookID: id, UID: name, ResourceName: name, RawVCard: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + name + "\r\nFN:" + name + "\r\nEND:VCARD\r\n", ETag: "etag-" + name})

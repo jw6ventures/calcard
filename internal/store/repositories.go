@@ -86,7 +86,7 @@ type AddressBookRepository interface {
 	ListByUser(ctx context.Context, userID int64) ([]AddressBook, error)
 	ListAccessible(ctx context.Context, userID int64) ([]AddressBook, error)
 	Create(ctx context.Context, book AddressBook) (*AddressBook, error)
-	UpdateProperties(ctx context.Context, id int64, displayName, description *string) error
+	UpdateProperties(ctx context.Context, id int64, props AddressBookProperties) error
 	Delete(ctx context.Context, userID, id int64) error
 }
 

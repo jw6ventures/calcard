@@ -22,7 +22,7 @@ func TestPostgres_AddressBookDisplayNameIsStoredApartFromItsName(t *testing.T) {
 		t.Fatalf("created = %q labelled %q, want 3f0e9c1a labelled Family", created.Name, created.Label())
 	}
 	friends := "Friends"
-	if err := f.base.PatchAddressBookProperties(ctx, created.ID, AddressBookPatchBase{DisplayName: created.DisplayName, Description: created.Description}, &friends, nil, addressBookCollectionLockPath(created.ID), nil, nil, nil); err != nil {
+	if err := f.base.PatchAddressBookProperties(ctx, created.ID, AddressBookPatchBase{Properties: created.Properties()}, AddressBookProperties{DisplayName: &friends}, addressBookCollectionLockPath(created.ID), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	book, err := f.base.AddressBooks.GetByID(ctx, created.ID)

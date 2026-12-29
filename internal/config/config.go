@@ -100,7 +100,9 @@ type Config struct {
 		// PROPFIND or REPORT may request through its DAV:prop selectors or, for
 		// DAV:expand-property, its DAV:property elements. Every name is answered
 		// in every DAV:response, so the list multiplies the work and the
-		// multistatus by the number of resources the request reaches.
+		// multistatus by the number of resources the request reaches. It also
+		// bounds the properties one PROPPATCH, MKCALENDAR or extended MKCOL may
+		// set or remove, counting a repeated name every time.
 		MaxRequestedProperties int
 		// MaxReportElementDepth bounds the nesting of the recursive REPORT
 		// grammar elements, CALDAV:comp-filter and the CALDAV:comp of

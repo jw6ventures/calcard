@@ -81,6 +81,9 @@ func (h *DavServer) proppatch(w http.ResponseWriter, r *http.Request) {
 		writeBodyReadError(w, err)
 		return
 	}
+	if h.refusePropertyUpdatePastLimit(w, r, body) {
+		return
+	}
 	var request proppatchRequest
 	if err := safeUnmarshalXMLContext(r.Context(), body, &request); err != nil {
 		h.writePropertyBodyError(w, r, err, "invalid PROPPATCH body")
@@ -373,6 +376,7 @@ func (h *DavServer) writeProppatchError(w http.ResponseWriter, cleanPath string,
 
 type calendarPatchState struct {
 	name            string
+	nameLang        *string
 	description     *string
 	descriptionLang *string
 	timezone        *string
@@ -382,18 +386,12 @@ type calendarPatchState struct {
 func (s calendarPatchState) properties() store.CalendarProperties {
 	return store.CalendarProperties{
 		Name:            s.name,
+		NameLang:        s.nameLang,
 		Description:     s.description,
 		DescriptionLang: s.descriptionLang,
 		Timezone:        s.timezone,
 		Color:           s.color,
 	}
-}
-
-// addressBookPatchState is what a PROPPATCH sets of an address book: its
-// display name, never its name, which is the URL segment it answers at.
-type addressBookPatchState struct {
-	displayName *string
-	description *string
 }
 
 type proppatchPreflight struct {
@@ -429,7 +427,7 @@ func (p *proppatchPreflight) recordProtected(property proppatchProperty) {
 // fails with before anything is written, or 0.
 func (p *proppatchPreflight) queueDead(property proppatchProperty, remove bool) int {
 	p.dead = append(p.dead, deadPropertyMutation(property, remove))
-	return deadPropertyNameStatus(property, remove)
+	return deadPropertyStatus(property, remove)
 }
 
 // recordUnsettable records a property that is not a settable live one:
@@ -548,7 +546,7 @@ func (h *DavServer) proppatchCalendar(r *http.Request, user *store.User, href st
 	}
 
 	cal := patch.cal
-	state := calendarPatchState{name: cal.Name, description: cal.Description, descriptionLang: cal.DescriptionLang, timezone: cal.Timezone, color: cal.Color}
+	state := calendarPatchState{name: cal.Name, nameLang: cal.NameLang, description: cal.Description, descriptionLang: cal.DescriptionLang, timezone: cal.Timezone, color: cal.Color}
 	preflight := preflightCalendarPatch(request, target.Resource, &state)
 	if len(preflight.failures) != 0 {
 		return failedProppatchResponse(href, preflight), nil
@@ -591,18 +589,17 @@ func applyCalendarLivePatch(state *calendarPatchState, kind string, property pro
 	}
 	switch kind {
 	case "displayname":
-		if remove || property.Text == "" {
+		if remove || property.Text == "" || !validLanguageTag(property.Lang) {
 			return http.StatusConflict
 		}
 		state.name = property.Text
+		state.nameLang = patchedLang(property, remove)
 	case "calendar-description":
-		state.description = optionalPatchedText(property.Text, remove)
-		// RFC 4918 §4.3: the xml:lang in force for the submitted value travels
-		// with it, so PROPFIND returns the property in the language it was set.
-		state.descriptionLang = nil
-		if !remove && property.Lang != "" {
-			state.descriptionLang = stringPtr(property.Lang)
+		if !remove && !validLanguageTag(property.Lang) {
+			return http.StatusConflict
 		}
+		state.description = optionalPatchedText(property.Text, remove)
+		state.descriptionLang = patchedLang(property, remove)
 	case "calendar-timezone":
 		if !remove && !validCalendarTimezone(property.Text) {
 			return http.StatusConflict
@@ -694,7 +691,7 @@ func (h *DavServer) proppatchAddressBook(r *http.Request, user *store.User, href
 		lockPreconditions = held.require(lockPreconditions)
 	}
 
-	state := addressBookPatchState{displayName: patch.book.DisplayName, description: patch.book.Description}
+	state := patch.book.Properties()
 	preflight := preflightAddressBookPatch(request, target.Resource, &state)
 	if len(preflight.failures) != 0 {
 		return failedProppatchResponse(href, preflight), nil
@@ -705,8 +702,8 @@ func (h *DavServer) proppatchAddressBook(r *http.Request, user *store.User, href
 		expected.ACL = patch.aclGuard
 		err = h.store.PatchObjectDeadProperties(ctx, store.CollectionKindAddressBook, patch.bookID, expected, patch.canonicalPath, preflight.dead, lockPreconditions)
 	} else {
-		base := store.AddressBookPatchBase{DisplayName: patch.book.DisplayName, Description: patch.book.Description, UpdatedAt: collectionStatePin(r, patch.book.UpdatedAt)}
-		err = h.store.PatchAddressBookProperties(ctx, patch.bookID, base, state.displayName, state.description, patch.canonicalPath, preflight.dead, lockPreconditions, patch.aclGuard)
+		base := store.AddressBookPatchBase{Properties: patch.book.Properties(), UpdatedAt: collectionStatePin(r, patch.book.UpdatedAt)}
+		err = h.store.PatchAddressBookProperties(ctx, patch.bookID, base, state, patch.canonicalPath, preflight.dead, lockPreconditions, patch.aclGuard)
 	}
 	return finishProppatch(ctx, href, preflight, err)
 }
@@ -723,7 +720,7 @@ func collectionStatePin(r *http.Request, updatedAt time.Time) *time.Time {
 	return &updatedAt
 }
 
-func preflightAddressBookPatch(request *proppatchRequest, object bool, state *addressBookPatchState) proppatchPreflight {
+func preflightAddressBookPatch(request *proppatchRequest, object bool, state *store.AddressBookProperties) proppatchPreflight {
 	var result proppatchPreflight
 	for _, instruction := range request.Instructions {
 		for _, property := range instruction.Properties {
@@ -744,24 +741,26 @@ func preflightAddressBookPatch(request *proppatchRequest, object bool, state *ad
 // applyAddressBookLivePatch applies a settable live property to an address
 // book's patch state and returns the status it fails with, or 0. A calendar
 // live property addressed to an address book is 403.
-func applyAddressBookLivePatch(state *addressBookPatchState, kind string, property proppatchProperty, remove bool) int {
+func applyAddressBookLivePatch(state *store.AddressBookProperties, kind string, property proppatchProperty, remove bool) int {
 	switch kind {
 	case "displayname":
 		// Removing the display name shows the book by its name, the URL
 		// segment it answers at, which it keeps.
 		switch {
 		case remove:
-			state.displayName = nil
-		case property.HasElement || strings.TrimSpace(property.Text) == "":
+			state.DisplayName = nil
+		case property.HasElement || strings.TrimSpace(property.Text) == "" || !validLanguageTag(property.Lang):
 			return http.StatusConflict
 		default:
-			state.displayName = stringPtr(property.Text)
+			state.DisplayName = stringPtr(property.Text)
 		}
+		state.DisplayNameLang = patchedLang(property, remove)
 	case "addressbook-description":
-		if property.HasElement {
+		if property.HasElement || !remove && !validLanguageTag(property.Lang) {
 			return http.StatusConflict
 		}
-		state.description = optionalPatchedText(property.Text, remove)
+		state.Description = optionalPatchedText(property.Text, remove)
+		state.DescriptionLang = patchedLang(property, remove)
 	default:
 		return http.StatusForbidden
 	}
@@ -775,23 +774,42 @@ func optionalPatchedText(value string, remove bool) *string {
 	return stringPtr(value)
 }
 
+// patchedLang is the language stored with the value property sets, nil for
+// none. RFC 4918 §4.3: the xml:lang in force for a submitted value travels with
+// it, so PROPFIND returns the property in the language it was set.
+func patchedLang(property proppatchProperty, remove bool) *string {
+	if remove || property.Lang == "" {
+		return nil
+	}
+	return stringPtr(property.Lang)
+}
+
 func deadPropertyMutation(property proppatchProperty, remove bool) store.DeadPropertyMutation {
-	return store.DeadPropertyMutation{
+	mutation := store.DeadPropertyMutation{
 		NamespaceURI: property.Name.Space,
 		LocalName:    property.Name.Local,
 		InnerXML:     property.InnerXML,
 		Remove:       remove,
 	}
+	if !remove {
+		mutation.Lang = property.Lang
+	}
+	return mutation
 }
 
-// deadPropertyNameStatus is the status setting property as a dead property
-// fails with before anything is written, or 0: RFC 4918 §9.2.1's 507
-// (Insufficient Storage) for a name longer than store.MaxDeadPropertyNameBytes,
-// which the server does not have the space to record. Removing such a
-// property never fails.
-func deadPropertyNameStatus(property proppatchProperty, remove bool) int {
-	if !remove && len(property.Name.Space)+len(property.Name.Local) > store.MaxDeadPropertyNameBytes {
+// deadPropertyStatus is the status setting property as a dead property fails
+// with before anything is written, or 0: RFC 4918 §9.2.1's 507 (Insufficient
+// Storage) for a name longer than store.MaxDeadPropertyNameBytes, which the
+// server does not have the space to record, and 409 (Conflict) for a value in
+// a malformed language. Removing a property never fails.
+func deadPropertyStatus(property proppatchProperty, remove bool) int {
+	switch {
+	case remove:
+		return 0
+	case len(property.Name.Space)+len(property.Name.Local) > store.MaxDeadPropertyNameBytes:
 		return http.StatusInsufficientStorage
+	case !validLanguageTag(property.Lang):
+		return http.StatusConflict
 	}
 	return 0
 }

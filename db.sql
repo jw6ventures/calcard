@@ -458,6 +458,15 @@ CREATE INDEX IF NOT EXISTS idx_contacts_object_acl_path
 ALTER TABLE calendars ADD COLUMN IF NOT EXISTS description_lang TEXT;
 ALTER TABLE calendars ADD COLUMN IF NOT EXISTS supported_components TEXT[];
 
+-- The xml:lang of the other property values a client can set, NULL meaning
+-- none, as description_lang above: a calendar's name and an address book's
+-- display name (DAV:displayname), an address book's description, and each dead
+-- property.
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS name_lang TEXT;
+ALTER TABLE address_books ADD COLUMN IF NOT EXISTS display_name_lang TEXT;
+ALTER TABLE address_books ADD COLUMN IF NOT EXISTS description_lang TEXT;
+ALTER TABLE dav_dead_properties ADD COLUMN IF NOT EXISTS lang TEXT;
+
 -- Commit-ordered sync stamps.
 --
 -- A sync token is its collection's updated_at, and sync-collection reports a

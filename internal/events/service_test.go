@@ -1304,7 +1304,7 @@ func pageFakeDeadProperties(properties []store.DeadProperty, names []store.QName
 			continue
 		}
 		if namesOnly {
-			property.InnerXML = ""
+			property.InnerXML, property.Lang = "", ""
 		}
 		size := store.DeadPropertyReadSize(property)
 		if len(page.Properties) == store.DeadPropertyPageRows || (maxBytes > 0 && total+size > maxBytes) {
