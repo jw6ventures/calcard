@@ -5,7 +5,6 @@ import (
 	"database/sql/driver"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lib/pq"
@@ -19,8 +18,8 @@ import (
 // and data, so neither ever returns while the hang lasts. postgresConnector
 // cuts the connection's socket instead when the server does not answer.
 
-// cancelGrace is how long a statement whose context has ended waits for the
-// server to answer lib/pq's CancelRequest before its connection is cut. A
+// cancelGrace is how long a statement whose context has ended may take to
+// finish after lib/pq sends its CancelRequest before its connection is cut. A
 // server that is up answers within a round trip, and the statement then
 // reports the outcome the server reached, which matters for a COMMIT.
 const cancelGrace = time.Second
@@ -57,8 +56,12 @@ func (c postgresConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	dialer.markEstablished()
-	return conn, nil
+	established, err := newPostgresConn(conn, dialer.markEstablished())
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return established, nil
 }
 
 // interruptingDialer dials the sockets of one lib/pq connection. Every dial
@@ -86,7 +89,7 @@ func (d *interruptingDialer) DialContext(ctx context.Context, network, address s
 	established, conn := d.established, d.conn
 	d.mu.Unlock()
 	if established {
-		conn.interruptIfStalled(cancelGrace)
+		conn.interruptAfter(cancelGrace)
 		return dialCancelRequest(ctx, network, address)
 	}
 
@@ -129,10 +132,12 @@ func (d *interruptingDialer) interruptConnecting() {
 	}
 }
 
-func (d *interruptingDialer) markEstablished() {
+// markEstablished ends the connection attempt and returns its socket.
+func (d *interruptingDialer) markEstablished() *interruptibleConn {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.established = true
+	return d.conn
 }
 
 // interruptibleConn is a socket that can be cut from another goroutine,
@@ -141,33 +146,9 @@ func (d *interruptingDialer) markEstablished() {
 type interruptibleConn struct {
 	net.Conn
 
-	// pending counts reads and writes in progress; progress counts those that
-	// moved data.
-	pending  atomic.Int32
-	progress atomic.Uint64
-
 	mu          sync.Mutex
 	interrupted bool
-}
-
-func (c *interruptibleConn) Read(b []byte) (int, error) {
-	c.pending.Add(1)
-	n, err := c.Conn.Read(b)
-	c.pending.Add(-1)
-	if n > 0 {
-		c.progress.Add(1)
-	}
-	return n, err
-}
-
-func (c *interruptibleConn) Write(b []byte) (int, error) {
-	c.pending.Add(1)
-	n, err := c.Conn.Write(b)
-	c.pending.Add(-1)
-	if n > 0 {
-		c.progress.Add(1)
-	}
-	return n, err
+	cutoff      *time.Timer
 }
 
 func (c *interruptibleConn) SetDeadline(t time.Time) error {
@@ -194,20 +175,48 @@ func (c *interruptibleConn) setDeadline(set func(time.Time) error, t time.Time) 
 func (c *interruptibleConn) interrupt() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.interruptLocked()
+}
+
+func (c *interruptibleConn) interruptLocked() {
 	c.interrupted = true
 	_ = c.Conn.SetDeadline(time.Unix(1, 0))
 }
 
-// interruptIfStalled cuts the connection after grace if a read or write is
-// still blocked on it and nothing has moved since. A server that answered the
-// cancel has sent something; a connection with nothing in progress is idle,
-// which happens when a prepared statement's cancel races its completion and
-// lib/pq keeps the connection.
-func (c *interruptibleConn) interruptIfStalled(grace time.Duration) {
-	before := c.progress.Load()
-	time.AfterFunc(grace, func() {
-		if c.pending.Load() > 0 && c.progress.Load() == before {
-			c.interrupt()
+func (c *interruptibleConn) isInterrupted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.interrupted
+}
+
+// interruptAfter cuts the connection after grace unless keep is called first.
+// Data arriving does not call it off: a server can stall partway through a
+// message, and lib/pq then stays blocked on the rest of it.
+func (c *interruptibleConn) interruptAfter(grace time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cutoff != nil {
+		return
+	}
+	var cutoff *time.Timer
+	cutoff = time.AfterFunc(grace, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// Stop does not recall a timer that has already fired, so one that
+		// lost the race to keep must not cut the connection.
+		if c.cutoff == cutoff {
+			c.interruptLocked()
 		}
 	})
+	c.cutoff = cutoff
+}
+
+// keep calls off a pending interruptAfter. It does not undo a cut.
+func (c *interruptibleConn) keep() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cutoff != nil {
+		c.cutoff.Stop()
+		c.cutoff = nil
+	}
 }
