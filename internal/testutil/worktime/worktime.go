@@ -4,6 +4,10 @@
 // sized on one machine, which a machine with slower cores misses by the same
 // proportion its every run of the work does. Limit measures that proportion
 // once per test binary on a reference workload and widens each limit by it.
+//
+// Limit is for elapsed time, which also counts the time other processes kept
+// the work off the CPU, so load arriving after the measurement can miss it.
+// CPULimit is for the difference of two CPUTime readings, which does not.
 package worktime
 
 import (
@@ -32,6 +36,7 @@ const margin = 1.5
 var (
 	calibrate sync.Once
 	factor    float64
+	cpuFactor float64
 )
 
 // referenceWorkload stands in for what the guarded tests spend their time on,
@@ -60,17 +65,32 @@ func referenceWorkload() int {
 // reference workload, measured once per test binary as the fastest of several
 // runs, each from a collected heap, so a stall in one does not inflate it.
 func Factor() float64 {
-	calibrate.Do(func() {
-		best := time.Duration(1<<63 - 1)
-		for range 15 {
-			runtime.GC()
-			started := time.Now()
-			referenceWorkload()
-			best = min(best, time.Since(started))
-		}
-		factor = float64(best) / float64(referenceWorkloadTime)
-	})
+	calibrate.Do(measureFactors)
 	return factor
+}
+
+// CPUFactor is Factor measured in the CPU time the process spends on the
+// reference workload rather than in elapsed time. The collector marks beside
+// the workload on idle cores, so it comes to as much as 1.25 times Factor, by
+// less where cores are few. The reference time is left as it is, since one
+// raised to match would tighten the limits on the machines with few cores.
+func CPUFactor() float64 {
+	calibrate.Do(measureFactors)
+	return cpuFactor
+}
+
+func measureFactors() {
+	best := time.Duration(1<<63 - 1)
+	bestCPU := best
+	for range 15 {
+		runtime.GC()
+		started, startedCPU := time.Now(), CPUTime()
+		referenceWorkload()
+		best = min(best, time.Since(started))
+		bestCPU = min(bestCPU, CPUTime()-startedCPU)
+	}
+	factor = float64(best) / float64(referenceWorkloadTime)
+	cpuFactor = float64(bestCPU) / float64(referenceWorkloadTime)
 }
 
 // Limit returns limit, sized on the reference machine, scaled to this one:
@@ -79,8 +99,18 @@ func Factor() float64 {
 // intended work still misses it anywhere.
 func Limit(tb testing.TB, limit time.Duration) time.Duration {
 	tb.Helper()
-	f := Factor()
+	return scale(tb, "work-time", limit, Factor())
+}
+
+// CPULimit is Limit for work measured by CPUTime.
+func CPULimit(tb testing.TB, limit time.Duration) time.Duration {
+	tb.Helper()
+	return scale(tb, "CPU-time", limit, CPUFactor())
+}
+
+func scale(tb testing.TB, measure string, limit time.Duration, f float64) time.Duration {
+	tb.Helper()
 	scaled := time.Duration(float64(limit) * max(1, f) * margin)
-	tb.Logf("work-time factor %.2f: limit %v scaled to %v", f, limit, scaled)
+	tb.Logf("%s factor %.2f: limit %v scaled to %v", measure, f, limit, scaled)
 	return scaled
 }
