@@ -26,9 +26,10 @@ type prefilterCorpusCard struct {
 // prefilterCorpus covers what a pre-filter could get wrong: several FN and
 // EMAIL properties, group prefixes, lines folded inside the searched text
 // with each fold and line-break spelling, escaped characters in values
-// compared unescaped and as stored (escapedSearches), the LIKE metacharacters, names whose Unicode case folding holds ASCII letters the
-// name does not (sharp s, dotted capital I, KELVIN SIGN, LONG S, ligatures,
-// j with caron), other non-ASCII names, blank and missing names.
+// compared unescaped and as stored (escapedSearches), the LIKE
+// metacharacters, names whose Unicode case folding holds ASCII letters the
+// name does not (sharp s, dotted capital I, KELVIN SIGN, LONG S, ligatures, j
+// with caron), other non-ASCII names, blank and missing names.
 var prefilterCorpus = []prefilterCorpusCard{
 	{"alice", buildVCard("3.0", "UID:alice", "FN:Alice Smith", "N:Smith;Alice;;;", "EMAIL;TYPE=WORK:alice@work.example", "EMAIL;TYPE=HOME:a.smith@home.example", "TEL;TYPE=CELL:+1 555 0100")},
 	{"bob", buildVCard("3.0", "UID:bob", "FN:Robert Jones", "FN:Bob Jones", "NICKNAME:Bobby", "EMAIL:bob@example.test")},
@@ -348,6 +349,28 @@ func TestTextMatchComparesTheUnescapedTextOfTextValues(t *testing.T) {
 			if terms, ok := cardFilterBodyTerms(filter); ok == tc.negated {
 				t.Errorf("%s pre-filters by %q, %t, want %t", tc.xml, terms, ok, !tc.negated)
 			}
+		}
+	}
+}
+
+// The in-memory store marks no card PostgreSQL would not: a body without a
+// backslash is searched only as stored, so a term ending in one is not found
+// there by the rest of it.
+func TestFakeTermPageSearchesUnescapedTextOnlyOfEscapedBodies(t *testing.T) {
+	for _, tc := range []struct {
+		fn, term string
+		want     bool
+	}{
+		{`FN:Smith John`, `john\`, false},
+		{`FN:Smith\, John\`, `smith, john\`, true},
+	} {
+		_, contacts, _ := newPrefilterFakeServer([]prefilterCorpusCard{{"card", buildVCard("3.0", "UID:card", tc.fn)}})
+		rows, err := contacts.ListMetadataForBookPageAfterWithTerms(t.Context(), 3, 0, 1, []string{tc.term})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("read %+v, %v, want the one card", rows, err)
+		}
+		if rows[0].MayHoldTerm != tc.want {
+			t.Errorf("%s with term %q: MayHoldTerm = %t, want %t", tc.fn, tc.term, rows[0].MayHoldTerm, tc.want)
 		}
 	}
 }

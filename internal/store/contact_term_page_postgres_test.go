@@ -76,6 +76,7 @@ func TestPostgres_ContactTermPageMatchesTheUnfoldedASCIILowercasedBody(t *testin
 		{`FN:Trimmed\, End\ `, []string{`trimmed, end\`}, true},
 		{`FN:Smith\, John`, []string{`zzz\`}, false},
 		{"FN:Smith John", []string{`\`}, false},
+		{"FN:Smith John", []string{`john\`}, false},
 		{"FN:Smith\\\r\n , John", []string{"smith, john"}, true},
 		{"FN:Smith\\\n , John", []string{"smith, john"}, true},
 		{"FN:Smith\\\r\t, John", []string{"smith, john"}, true},
