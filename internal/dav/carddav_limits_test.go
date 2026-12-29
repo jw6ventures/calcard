@@ -148,8 +148,8 @@ func cardLimitsTestServer(t testing.TB, cfg *config.Config, contacts int) *DavSe
 
 func cardLimitsReportRequest(t *testing.T, h *DavServer, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	// RFC 6352 §8.7 fixes addressbook-multiget at Depth: 0; §8.6 reaches the
-	// collection members at Depth: 1.
+	// RFC 6352 §8.7 has clients send addressbook-multiget at Depth: 0; §8.6
+	// reaches the collection members at Depth: 1.
 	depth := "1"
 	if strings.Contains(body, "addressbook-multiget") {
 		depth = "0"

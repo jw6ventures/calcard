@@ -85,32 +85,6 @@ func TestRFC6352_AddressbookMultigetReport(t *testing.T) {
 			},
 		},
 		{
-			name:   "Section8_7_MultigetRequiresDepthZero",
-			target: collection,
-			depth:  "1",
-			body:   aliceHref,
-			want: directResponseExpect{
-				why:       "RFC 6352 Section 8.7: addressbook-multiget requests MUST include Depth: 0 and should fail otherwise",
-				notStatus: http.StatusMultiStatus,
-			},
-		},
-		{
-			name:   "Section8_7_MultigetRejectsMalformedDepth",
-			target: collection,
-			depth:  "foo",
-			body:   aliceHref,
-			want:   directResponseExpect{why: "RFC 4918 §10.2: Depth is 0, 1 or infinity", status: http.StatusBadRequest},
-		},
-		{
-			name:   "Section8_7_MultigetRequiresDepthHeader",
-			target: collection,
-			body:   aliceHref,
-			want: directResponseExpect{
-				why:       "RFC 6352 Section 8.7: addressbook-multiget requests MUST fail when the Depth header is omitted",
-				notStatus: http.StatusMultiStatus,
-			},
-		},
-		{
 			name:   "Section8_7_MissingHrefReturns404ForThatResponse",
 			target: collection,
 			depth:  "0",
@@ -132,6 +106,55 @@ func TestRFC6352_AddressbookMultigetReport(t *testing.T) {
 			},
 		},
 	})
+}
+
+// RFC 6352 §8.7 has clients send Depth: 0, yet its own example and Thunderbird
+// send Depth: 1. The hrefs alone set the scope, so every legal Depth, or none,
+// gets the same answer.
+func TestRFC6352_AddressbookMultigetIgnoresLegalDepth(t *testing.T) {
+	targets := []struct{ name, path string }{
+		{"collection", "/dav/addressbooks/5/"},
+		{"address object", "/dav/addressbooks/5/alice.vcf"},
+	}
+	depths := []struct {
+		name, header string
+		status       int
+	}{
+		{"0", "0", http.StatusMultiStatus},
+		{"1", "1", http.StatusMultiStatus},
+		{"infinity", "infinity", http.StatusMultiStatus},
+		{"mixed-case infinity", "Infinity", http.StatusMultiStatus},
+		{"omitted", "", http.StatusMultiStatus},
+		{"unknown word", "foo", http.StatusBadRequest},
+		{"out of range", "2", http.StatusBadRequest},
+		{"list", "0, 1", http.StatusBadRequest},
+	}
+
+	var cases []multigetCase
+	for _, target := range targets {
+		for _, depth := range depths {
+			want := directResponseExpect{
+				why:    "RFC 4918 §10.2: Depth is 0, 1 or infinity",
+				status: depth.status,
+			}
+			if depth.status == http.StatusMultiStatus {
+				want = directResponseExpect{
+					why:      "addressbook-multiget is scoped by its hrefs, not by Depth",
+					status:   depth.status,
+					contains: []string{"/dav/addressbooks/5/alice.vcf", "FN:Alice Adams"},
+					omits:    []string{"bob.vcf", "FN:Bob Brown"},
+				}
+			}
+			cases = append(cases, multigetCase{
+				name:   target.name + "/" + depth.name,
+				target: target.path,
+				depth:  depth.header,
+				body:   multigetBody(`  <D:prop><D:getetag/><card:address-data/></D:prop>`, "/dav/addressbooks/5/alice.vcf"),
+				want:   want,
+			})
+		}
+	}
+	runMultigetCases(t, cases)
 }
 
 func TestRFC6352_MultigetAddressData(t *testing.T) {

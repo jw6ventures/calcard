@@ -546,14 +546,17 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	reportName := report.XMLName.Local
 	// An empty Depth is no legal value (RFC 4918 §10.2), so it counts as absent.
 	hasDepth := strings.TrimSpace(r.Header.Get("Depth")) != ""
-	depth, depthValid := reportDepth(r) // case-insensitive; "" when malformed
+	_, depthValid := reportDepth(r)
 	if reportName == reportNameAddressbookQuery && report.CardFilter == nil {
 		http.Error(w, "filter required", http.StatusBadRequest)
 		return
 	}
 	if reportName == reportNameAddressbookMultiget {
-		if !hasDepth || depth != "0" {
-			http.Error(w, "Depth: 0 required", http.StatusBadRequest)
+		// RFC 6352 §8.7 has clients send Depth: 0, but its own example and
+		// Thunderbird send Depth: 1. The hrefs alone set the scope, so any legal
+		// Depth, or none, is accepted.
+		if !depthValid {
+			http.Error(w, "invalid Depth header", http.StatusBadRequest)
 			return
 		}
 		if len(report.Hrefs) == 0 {
@@ -580,10 +583,10 @@ func (h *DavServer) reportAddressBook(w http.ResponseWriter, r *http.Request, us
 	}
 	if target.Resource {
 		switch reportName {
-		case reportNameAddressbookQuery, reportNameAddressbookMultiget:
+		case reportNameAddressbookMultiget:
+		case reportNameAddressbookQuery:
 			// 403 precedes the Depth-required 400 below: an object resource
-			// queried without Depth is refused as an object target first. A
-			// multiget always carries Depth by now.
+			// queried without Depth is refused as an object target first.
 			if !hasDepth {
 				http.Error(w, "REPORT not allowed on address book object resources", http.StatusForbidden)
 				return
