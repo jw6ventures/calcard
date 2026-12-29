@@ -16,6 +16,13 @@ var supportedCardDAVFilterProps = nameSet(
 	"ADR", "ANNIVERSARY", "BDAY", "CALADRURI", "CALURI", "CATEGORIES", "CLIENTPIDMAP", "EMAIL", "FBURL", "FN", "GENDER", "GEO", "IMPP", "KEY", "KIND", "LANG", "LOGO", "MEMBER", "N", "NICKNAME", "NOTE", "ORG", "PHOTO", "PRODID", "RELATED", "REV", "ROLE", "SOUND", "SOURCE", "TEL", "TITLE", "TZ", "UID", "URL", "XML",
 )
 
+// cardDAVTextProps are the supportedCardDAVFilterProps whose value is TEXT, and
+// so backslash-escaped, when no VALUE parameter says otherwise. A property that
+// is text in either vCard 3.0 or 4.0 is TEXT whatever the card's version.
+var cardDAVTextProps = nameSet(
+	"ADR", "CATEGORIES", "EMAIL", "FN", "GENDER", "KIND", "N", "NICKNAME", "NOTE", "ORG", "PRODID", "ROLE", "TEL", "TITLE", "TZ", "UID", "XML",
+)
+
 type vcardProperty struct {
 	Name   string              // upper-cased, group prefix kept
 	Params map[string][]string // upper-cased names, unquoted values
@@ -273,11 +280,33 @@ func matchesCardPropFilter(ctx context.Context, props []vcardProperty, filter *c
 	return matched
 }
 
+// cardTextMatchValue is the value a prop-filter's text-match is applied to: the
+// text a TEXT value represents, with the separators of a structured or list
+// value kept, and any other value as stored.
+func cardTextMatchValue(prop *vcardProperty) string {
+	if isCardTextProperty(prop) {
+		return vcard.UnescapeText(prop.Value)
+	}
+	return prop.Value
+}
+
+func isCardTextProperty(prop *vcardProperty) bool {
+	if valueType := prop.Params["VALUE"]; len(valueType) > 0 {
+		return strings.EqualFold(valueType[0], "TEXT")
+	}
+	name := vcardPropertyBaseName(prop.Name)
+	return cardDAVTextProps.contains(name) || strings.HasPrefix(name, "X-")
+}
+
 func matchesCardProp(ctx context.Context, prop *vcardProperty, filter *cardPropFilter) bool {
 	textMatches := len(filter.TextMatch)
 	n := textMatches + len(filter.ParamFilter)
 	if n == 0 {
 		return true
+	}
+	var value string
+	if textMatches > 0 {
+		value = cardTextMatchValue(prop)
 	}
 	return combineChecks(filter.allOf, n, func(i int) bool {
 		if i < textMatches {
@@ -285,7 +314,7 @@ func matchesCardProp(ctx context.Context, prop *vcardProperty, filter *cardPropF
 			if i > 0 && ctx.Err() != nil {
 				return false
 			}
-			return matchTextValue(prop.Value, &filter.TextMatch[i])
+			return matchTextValue(value, &filter.TextMatch[i])
 		}
 		return matchesCardParamFilter(ctx, prop, &filter.ParamFilter[i-textMatches])
 	})
@@ -313,13 +342,12 @@ func matchesCardParamFilter(ctx context.Context, prop *vcardProperty, filter *ca
 	return false
 }
 
-// cardFilterBodyTerms names text the stored body of every card filter
-// matches holds: the body, unfolded and with its ASCII letters lowercased,
-// contains one of terms with theirs lowercased, which is what
-// store.ContactRepository.ListMetadataForBookPageAfterWithTerms tests. A
-// property value is a substring of its unfolded content line
-// (vcard.ContentLines, vcard.ParseLine), so a value matching a text-match
-// puts the match's term in the body. It reports false for a filter that can
+// cardFilterBodyTerms names text every card filter matches holds, for
+// store.ContactRepository.ListMetadataForBookPageAfterWithTerms to look for:
+// a property value of the card, as stored or unescaped, contains one of terms,
+// ASCII case aside. A text-match is applied to one or the other
+// (cardTextMatchValue), and the store marks a card holding a term in either, so
+// the terms do not depend on which. It reports false for a filter that can
 // match a card holding no such term: one matching by a property's absence, by
 // a negated or empty text-match, by a parameter alone, or by text the store
 // cannot compare as the collation folds it.
@@ -374,17 +402,21 @@ func allBodyTerms[T any](conditions []T, bodyTerms func(*T) ([]string, bool)) ([
 	return slices.Compact(all), true
 }
 
-// textMatchBodyTerms names what a value matching match holds. Every match
-// type requires the folded value to contain the folded text. Under
-// i;ascii-casemap the fold maps ASCII letters alone, so the value contains
-// the text ASCII case aside. Under i;unicode-casemap the text is pushed down
-// only when it folds to ASCII: cases.Fold maps one character at a time, each
-// ASCII character to its lowercase form and every non-ASCII character but
-// those of unicodeFoldsIntoASCII to non-empty non-ASCII text, so the run of
-// the folded value holding the text is the fold of a run of the value made
-// of ASCII characters and of those characters. Either the value holds the
-// text ASCII case aside, or it holds one of those characters whose fold
-// shares a character with the text.
+// textMatchBodyTerms names what a value matching match holds, the value being
+// the one compared, unescaped if it is TEXT. The terms are the text searched
+// for, never an escaped spelling of it: a value may escape any character, and
+// the store undoes the escapes.
+//
+// Every match type requires the folded value to contain the folded text.
+// Under i;ascii-casemap the fold maps ASCII letters alone, so the value
+// contains the text ASCII case aside. Under i;unicode-casemap the text is
+// pushed down only when it folds to ASCII: cases.Fold maps one character at a
+// time, each ASCII character to its lowercase form and every non-ASCII
+// character but those of unicodeFoldsIntoASCII to non-empty non-ASCII text,
+// so the run of the folded value holding the text is the fold of a run of the
+// value made of ASCII characters and of those characters. Either the value
+// holds the text ASCII case aside, or it holds one of those characters whose
+// fold shares a character with the text.
 func textMatchBodyTerms(match *textMatch) ([]string, bool) {
 	text := match.foldedText
 	if match.negate || text == "" || !utf8.ValidString(text) || strings.IndexByte(text, 0) >= 0 {

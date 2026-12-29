@@ -320,14 +320,31 @@ func (f *fakeContactRepo) ListMetadataForBookPageAfterWithTerms(ctx context.Cont
 
 var fakeFoldBreak = regexp.MustCompile("\n[ \t]")
 
+// fakeEscape is a backslash and the character it escapes, which is no line
+// break.
+var fakeEscape = regexp.MustCompile(`\\([^\n])`)
+
 // fakeBodyHoldsTerm is the store's term match: the body, with CRLF and a bare
 // CR read as LF, each LF followed by a space or tab dropped with it, and its
-// ASCII letters lowercased, contains one of terms lowercased the same way.
+// ASCII letters lowercased, contains one of terms lowercased the same way,
+// as it is or, if it holds a backslash, with its escapes undone. In the latter
+// form a line break is spelled n, and a term's last backslash is not looked
+// for.
 func fakeBodyHoldsTerm(body string, terms []string) bool {
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 	body = fakeASCIILower(fakeFoldBreak.ReplaceAllString(body, ""))
+	escaped := strings.Contains(body, `\`)
+	unescaped := fakeEscape.ReplaceAllString(body, "$1")
 	for _, term := range terms {
-		if strings.Contains(body, fakeASCIILower(term)) {
+		term = fakeASCIILower(term)
+		if strings.Contains(body, term) {
+			return true
+		}
+		if !escaped {
+			continue
+		}
+		term = strings.ReplaceAll(strings.TrimSuffix(term, `\`), "\n", "n")
+		if term != "" && strings.Contains(unescaped, term) {
 			return true
 		}
 	}

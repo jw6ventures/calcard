@@ -104,10 +104,10 @@ type ContactRepository interface {
 	// ListMetadataForBookPageAfterWithTerms reads the page
 	// ListMetadataForBookPageAfter reads, every row of it, each contact marked
 	// with whether its body may hold one of terms. MayHoldTerm is false only
-	// when the body -- its folded lines unfolded as vcard.ContentLines unfolds
-	// them and its ASCII letters lowercased -- contains none of terms with
-	// their ASCII letters lowercased, so no property value of a contact marked
-	// false holds a term, ASCII case aside. Terms are valid UTF-8 without NUL.
+	// when no property value of the contact, its line unfolded and trimmed as a
+	// CardDAV filter reads it, contains a term, ASCII case aside, either as
+	// stored or as vcard.UnescapeText unescapes it. It may be true of a contact
+	// holding none. Terms are non-empty valid UTF-8 without NUL.
 	ListMetadataForBookPageAfterWithTerms(ctx context.Context, addressBookID, afterID int64, limit int, terms []string) ([]ContactTermRow, error)
 	ListForBookFiltered(ctx context.Context, addressBookID int64, f ContactFilter) ([]Contact, error)
 	ListForBookPaginated(ctx context.Context, addressBookID int64, limit, offset int) (*PaginatedResult[Contact], error)
