@@ -312,7 +312,7 @@ func TestPostgres_CalendarCollectionTransferRevalidatesMembersChangedAfterPrefli
 
 				var given []string
 				errRefused := errors.New("refused")
-				transfer.RevalidateMembers = func(ctx context.Context, changed []Event, _ []ACLEntry, readBodies CalendarBodyReader) ([]CalendarCollectionMember, error) {
+				transfer.RevalidateMembers = func(ctx context.Context, changed []Event, readBodies CalendarBodyReader) ([]CalendarCollectionMember, error) {
 					ids := make([]int64, len(changed))
 					for i, event := range changed {
 						if event.RawICAL != "" {
@@ -372,6 +372,76 @@ func TestPostgres_CalendarCollectionTransferRevalidatesMembersChangedAfterPrefli
 				}
 			})
 		}
+	}
+}
+
+// Every ACL write bumps the calendar's CTag without changing the member it
+// names, so a COPY of members hands every stored member and the ACL stored
+// under its locks to AuthorizeMembers, leaves unchanged members out of
+// RevalidateMembers, and writes nothing when AuthorizeMembers refuses. A COPY
+// of the collection alone and a MOVE read no member, and authorize none.
+func TestPostgres_CalendarCollectionCopyAuthorizesUnchangedMembers(t *testing.T) {
+	errRefused := errors.New("refused")
+	for _, test := range []struct {
+		name       string
+		operation  CalendarCollectionTransferOperation
+		depth      string
+		refusal    error
+		authorizes bool
+	}{
+		{name: "authorized", operation: CalendarCollectionCopy, depth: "infinity", authorizes: true},
+		{name: "refused", operation: CalendarCollectionCopy, depth: "infinity", authorizes: true, refusal: errRefused},
+		{name: "depth 0", operation: CalendarCollectionCopy, depth: "0", refusal: errRefused},
+		{name: "move", operation: CalendarCollectionMove, depth: "infinity", refusal: errRefused},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := newPostgresStore(t)
+			ctx := context.Background()
+			fixture := newCollectionTransferFixture(t, s, "collection-authorize")
+			transfer := fixture.transfer(t, s, test.operation, fixture.members(test.operation))
+			transfer.Depth = test.depth
+			if test.depth == "0" {
+				transfer.Members = nil
+			}
+			deniedPath := MemberStatePath(transfer.SourceStatePath, "plain")
+			if err := s.ACLEntries.SetACL(ctx, deniedPath, []ACLEntry{{PrincipalHref: "/dav/principals/999/", Privilege: "read"}}); err != nil {
+				t.Fatal(err)
+			}
+
+			calls := 0
+			transfer.AuthorizeMembers = func(stored []Event, acl []ACLEntry) error {
+				calls++
+				if len(stored) != 2 || stored[0].ID != fixture.bomID || stored[1].ID != fixture.plainID {
+					t.Errorf("AuthorizeMembers given members %+v, want both stored", stored)
+				}
+				if len(acl) != 1 || acl[0].ResourcePath != deniedPath || acl[0].IsGrant {
+					t.Errorf("AuthorizeMembers given ACL %+v, want the denial at %s", acl, deniedPath)
+				}
+				return test.refusal
+			}
+			transfer.RevalidateMembers = func(_ context.Context, changed []Event, _ CalendarBodyReader) ([]CalendarCollectionMember, error) {
+				t.Errorf("RevalidateMembers given %d members whose rows did not change", len(changed))
+				return nil, errRefused
+			}
+
+			_, err := s.TransferCalendarCollection(ctx, transfer)
+			if authorized := calls == 1; authorized != test.authorizes || calls > 1 {
+				t.Errorf("AuthorizeMembers called %d times, want called = %t", calls, test.authorizes)
+			}
+			if !test.authorizes || test.refusal == nil {
+				if err != nil {
+					t.Fatalf("TransferCalendarCollection() error = %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, test.refusal) {
+				t.Fatalf("TransferCalendarCollection() error = %v, want the refusal", err)
+			}
+			calendars, err := s.Calendars.ListByUser(ctx, fixture.userID)
+			if err != nil || len(calendars) != 1 || calendars[0].ID != fixture.sourceID {
+				t.Fatalf("calendars after refused COPY = %#v, %v", calendars, err)
+			}
+		})
 	}
 }
 
