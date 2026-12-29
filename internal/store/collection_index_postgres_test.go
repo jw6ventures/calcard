@@ -175,7 +175,7 @@ ANALYZE locks`, userID)); err != nil {
 	const root = "/dav/calendars/42"
 	low, high := treeStateBounds(root)
 	indexes := map[string]string{
-		"dav_dead_properties": "idx_dav_dead_properties_resource_path_pattern",
+		"dav_dead_properties": "idx_dav_dead_properties_path_name_pattern",
 		"acl_entries":         "idx_acl_resource_path_pattern",
 		"locks":               "idx_locks_resource_path_pattern",
 	}

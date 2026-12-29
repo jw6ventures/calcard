@@ -625,6 +625,9 @@ CREATE INDEX IF NOT EXISTS idx_contacts_list_order
 
 -- Serves the scans for every dead property at and beneath a collection, when
 -- the collection is deleted, moved or replaced, whatever the database's
--- collation, as idx_acl_resource_path_pattern does for ACL entries.
-CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
-    ON dav_dead_properties (resource_path text_pattern_ops);
+-- collation, as idx_acl_resource_path_pattern does for ACL entries. It goes on
+-- to the name so that it gives one path's properties in the primary key's
+-- order: PostgreSQL may take either index to read a page of them, and on the
+-- path alone it would read all of a resource's properties and sort them.
+CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_path_name_pattern
+    ON dav_dead_properties (resource_path text_pattern_ops, namespace_uri, local_name);

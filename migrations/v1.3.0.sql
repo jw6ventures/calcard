@@ -150,8 +150,8 @@ CREATE INDEX IF NOT EXISTS idx_calendars_user_id ON calendars (user_id);
 CREATE INDEX IF NOT EXISTS idx_contacts_list_order
     ON contacts (address_book_id, LOWER(COALESCE(display_name, '')), id);
 
-CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
-    ON dav_dead_properties (resource_path text_pattern_ops);
+CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_path_name_pattern
+    ON dav_dead_properties (resource_path text_pattern_ops, namespace_uri, local_name);
 
 -- The primary key leads with resource_path, so this index served no lookup
 -- the key does not, and PostgreSQL chose it to read a page of a resource's
@@ -159,6 +159,9 @@ CREATE INDEX IF NOT EXISTS idx_dav_dead_properties_resource_path_pattern
 -- order. The drop locks the table against reads and writes until this file's
 -- transaction commits.
 DROP INDEX IF EXISTS idx_dav_dead_properties_resource;
+
+-- The pattern index above replaces this one, on the path alone.
+DROP INDEX IF EXISTS idx_dav_dead_properties_resource_path_pattern;
 
 -- Widen the recurrence bounds of every object whose master does not recur
 -- but carries an override, so they cover the master.
