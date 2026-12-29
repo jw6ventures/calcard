@@ -704,11 +704,11 @@ type recurrenceSet struct {
 	rdates        []rdatePeriod
 	periodEnds    map[time.Time]rdatePeriod
 	startDate     time.Time
-	// shiftSeconds and longerSeconds are how far the RANGE=THISANDFUTURE
-	// overrides move an instance and lengthen it, which widen the scan of
-	// the rule by as much.
-	shiftSeconds  int64
-	longerSeconds int64
+	// shiftSeconds is how far the RANGE=THISANDFUTURE overrides move an
+	// instance, and overrideLengthSeconds how long they make one last, which
+	// widen the scan of the rule by as much.
+	shiftSeconds          int64
+	overrideLengthSeconds int64
 }
 
 // readRecurrenceSet reads the recurrence set of expansion's component of
@@ -763,8 +763,8 @@ func readRecurrenceSet(raw string, dtstart time.Time, duration Duration, expansi
 		dtstart: dtstart, component: component, length: length,
 		exdates: exdates, overrides: overrides, overrideIndex: overrideIndex,
 		rdates: rdates, periodEnds: periodEnds, startDate: startDate,
-		shiftSeconds:  overrideIndex.maxThisAndFutureShiftSeconds(),
-		longerSeconds: overrideIndex.maxThisAndFutureLengthSeconds() - int64(length.scanLead()/time.Second),
+		shiftSeconds:          overrideIndex.maxThisAndFutureShiftSeconds(),
+		overrideLengthSeconds: overrideIndex.maxThisAndFutureLengthSeconds(),
 	}
 }
 
@@ -868,10 +868,10 @@ func (set *recurrenceSet) expand(rangeStart, rangeEnd time.Time, expansion recur
 				scanEnd = addSeconds(scanEnd, shift)
 			}
 			// An instance the override lengthens reaches past where the
-			// series' length would end it.
-			if longer := set.longerSeconds; longer > 0 {
-				scanStart = addSeconds(scanStart, -longer)
-			}
+			// series' length would end it. The scan judges it by that
+			// length, which a local clock makes vary, so none of it is
+			// taken off the override's.
+			scanStart = addSeconds(scanStart, -set.overrideLengthSeconds)
 			// An override starting on a DATE moves its instances by dates,
 			// which a transition between an instance and where it lands
 			// makes further than the hours between the override's own dates
