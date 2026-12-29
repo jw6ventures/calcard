@@ -223,6 +223,24 @@ func freeBusyStandaloneEventInterval(candidate freeBusyCandidate, node *icalNode
 	return freeBusyInterval{start: dtstart.instant, end: end, fbType: fbType}, true
 }
 
+// freeBusyStoredType is the FBTYPE a stored FREEBUSY property is read under.
+// RFC 5545 §3.2.9 admits only a token there and has a type nobody recognizes
+// treated as BUSY, which is what any other value is: published as written, one
+// holding a delimiter would malform the response.
+func freeBusyStoredType(property icalProperty) string {
+	fbType := strings.TrimSpace(property.parameters["FBTYPE"])
+	if fbType == "" || strings.ContainsFunc(fbType, notICalendarTokenRune) {
+		return freeBusyBusy
+	}
+	return strings.ToUpper(fbType)
+}
+
+// notICalendarTokenRune reports whether r is outside the ALPHA, DIGIT and "-"
+// an RFC 5545 §3.1 iana-token or x-name is made of.
+func notICalendarTokenRune(r rune) bool {
+	return !('A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' || '0' <= r && r <= '9' || r == '-')
+}
+
 // freeBusyStoredPeriods reads the FREEBUSY properties of a stored VFREEBUSY,
 // each under the FBTYPE its own parameter names. RFC 5545 §3.2.9 defaults that
 // to BUSY, and FREE names free time, which this report does not publish.
@@ -232,10 +250,7 @@ func freeBusyStoredPeriods(matcher calendarTimeRangeMatcher, node *icalNode, ran
 		if property.name != "FREEBUSY" {
 			continue
 		}
-		fbType := strings.ToUpper(strings.TrimSpace(property.parameters["FBTYPE"]))
-		if fbType == "" {
-			fbType = freeBusyBusy
-		}
+		fbType := freeBusyStoredType(property)
 		if fbType == "FREE" {
 			continue
 		}

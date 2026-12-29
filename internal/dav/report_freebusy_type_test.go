@@ -762,3 +762,52 @@ func TestCalendarDataAndFreeBusyComposeAcrossSubmittedTimezoneTransition(t *test
 		})
 	})
 }
+
+// RFC 5545 §3.2.9 makes an FBTYPE value a token and has an unrecognized one
+// treated as BUSY. A stored value that is no token is published as BUSY, since
+// written out it would malform the content line, and it merges as BUSY does.
+func TestFreeBusyPublishesANonTokenTypeAsBusy(t *testing.T) {
+	h, events := freeBusyCalendarServer()
+	events.events = map[string]*store.Event{"1:fb": {
+		ID: 1, CalendarID: 1, UID: "fb", ResourceName: "fb", ETag: "e",
+		RawICAL: buildCalendarObject(buildVFreeBusy("fb",
+			"DTSTART:20240601T000000Z", "DTEND:20240602T000000Z",
+			`FREEBUSY;FBTYPE="X;Y:Z":20240601T010000Z/20240601T020000Z`,
+			`FREEBUSY;FBTYPE="A,B":20240601T030000Z/20240601T040000Z`,
+			"FREEBUSY:20240601T033000Z/20240601T050000Z",
+			`FREEBUSY;FBTYPE="X;Y:Z":20240601T050000Z/20240601T060000Z`,
+			"FREEBUSY;FBTYPE=busy-tentative:20240601T070000Z/20240601T080000Z",
+			"FREEBUSY;FBTYPE=BUSY-UNAVAILABLE:20240601T090000Z/20240601T100000Z",
+			"FREEBUSY;FBTYPE=x-custom:20240601T110000Z/20240601T120000Z",
+			"FREEBUSY;FBTYPE=FREE:20240601T130000Z/20240601T140000Z",
+			`FREEBUSY;FBTYPE="BUSY":20240601T150000Z/20240601T160000Z`,
+			`FREEBUSY;FBTYPE="":20240601T170000Z/20240601T180000Z`,
+			`FREEBUSY;FBTYPE="X_Y":20240601T190000Z/20240601T200000Z`,
+			`FREEBUSY;FBTYPE="É":20240601T210000Z/20240601T220000Z`,
+		)),
+	}}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, freeBusyRequestFor("/dav/calendars/1/", freeBusyQuery("20240601T000000Z", "20240602T000000Z"), &store.User{ID: 1}))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("free-busy-query = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	want := []string{
+		"FREEBUSY:20240601T010000Z/20240601T020000Z",
+		"FREEBUSY:20240601T030000Z/20240601T060000Z",
+		"FREEBUSY;FBTYPE=BUSY-TENTATIVE:20240601T070000Z/20240601T080000Z",
+		"FREEBUSY;FBTYPE=BUSY-UNAVAILABLE:20240601T090000Z/20240601T100000Z",
+		"FREEBUSY;FBTYPE=X-CUSTOM:20240601T110000Z/20240601T120000Z",
+		"FREEBUSY:20240601T150000Z/20240601T160000Z",
+		"FREEBUSY:20240601T170000Z/20240601T180000Z",
+		"FREEBUSY:20240601T190000Z/20240601T200000Z",
+		"FREEBUSY:20240601T210000Z/20240601T220000Z",
+	}
+	var written []string
+	for line := range strings.SplitSeq(rr.Body.String(), "\r\n") {
+		if strings.HasPrefix(line, "FREEBUSY") {
+			written = append(written, line)
+		}
+	}
+	assertPublishedFreeBusy(t, written, want)
+	assertPublishedFreeBusy(t, parsedFreeBusyLines(t, rr.Body.String()), want)
+}
