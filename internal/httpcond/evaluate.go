@@ -63,7 +63,7 @@ func Evaluate(header http.Header, method string, resource Validators) Result {
 		if !ifMatchHolds(ifMatch, resource.ETag, resource.Exists) {
 			return PreconditionFailed
 		}
-	} else if since, ok := conditionDate(header.Get("If-Unmodified-Since"), resource); ok && modifiedAfter(resource, since) {
+	} else if since, ok := conditionDate(header, "If-Unmodified-Since", resource); ok && modifiedAfter(resource, since) {
 		return PreconditionFailed
 	}
 	var ifNoneMatch []member
@@ -80,7 +80,7 @@ func Evaluate(header http.Header, method string, resource Validators) Result {
 			return failedFor(safe)
 		}
 	case safe:
-		if since, ok := conditionDate(header.Get("If-Modified-Since"), resource); ok && !modifiedAfter(resource, since) {
+		if since, ok := conditionDate(header, "If-Modified-Since", resource); ok && !modifiedAfter(resource, since) {
 			return NotModified
 		}
 	}
@@ -94,14 +94,15 @@ func failedFor(safe bool) Result {
 	return PreconditionFailed
 }
 
-// conditionDate parses a date condition's value, reporting false when the
-// condition is to be ignored.
-func conditionDate(value string, resource Validators) (time.Time, bool) {
-	value = strings.TrimSpace(value)
-	if value == "" || resource.LastModified.IsZero() {
+// conditionDate parses the date condition field of header, reporting false when
+// the condition is to be ignored. RFC 9110 §13.1.3 and §13.1.4 ignore one sent
+// on several field lines, so no line is picked over another.
+func conditionDate(header http.Header, field string, resource Validators) (time.Time, bool) {
+	values := header.Values(field)
+	if len(values) != 1 || resource.LastModified.IsZero() {
 		return time.Time{}, false
 	}
-	since, err := http.ParseTime(value)
+	since, err := http.ParseTime(strings.TrimSpace(values[0]))
 	return since, err == nil
 }
 

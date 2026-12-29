@@ -62,6 +62,60 @@ func TestEvaluateFollowsTheRFC9110Order(t *testing.T) {
 	}
 }
 
+// RFC 9110 §13.1.3 and §13.1.4 ignore a date condition with more than one
+// member, whether its dates share a field line or not and whatever their order.
+// The other conditions of the request are still decided.
+func TestEvaluateIgnoresRepeatedDateConditions(t *testing.T) {
+	modified := time.Date(2026, 11, 7, 10, 0, 0, 0, time.UTC)
+	existing := Validators{Exists: true, ETag: "e1", LastModified: modified}
+	before := modified.Add(-time.Hour).Format(http.TimeFormat)
+	after := modified.Add(time.Hour).Format(http.TimeFormat)
+	dateLines := []struct {
+		name  string
+		lines []string
+	}{
+		{name: "older first", lines: []string{before, after}},
+		{name: "newer first", lines: []string{after, before}},
+		{name: "older repeated", lines: []string{before, before}},
+		{name: "newer repeated", lines: []string{after, after}},
+		{name: "combined older first", lines: []string{before + ", " + after}},
+		{name: "combined newer first", lines: []string{after + ", " + before}},
+	}
+	for _, tc := range []struct {
+		name      string
+		method    string
+		dateField string
+		tagField  string
+		tag       string
+		want      Result
+	}{
+		{name: "If-Modified-Since on GET", method: http.MethodGet, dateField: "If-Modified-Since", want: Proceed},
+		{name: "If-Modified-Since on HEAD", method: http.MethodHead, dateField: "If-Modified-Since", want: Proceed},
+		{name: "If-Modified-Since on PUT", method: http.MethodPut, dateField: "If-Modified-Since", want: Proceed},
+		{name: "If-Unmodified-Since on GET", method: http.MethodGet, dateField: "If-Unmodified-Since", want: Proceed},
+		{name: "If-Unmodified-Since on HEAD", method: http.MethodHead, dateField: "If-Unmodified-Since", want: Proceed},
+		{name: "If-Unmodified-Since on PUT", method: http.MethodPut, dateField: "If-Unmodified-Since", want: Proceed},
+		{name: "matching If-None-Match on GET", method: http.MethodGet, dateField: "If-Modified-Since", tagField: "If-None-Match", tag: `"e1"`, want: NotModified},
+		{name: "stale If-Match on PUT", method: http.MethodPut, dateField: "If-Unmodified-Since", tagField: "If-Match", tag: `"stale"`, want: PreconditionFailed},
+		{name: "matching If-None-Match on PUT", method: http.MethodPut, dateField: "If-Unmodified-Since", tagField: "If-None-Match", tag: `"e1"`, want: PreconditionFailed},
+	} {
+		for _, dates := range dateLines {
+			t.Run(tc.name+"/"+dates.name, func(t *testing.T) {
+				header := http.Header{}
+				for _, line := range dates.lines {
+					header.Add(tc.dateField, line)
+				}
+				if tc.tagField != "" {
+					header.Set(tc.tagField, tc.tag)
+				}
+				if got := Evaluate(header, tc.method, existing); got != tc.want {
+					t.Fatalf("Evaluate(%s %v) = %v, want %v", tc.method, header, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // Present reports whether a request carries any field Evaluate reads, so a
 // request without one need not load the state they are evaluated against.
 func TestPresentNamesTheConditionalFields(t *testing.T) {
