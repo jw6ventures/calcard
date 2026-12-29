@@ -109,35 +109,38 @@ func TestRecurrenceReportsHandleIncompleteExpansion(t *testing.T) {
 	}
 }
 
-// requirePrompt runs evaluate and fails the test unless it returns within half
-// a second, scaled to the machine, the most one evaluation of a recurrence or
-// zone may cost. A race-detector build is held only to requirePromptWithin's
-// hang limit.
+// requirePrompt runs evaluate and fails the test unless it spends at most half
+// a second of CPU time, scaled to the machine, the most one evaluation of a
+// recurrence or zone may cost. A race-detector build is held only to
+// requirePromptWithin's hang limit.
 func requirePrompt(t *testing.T, evaluate func()) {
 	t.Helper()
 	requirePromptWithin(t, 500*time.Millisecond, evaluate)
 }
 
-// requirePromptWithin runs evaluate and fails the test unless it returns
-// within budget, scaled to the machine by worktime.Limit. evaluate runs on its
-// own goroutine, which may outlive the test, so it leaves its assertions to the
-// caller. The budget is not asserted under the race detector, whose per-access
-// cost would decide it; only the hang limit is.
+// requirePromptWithin runs evaluate and fails the test unless it spends at most
+// budget, scaled to the machine by worktime.CPULimit, and returns within the
+// hang limit. The budget is CPU time, since other processes loading the machine
+// stretch the elapsed time of work that costs no more than it should. evaluate
+// runs on its own goroutine, which may outlive the test, so it leaves its
+// assertions to the caller. The budget is not asserted under the race detector,
+// whose per-access cost would decide it; only the hang limit is.
 func requirePromptWithin(t *testing.T, budget time.Duration, evaluate func()) {
 	t.Helper()
 	hangLimit := promptHangLimit(t, budget)
-	done := make(chan time.Duration, 1)
+	type cost struct{ elapsed, cpu time.Duration }
+	done := make(chan cost, 1)
 	go func() {
-		started := time.Now()
+		started, startedCPU := time.Now(), worktime.CPUTime()
 		evaluate()
-		done <- time.Since(started)
+		done <- cost{elapsed: time.Since(started), cpu: worktime.CPUTime() - startedCPU}
 	}()
 	select {
-	case elapsed := <-done:
-		t.Logf("took %v, hang limit %v", elapsed, hangLimit)
+	case spent := <-done:
+		t.Logf("took %v, hang limit %v, and %v of CPU time", spent.elapsed, hangLimit, spent.cpu)
 		if !raceDetectorEnabled {
-			if limit := worktime.Limit(t, budget); elapsed > limit {
-				t.Errorf("took %v, want at most %v", elapsed, limit)
+			if limit := worktime.CPULimit(t, budget); spent.cpu > limit {
+				t.Errorf("spent %v of CPU time, want at most %v", spent.cpu, limit)
 			}
 		}
 	case <-time.After(hangLimit):
@@ -157,6 +160,17 @@ func promptHangLimit(t *testing.T, budget time.Duration) time.Duration {
 		return worktime.Limit(t, 3*budget)
 	}
 	return 10 * time.Second
+}
+
+// An evaluation kept off the CPU, as a loaded machine keeps one, takes longer
+// without costing more, so it stays within its budget.
+func TestRequirePromptIgnoresTimeSpentOffTheCPU(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("the budget is not asserted under the race detector")
+	}
+	const budget = 20 * time.Millisecond
+	offCPU := 2 * worktime.Limit(t, budget)
+	requirePromptWithin(t, budget, func() { time.Sleep(offCPU) })
 }
 
 // A rule whose BY parts can never hold together -- the twenty-sixth weekday of
