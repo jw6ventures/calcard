@@ -42,7 +42,7 @@ func (r *recordingDigestNonceRepo) callCount() int {
 // the tombstones StartDeletedResourceCleanup prunes, so the same argument that
 // gives that job an immediate first pass applies at least as strongly: a
 // process restarted more often than the interval would otherwise never prune.
-func TestStartDigestNonceCleanupPrunesImmediately(t *testing.T) {
+func TestConcurrent_StartDigestNonceCleanupPrunesImmediately(t *testing.T) {
 	repo := &recordingDigestNonceRepo{pruned: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

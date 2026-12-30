@@ -845,7 +845,7 @@ func TestRFC4791_ServerAuthoredNonStandardPropertiesCarryVendorID(t *testing.T) 
 
 // A parsed tree is read by whichever goroutine judges it: the definitions its
 // VTIMEZONEs give are read once, and safely, however many read it at once.
-func TestParsedTreeIsSafeForConcurrentReaders(t *testing.T) {
+func TestConcurrent_ParsedTreeIsSafeForConcurrentReaders(t *testing.T) {
 	root, err := parseICalendarObject(outlookEasternEvent())
 	if err != nil {
 		t.Fatal(err)

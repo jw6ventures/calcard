@@ -148,7 +148,7 @@ func cloneEvent(event *store.Event) *store.Event {
 	return &copy
 }
 
-func TestRFC4791_ConcurrentHTTPPutsReturnOneCreatedAndUIDConflicts(t *testing.T) {
+func TestConcurrent_RFC4791_ConcurrentHTTPPutsReturnOneCreatedAndUIDConflicts(t *testing.T) {
 	backend := newConcurrentCalendarObjectBackend()
 	calRepo := &immutableCalendarRepo{
 		fakeCalendarRepo: &fakeCalendarRepo{},
@@ -210,7 +210,7 @@ func TestRFC4791_ConcurrentHTTPPutsReturnOneCreatedAndUIDConflicts(t *testing.T)
 	}
 }
 
-func TestRFC4791_ConcurrentHTTPPutsReplaceExistingResource(t *testing.T) {
+func TestConcurrent_RFC4791_ConcurrentHTTPPutsReplaceExistingResource(t *testing.T) {
 	backend := newConcurrentCalendarObjectBackend()
 	backend.events["1:shared-uid"] = &store.Event{ID: 1, CalendarID: 1, UID: "shared-uid", ResourceName: "existing", RawICAL: buildCalendarObject(buildVEvent("shared-uid")), ETag: "stored"}
 	calRepo := &immutableCalendarRepo{

@@ -142,9 +142,22 @@ jobs:
       # The DAV and store guarantees that are properties of one PostgreSQL
       # transaction only fail under real interleaving, which a single pass can
       # miss. -race is what makes that failure a report rather than a flake.
-      # -count=2 runs both passes inside one binary, under one -timeout.
+      #
+      # The first pass runs every test once. Those that call skipUnderRace run
+      # under "Test" alone: the detector has nothing to find in CPU-bound work
+      # on one goroutine, and distorts what a test measuring cost measures. The
+      # second pass gives an interleaving the first missed another chance, so it
+      # is limited to the tests that interleave anything: all of internal/auth,
+      # and in internal/dav and internal/store those the pattern selects by name.
+      # A new test joins it by its name: TestPostgres_* if it runs on PostgreSQL,
+      # TestConcurrent_* if it starts goroutines otherwise -- itself, through a
+      # helper, with an httptest server or with t.Parallel. -v lists what ran.
       - name: Test concurrency under the race detector
-        run: go test -race -count=2 -timeout 90m ./internal/dav ./internal/store ./internal/auth
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -timeout 30m ./internal/dav ./internal/store ./internal/auth
+          go test -race -count=1 -timeout 30m -v -run '^Test(Postgres|Concurrent)_' ./internal/dav ./internal/store
+          go test -race -count=1 -timeout 30m -v ./internal/auth
 
       # The same cases run under "Test" above; this re-runs them verbosely so a
       # skip -- which is how they report a missing helm -- fails the job instead

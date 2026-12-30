@@ -96,7 +96,7 @@ func (b withheldBody) Read([]byte) (int, error) {
 // once. A body that does not fit in what they leave waits for room until its
 // admission deadline and is answered 503 with Retry-After before the write
 // timeout, over a real connection, without its body being read.
-func TestBodyAdmissionChargesBodiesTheirSize(t *testing.T) {
+func TestConcurrent_BodyAdmissionChargesBodiesTheirSize(t *testing.T) {
 	const writeTimeout = 4 * time.Second
 	var held, peak atomic.Int64
 	arrived := make(chan struct{}, 16)
@@ -204,7 +204,7 @@ func TestBodyAdmissionChargesBodiesTheirSize(t *testing.T) {
 // At the least setting, room for one body of the largest size, a chunked body
 // of that size is admitted, read or write: its buffer is charged no more than
 // the limit as it grows to fit it.
-func TestBodyAdmissionAdmitsAMaxSizeChunkedBodyAtTheLeastSetting(t *testing.T) {
+func TestConcurrent_BodyAdmissionAdmitsAMaxSizeChunkedBodyAtTheLeastSetting(t *testing.T) {
 	h := bodyExtensionServer(minimumBodyConfig(30*time.Second), echoBodyLength)
 	srv := admissionServer(t, h, 30*time.Second)
 	body := strings.Repeat("x", int(maxDAVBodyBytes))
@@ -269,7 +269,7 @@ func rawExchange(t *testing.T, srv *httptest.Server, head string) (*http.Respons
 // the request is refused 408 (RFC 9110 §15.5.9) with Connection: close, and
 // the room it reserved -- here the whole budget -- is free for the next
 // request.
-func TestWithheldBodyIsRefusedAtTheAdmissionDeadline(t *testing.T) {
+func TestConcurrent_WithheldBodyIsRefusedAtTheAdmissionDeadline(t *testing.T) {
 	const writeTimeout = 2 * time.Second
 	for _, method := range []string{http.MethodPut, "PROPFIND"} {
 		t.Run(method, func(t *testing.T) {
@@ -299,7 +299,7 @@ func TestWithheldBodyIsRefusedAtTheAdmissionDeadline(t *testing.T) {
 // A refusal that leaves the body unread closes the connection, so net/http
 // sends it at once instead of first reading the rest of a body the client
 // may be withholding.
-func TestRefusalsWithAnUnreadBodyCloseTheConnection(t *testing.T) {
+func TestConcurrent_RefusalsWithAnUnreadBodyCloseTheConnection(t *testing.T) {
 	const writeTimeout = 2 * time.Second
 	for _, tt := range []struct {
 		name, head string
@@ -334,7 +334,7 @@ func TestRefusalsWithAnUnreadBodyCloseTheConnection(t *testing.T) {
 // A chunked body sent with a method that defines none, by a client waiting
 // for 100 Continue (RFC 9110 §10.1.1), is refused 415 without the server
 // reading for it, so the client is never invited to send it.
-func TestChunkedBodylessRequestExpectingContinueIsRefusedWithoutIt(t *testing.T) {
+func TestConcurrent_ChunkedBodylessRequestExpectingContinueIsRefusedWithoutIt(t *testing.T) {
 	h := bodyExtensionServer(minimumBodyConfig(2*time.Second), echoBodyLength)
 	srv := admissionServer(t, h, 2*time.Second)
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
@@ -406,7 +406,7 @@ func TestPanicReadingABodyReturnsItsReservation(t *testing.T) {
 // request's headers. The wait for its body ends at that same deadline rather
 // than one counted afresh once the headers are in, so a client that sent its
 // headers slowly gets no extra time for its body.
-func TestBodyReadKeepsTheServersReadDeadline(t *testing.T) {
+func TestConcurrent_BodyReadKeepsTheServersReadDeadline(t *testing.T) {
 	const readTimeout, writeTimeout = time.Second, 10 * time.Second
 	cfg := minimumBodyConfig(writeTimeout)
 	cfg.HTTP.ReadTimeout = readTimeout
@@ -452,7 +452,7 @@ func TestBodyReadKeepsTheServersReadDeadline(t *testing.T) {
 // An extension route handed a chunked body past the limit keeps its request
 // context until it returns: the connection's read, which would end that
 // context through the server's background read, is ended only then.
-func TestOversizedBodyPassedOnKeepsItsContext(t *testing.T) {
+func TestConcurrent_OversizedBodyPassedOnKeepsItsContext(t *testing.T) {
 	result := make(chan error, 1)
 	h := bodyExtensionServer(minimumBodyConfig(30*time.Second), func(w http.ResponseWriter, r *http.Request) {
 		_, err := io.ReadAll(r.Body)
@@ -482,7 +482,7 @@ func TestOversizedBodyPassedOnKeepsItsContext(t *testing.T) {
 // Over HTTP/2 a body of declared length is read on to the end of its stream
 // before the handler runs, so the trailers that come with that end reach the
 // handler.
-func TestHTTP2BodyIsReadToItsEndWithItsTrailers(t *testing.T) {
+func TestConcurrent_HTTP2BodyIsReadToItsEndWithItsTrailers(t *testing.T) {
 	trailer := make(chan string, 1)
 	h := bodyExtensionServer(minimumBodyConfig(30*time.Second), func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
@@ -610,7 +610,7 @@ func TestOpenEmptyHTTP2BodyIsReadToItsEndBeforeTheHandler(t *testing.T) {
 // the queue would let neither through until their deadlines. The growing
 // body is refused at once instead, and once it returns its part the queued
 // request is admitted.
-func TestGrowingBodyNeverWaitsHoldingItsPart(t *testing.T) {
+func TestConcurrent_GrowingBodyNeverWaitsHoldingItsPart(t *testing.T) {
 	h := bodyExtensionServer(minimumBodyConfig(time.Second), echoBodyLength)
 	budget := h.bufferedBodyBudget()
 	growing := &bodyReservation{budget: budget}
@@ -656,7 +656,7 @@ func TestGrowingBodyNeverWaitsHoldingItsPart(t *testing.T) {
 // takes a while before it reads the body does not move that timer later, so
 // a withheld body is refused at the server's read deadline, not one counted
 // afresh from the read.
-func TestHTTP2BodyReadKeepsTheStreamsReadTimer(t *testing.T) {
+func TestConcurrent_HTTP2BodyReadKeepsTheStreamsReadTimer(t *testing.T) {
 	const readTimeout, writeTimeout, delay = time.Second, 10 * time.Second, 700 * time.Millisecond
 	cfg := minimumBodyConfig(writeTimeout)
 	cfg.HTTP.ReadTimeout = readTimeout
@@ -699,7 +699,7 @@ func TestHTTP2BodyReadKeepsTheStreamsReadTimer(t *testing.T) {
 // server tracks hijacks (readdeadline) or cannot tell one, wrapping nothing
 // or tracking read deadlines but not connection states: where it cannot
 // tell, it leaves every connection's read to its own timeout.
-func TestHijackedConnectionKeepsItsReadDeadline(t *testing.T) {
+func TestConcurrent_HijackedConnectionKeepsItsReadDeadline(t *testing.T) {
 	for _, tracking := range []string{"all", "none", "deadlines only"} {
 		t.Run(tracking, func(t *testing.T) {
 			readErr := make(chan error, 1)
@@ -815,7 +815,7 @@ func (w *blockingWriter) Write(p []byte) (int, error) {
 // capture to keep: its reservation is free while its record waits for
 // capture's writer, busy with another request's record, and the record names
 // the failure.
-func TestFailedEmptyCapturedBodyHoldsNoBudget(t *testing.T) {
+func TestConcurrent_FailedEmptyCapturedBodyHoldsNoBudget(t *testing.T) {
 	h := bodyExtensionServer(minimumBodyConfig(2*time.Second), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})

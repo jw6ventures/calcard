@@ -181,7 +181,7 @@ func TestRequirePromptIgnoresTimeSpentOffTheCPU(t *testing.T) {
 // candidate day is tried, and repeating its BYDAY list multiplies that. A daily or hourly rule for a date that does not exist,
 // the 30th of February, is the same answer reached through the scan that
 // follows a rule day by day.
-func TestNeverMatchingRecurrenceIsAnsweredPromptly(t *testing.T) {
+func TestConcurrent_NeverMatchingRecurrenceIsAnsweredPromptly(t *testing.T) {
 	monthDays := make([]string, 0, 22)
 	for day := 2; day <= 23; day++ {
 		monthDays = append(monthDays, fmt.Sprint(day))
@@ -299,7 +299,7 @@ func denseObservanceObject(observanceRule, eventRule string) string {
 // report over the stored object answer promptly however many instances the
 // series has, rather than paying a walk per instance or per listed gap. A
 // report reads the object twice, once to match it and once to project it.
-func TestDenseObservanceRuleIsAnsweredPromptly(t *testing.T) {
+func TestConcurrent_DenseObservanceRuleIsAnsweredPromptly(t *testing.T) {
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	for _, eventRule := range []string{"FREQ=WEEKLY;COUNT=2", "FREQ=DAILY;COUNT=1000", "FREQ=HOURLY;COUNT=1000", "FREQ=WEEKLY"} {
 		t.Run("PUT validation/"+eventRule, func(t *testing.T) {

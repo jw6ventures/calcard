@@ -158,7 +158,7 @@ func transitionHolding(changes []hostOffsetChange, wall time.Time) (hostOffsetCh
 // Every zone the host defines yields a definition, and each one places the
 // wall clocks either side of and within every transition from
 // CALDAV:min-date-time to CALDAV:max-date-time where the host's zone does.
-func TestEveryHostZoneHasAFaithfulVTimezone(t *testing.T) {
+func TestConcurrent_EveryHostZoneHasAFaithfulVTimezone(t *testing.T) {
 	data, err := os.ReadFile("/usr/share/zoneinfo/tzdata.zi")
 	if err != nil {
 		t.Skipf("host zone list unavailable: %v", err)

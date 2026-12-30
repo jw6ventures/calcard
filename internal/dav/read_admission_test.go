@@ -63,7 +63,7 @@ func admissionServer(t *testing.T, h *DavServer, writeTimeout time.Duration) *ht
 // request refused for want of a snapshot slot or of body memory is refused
 // before it: the client receives the 503 and its Retry-After rather than a
 // closed connection.
-func TestReadRefusalIsDeliveredBeforeTheWriteTimeout(t *testing.T) {
+func TestConcurrent_ReadRefusalIsDeliveredBeforeTheWriteTimeout(t *testing.T) {
 	const writeTimeout = time.Second
 	propfind := `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`
 	for _, tt := range []struct {
@@ -158,7 +158,7 @@ func TestBodylessReadMethodsRefuseABodyUnread(t *testing.T) {
 
 // A client that asks before sending a body (Expect: 100-continue, RFC 9110
 // §10.1.1) is answered 415 for a GET without being invited to send it.
-func TestBodylessReadRefusedWithoutContinue(t *testing.T) {
+func TestConcurrent_BodylessReadRefusedWithoutContinue(t *testing.T) {
 	h := NewDavServer(Options{Config: &config.Config{}, Store: &store.Store{}})
 	srv := admissionServer(t, h, 5*time.Second)
 	conn, err := net.Dial("tcp", srv.Listener.Addr().String())

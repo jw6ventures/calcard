@@ -350,7 +350,7 @@ func TestNominalAlarmRepeatsAreBounded(t *testing.T) {
 // is placed near the range without following each firing up to it: a stored
 // event of a few hundred bytes otherwise costs a report minutes of CPU, or all
 // the work it may spend on the events after it.
-func TestNominalAlarmRepeatsOfASeriesAreAnsweredPromptly(t *testing.T) {
+func TestConcurrent_NominalAlarmRepeatsOfASeriesAreAnsweredPromptly(t *testing.T) {
 	alarm := componentLines("VALARM", "ACTION:DISPLAY", "DESCRIPTION:x", "TRIGGER:PT0S", "REPEAT:999999999", "DURATION:P1D")
 	for rule, betweenFirings := range map[string]bool{
 		// A series with no end has more instances than are tried, and one only
@@ -383,7 +383,7 @@ func TestNominalAlarmRepeatsOfASeriesAreAnsweredPromptly(t *testing.T) {
 // An interval of days and hours is followed firing by firing, which is charged
 // at what it costs: the report's budget ends it within seconds, and the event
 // is kept, as every answer cut short is.
-func TestMixedAlarmRepeatsOfASeriesDrawOnTheRequestBudget(t *testing.T) {
+func TestConcurrent_MixedAlarmRepeatsOfASeriesDrawOnTheRequestBudget(t *testing.T) {
 	event := store.Event{UID: "instant", RawICAL: zeroLengthCalendar(nominalEvent(append(
 		[]string{newYorkAt("DTSTART", "20000101T120000"), "DURATION:PT1H", "RRULE:FREQ=DAILY;COUNT=1000"},
 		componentLines("VALARM", "ACTION:DISPLAY", "DESCRIPTION:x", "TRIGGER:PT0S", "REPEAT:999999999", "DURATION:P1DT1H")...)...))}
@@ -402,6 +402,7 @@ func TestMixedAlarmRepeatsOfASeriesDrawOnTheRequestBudget(t *testing.T) {
 // times the zone skips and repeats, and so are those of the alarms expansion
 // splits it into.
 func TestNominalAlarmFiringsFollowTheOneBefore(t *testing.T) {
+	skipUnderRace(t, "steps through years of alarm firings on one goroutine")
 	rules := componentLines("VTIMEZONE", append(append([]string{"TZID:Example/Shipped"},
 		componentLines("DAYLIGHT", "DTSTART:19700308T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400")...),
 		componentLines("STANDARD", "DTSTART:19701101T020000", "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500")...)...)
@@ -596,7 +597,7 @@ func TestExpansionKeepsTheFiringsOfARepeatingAlarm(t *testing.T) {
 // An alarm repeating for good on every instance of a series is written as a
 // bounded number of alarms, within the work and the output one resource may
 // take, and still fires as often.
-func TestExpansionBoundsTheAlarmsARepeatIsWrittenAs(t *testing.T) {
+func TestConcurrent_ExpansionBoundsTheAlarmsARepeatIsWrittenAs(t *testing.T) {
 	raw := zeroLengthCalendar(nominalEvent(append([]string{newYorkAt("DTSTART", "20260101T120000"), "DURATION:PT1H", "RRULE:FREQ=DAILY;COUNT=900"},
 		componentLines("VALARM", "ACTION:DISPLAY", "DESCRIPTION:x", "TRIGGER:PT0S", "REPEAT:999999999", "DURATION:P1D")...)...))
 	expand := &calendarRange{Start: mustUTC(t, "20260101T000000Z"), End: mustUTC(t, "20300101T000000Z")}

@@ -505,6 +505,7 @@ func TestPrincipalMatchStopsProjectingAtTheFirstMatchPastTheBudget(t *testing.T)
 // which nothing projects, so the work the first page's matches spent does not
 // make the matches on the next page disappear.
 func TestPrincipalMatchAnswersEveryMatchOnceTheProjectionWorkRunsOut(t *testing.T) {
+	skipUnderRace(t, "spends a whole report's pool on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	const hostile, ordinary = 30, multistatusPageSize
 	events := hostileResources(hostile, "FREQ=WEEKLY;COUNT=4")

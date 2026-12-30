@@ -402,6 +402,7 @@ func cancelledFarOverridesObject(timezones, dtstart, rule string, n int) string 
 // expansion refuses the resource, and a listing of its instances says it is
 // partial.
 func TestThisAndFutureOverrideWhoseSlotCannotBeLookedUpLeavesTheExpansionUnsettled(t *testing.T) {
+	skipUnderRace(t, "spends a whole expansion's budget on one goroutine")
 	raw := instancesObject("", "DTSTART:20000101T000000Z\r\nDURATION:PT30S\r\nRRULE:FREQ=MINUTELY;BYSECOND=0;COUNT=50000000\r\n",
 		"RECURRENCE-ID;RANGE=THISANDFUTURE:20100101T000030Z\r\nDTSTART:20000102T000030Z\r\nDURATION:PT5M\r\nSTATUS:CANCELLED\r\n")
 	from, to := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC), time.Date(2000, 1, 2, 0, 10, 0, 0, time.UTC)
