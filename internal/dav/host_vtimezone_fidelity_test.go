@@ -75,7 +75,7 @@ func fidelitySamples(changes []hostOffsetChange, first, last time.Time, stride i
 // clock in the span, out to CALDAV:max-date-time where an open-ended series
 // reaches, is placed where the host's zone places it -- including the readings
 // a transition skips or repeats, which both read as RFC 5545 §3.3.5 directs.
-func TestInsertedVTimezonePlacesEveryWallClockAsTheHostZoneDoes(t *testing.T) {
+func TestConcurrent_InsertedVTimezonePlacesEveryWallClockAsTheHostZoneDoes(t *testing.T) {
 	minDate, maxDate := ical.DateLimits()
 	spans := []struct {
 		name   string
@@ -158,7 +158,7 @@ func transitionHolding(changes []hostOffsetChange, wall time.Time) (hostOffsetCh
 // Every zone the host defines yields a definition, and each one places the
 // wall clocks either side of and within every transition from
 // CALDAV:min-date-time to CALDAV:max-date-time where the host's zone does.
-func TestConcurrent_EveryHostZoneHasAFaithfulVTimezone(t *testing.T) {
+func TestEveryHostZoneHasAFaithfulVTimezone(t *testing.T) {
 	data, err := os.ReadFile("/usr/share/zoneinfo/tzdata.zi")
 	if err != nil {
 		t.Skipf("host zone list unavailable: %v", err)
