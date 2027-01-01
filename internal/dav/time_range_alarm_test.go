@@ -157,6 +157,7 @@ func TestManyAlarmsCannotOverrunTheReportDeadline(t *testing.T) {
 // The alarms draw on the request's work budget, so they are bounded without a
 // deadline too, and a resource whose judgment the budget cut short is kept.
 func TestManyAlarmsDrawOnTheRequestBudget(t *testing.T) {
+	skipUnderRace(t, "spends a whole report's budget on one goroutine")
 	event := store.Event{UID: "alarms", RawICAL: manyAlarmSeries(100)}
 	filter := alarmRangeFilter(betweenAlarms)
 

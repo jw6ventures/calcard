@@ -42,7 +42,7 @@ func (r *recordingDeletedResourceRepo) calls() []time.Duration {
 // deployment while every incremental sync read from it. The job prunes once on
 // start rather than waiting out the first interval, since a process restarted
 // more often than the interval would otherwise never prune at all.
-func TestStartDeletedResourceCleanupPrunesAtTheRetentionWindow(t *testing.T) {
+func TestConcurrent_StartDeletedResourceCleanupPrunesAtTheRetentionWindow(t *testing.T) {
 	repo := &recordingDeletedResourceRepo{pruned: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -75,7 +75,7 @@ func TestStartDeletedResourceCleanupPrunesAtTheRetentionWindow(t *testing.T) {
 // in this server uses. An operator who does not want tombstones pruned must not
 // silently get the default window, because pruning is what makes a sync token
 // past the window unanswerable.
-func TestStartDeletedResourceCleanupOffPrunesNothing(t *testing.T) {
+func TestConcurrent_StartDeletedResourceCleanupOffPrunesNothing(t *testing.T) {
 	repo := &recordingDeletedResourceRepo{pruned: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

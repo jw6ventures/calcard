@@ -37,6 +37,7 @@ func TestRefoldingAtCharactersKeepsTheLength(t *testing.T) {
 // character nor the fold of a rewritten TZID line may grow a body at the limit
 // past it.
 func TestServerRewritesKeepTheBodyWithinTheSizeLimit(t *testing.T) {
+	skipUnderRace(t, "rewrites bodies of the largest size accepted on one goroutine")
 	head := strings.Repeat("a", 5_150_000)
 	values := strings.TrimSuffix(strings.Repeat("20260106T090000,", 650_000), ",")
 	tests := map[string]string{

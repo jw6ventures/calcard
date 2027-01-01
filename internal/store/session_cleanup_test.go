@@ -38,7 +38,7 @@ func (r *recordingSessionRepo) callCount() int {
 // Nothing deleted expired sessions, so the table grew for the life of the
 // deployment. The first pass runs on start, since a process restarted more
 // often than the interval would otherwise never prune.
-func TestStartSessionCleanupPrunesImmediately(t *testing.T) {
+func TestConcurrent_StartSessionCleanupPrunesImmediately(t *testing.T) {
 	repo := &recordingSessionRepo{pruned: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -68,7 +68,7 @@ func TestStartSessionCleanupPrunesImmediately(t *testing.T) {
 
 // A failed pass is logged and retried on the next tick rather than ending the
 // loop, so one database outage does not stop pruning for the process lifetime.
-func TestStartSessionCleanupKeepsRunningAfterAFailedPass(t *testing.T) {
+func TestConcurrent_StartSessionCleanupKeepsRunningAfterAFailedPass(t *testing.T) {
 	repo := &recordingSessionRepo{pruned: make(chan struct{}, 1), returnErr: context.DeadlineExceeded}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

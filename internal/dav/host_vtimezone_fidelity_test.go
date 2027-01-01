@@ -75,7 +75,7 @@ func fidelitySamples(changes []hostOffsetChange, first, last time.Time, stride i
 // clock in the span, out to CALDAV:max-date-time where an open-ended series
 // reaches, is placed where the host's zone places it -- including the readings
 // a transition skips or repeats, which both read as RFC 5545 §3.3.5 directs.
-func TestInsertedVTimezonePlacesEveryWallClockAsTheHostZoneDoes(t *testing.T) {
+func TestConcurrent_InsertedVTimezonePlacesEveryWallClockAsTheHostZoneDoes(t *testing.T) {
 	minDate, maxDate := ical.DateLimits()
 	spans := []struct {
 		name   string

@@ -87,7 +87,7 @@ func acceptOfRanges(count int, versionOf func(int) string) string {
 // An Accept header is the client's, and a card can be megabytes: negotiating
 // over tens of thousands of ranges reads the card a bounded number of times,
 // whatever versions they name, rather than once per range.
-func TestVCardDataForAcceptIsBoundedInTheRangesOfTheHeader(t *testing.T) {
+func TestConcurrent_VCardDataForAcceptIsBoundedInTheRangesOfTheHeader(t *testing.T) {
 	const ranges = 40_000
 	unsupported := func(i int) string { return []string{"2.1", "5.0", "4.1", "3"}[i%4] }
 	for _, tc := range []struct {

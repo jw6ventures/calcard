@@ -64,6 +64,7 @@ func manyObservanceObject(uid string, count, firstSecond int, rrule string) stri
 // reading has for them. That rule is too sparse for a listing to reach the
 // present, so none is made.
 func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
+	skipUnderRace(t, "walks two hundred observances on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := manyObservanceObject("two-hundred", 200, 0, "")
 	if size := len(raw); size < 28_000 || size > 31_000 {
@@ -79,10 +80,8 @@ func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
 	if pool.Exhausted() {
 		t.Error("accepted on a write's pool that refused some of the work, want the definition to fit within it")
 	}
-	if !raceDetectorEnabled {
-		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
-			t.Errorf("accepted after %v, want it within %v", elapsed, limit)
-		}
+	if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+		t.Errorf("accepted after %v, want it within %v", elapsed, limit)
 	}
 	t.Logf("accepted after %v", elapsed)
 }
@@ -91,6 +90,7 @@ func TestPutAcceptsADefinitionOfTwoHundredObservances(t *testing.T) {
 // spend on listings and walks, and is refused, in about as long as it takes to
 // spend it. A PUT of it cannot cost the server more than that.
 func TestPutBoundsADefinitionOfAThousandObservances(t *testing.T) {
+	skipUnderRace(t, "spends a whole reading's limits on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	raw := manyObservanceObject("thousand", 1000, 0, "")
 	pool := ical.NewRequestWork(nil, ical.ObjectWorkBudget)
@@ -105,10 +105,8 @@ func TestPutBoundsADefinitionOfAThousandObservances(t *testing.T) {
 	if pool.Exhausted() {
 		t.Error("the write's pool refused the readings work, want their own limits to have ended it within the pool")
 	}
-	if !raceDetectorEnabled {
-		if limit := worktime.Limit(t, 8*time.Second); elapsed > limit {
-			t.Errorf("refused after %v, want it within %v", elapsed, limit)
-		}
+	if limit := worktime.Limit(t, 8*time.Second); elapsed > limit {
+		t.Errorf("refused after %v, want it within %v", elapsed, limit)
 	}
 	t.Logf("%d octets refused after %v", len(raw), elapsed)
 }
@@ -120,6 +118,7 @@ func TestPutBoundsADefinitionOfAThousandObservances(t *testing.T) {
 // times the zone gives, as is an event that does not recur in a zone of 350,
 // whose dates the recurrence bounds leave unread.
 func TestPutAcceptsAnObjectWhoseAnswerDoesNotDependOnThePool(t *testing.T) {
+	skipUnderRace(t, "spends whole readings' limits on one goroutine")
 	for _, tt := range []struct {
 		name        string
 		observances int
@@ -269,16 +268,15 @@ const (
 // out of work is, instead of costing its own seconds. Without the pool the
 // thirty would take half a minute.
 func TestCalendarQueryOverHostileZonesIsBoundedAsAWhole(t *testing.T) {
+	skipUnderRace(t, "spends a whole report's pool on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{ignoreFilter: true, events: hostileResources(30, "")}
 
 	rr, elapsed := reportOver(t, h, queryHead+`<D:getetag/>`+queryTail)
 	ms := decodeMultistatus(t, rr)
-	if !raceDetectorEnabled {
-		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
-			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
-		}
+	if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+		t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
 	}
 	// None of the events is on the day asked about, so a resource is listed
 	// only when its judgment was cut short: the ones before the pool ran out
@@ -336,6 +334,7 @@ func TestCalendarQueryOverAnOrdinaryCalendarIsUnaffectedByThePool(t *testing.T) 
 // expand is answered with a 500 of its own inside the multistatus, as one whose
 // expansion exceeded its limit is, and the others are expanded.
 func TestExpandOverHostileZonesFailsOnlyTheResourcesItCannotAfford(t *testing.T) {
+	skipUnderRace(t, "spends a whole report's pool on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{ignoreFilter: true, events: hostileResources(30, "FREQ=WEEKLY;COUNT=4")}
@@ -344,10 +343,8 @@ func TestExpandOverHostileZonesFailsOnlyTheResourcesItCannotAfford(t *testing.T)
 
 	rr, elapsed := reportOver(t, h, body)
 	ms := decodeMultistatus(t, rr)
-	if !raceDetectorEnabled {
-		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
-			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
-		}
+	if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+		t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
 	}
 	failed, expanded := 0, 0
 	for _, response := range ms.Responses {
@@ -365,6 +362,7 @@ func TestExpandOverHostileZonesFailsOnlyTheResourcesItCannotAfford(t *testing.T)
 // RFC 4791 §7.10 owes every busy period, so a free-busy report whose work ran
 // out answers the postcondition rather than publish a guess.
 func TestFreeBusyOverHostileZonesIsRefused(t *testing.T) {
+	skipUnderRace(t, "spends a whole report's pool on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	h := hostileRecurrenceServer()
 	h.store.Events = &fakeEventRepo{ignoreFilter: true, events: hostileResources(30, "FREQ=WEEKLY;COUNT=4")}
@@ -374,10 +372,8 @@ func TestFreeBusyOverHostileZonesIsRefused(t *testing.T) {
 	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "number-of-matches-within-limits") {
 		t.Fatalf("%d %s, want 403 number-of-matches-within-limits", rr.Code, rr.Body.String())
 	}
-	if !raceDetectorEnabled {
-		if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
-			t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
-		}
+	if limit := worktime.Limit(t, 6*time.Second); elapsed > limit {
+		t.Errorf("took %v, want the request's pool to end it within %v", elapsed, limit)
 	}
 }
 
@@ -386,6 +382,7 @@ func TestFreeBusyOverHostileZonesIsRefused(t *testing.T) {
 // following its zone once does, and the request's pool holds that and the
 // projection of the same resource after it.
 func TestPoolIsSharedByFilterElementsAndTheProjection(t *testing.T) {
+	skipUnderRace(t, "follows a costly zone on one goroutine")
 	event := store.Event{UID: "shared", RawICAL: manyObservanceObject("shared", 40, 0, "FREQ=WEEKLY;COUNT=4")}
 	elements := make([]compFilter, 100)
 	for i := range elements {
@@ -429,6 +426,7 @@ func TestPoolIsSharedByFilterElementsAndTheProjection(t *testing.T) {
 // member the pool cannot pay for is refused with the 403 max-instances a member over its limit
 // is, in a 207 naming it.
 func TestCollectionMoveOfManyDenseMembersIsBounded(t *testing.T) {
+	skipUnderRace(t, "spends a whole transfer's pool on one goroutine")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	slug := "source"
 	source := store.Calendar{ID: 1, UserID: 1, Name: "Source", Slug: &slug, CTag: 3}
@@ -467,10 +465,8 @@ func TestCollectionMoveOfManyDenseMembersIsBounded(t *testing.T) {
 	}
 	// The pool is ical.ObjectWorkBudget, about ten seconds of work at its
 	// worst.
-	if !raceDetectorEnabled {
-		if limit := worktime.Limit(t, 14*time.Second); elapsed > limit {
-			t.Errorf("took %v, want the transfer's pool to end it within %v", elapsed, limit)
-		}
+	if limit := worktime.Limit(t, 14*time.Second); elapsed > limit {
+		t.Errorf("took %v, want the transfer's pool to end it within %v", elapsed, limit)
 	}
 	t.Logf("%d of %d members refused after %v", refused, members, elapsed)
 }
@@ -588,19 +584,14 @@ func moveDenseMembers(t *testing.T, members int) (*httptest.ResponseRecorder, *r
 // pool each are all validated on both. Seven members, which a pool shared by
 // the attempts could not have carried through the retry, are moved.
 func TestCollectionMoveRetryValidatesOnAPoolOfItsOwn(t *testing.T) {
-	counts := []int{3, 7}
-	if raceDetectorEnabled {
-		counts = []int{3}
-	}
-	for _, members := range counts {
+	skipUnderRace(t, "validates costly members twice on one goroutine")
+	for _, members := range []int{3, 7} {
 		rr, backend, elapsed := moveDenseMembers(t, members)
 		if rr.Code != http.StatusCreated || len(backend.transfers) != 2 {
 			t.Fatalf("%d members: %d after %d transfers, want 201 after the retry: %s", members, rr.Code, len(backend.transfers), rr.Body.String())
 		}
-		if !raceDetectorEnabled {
-			if limit := worktime.Limit(t, 14*time.Second); elapsed > limit {
-				t.Errorf("%d members took %v over two attempts, want both pools to end their attempts within %v", members, elapsed, limit)
-			}
+		if limit := worktime.Limit(t, 14*time.Second); elapsed > limit {
+			t.Errorf("%d members took %v over two attempts, want both pools to end their attempts within %v", members, elapsed, limit)
 		}
 	}
 }
@@ -613,6 +604,7 @@ func TestCollectionMoveRetryValidatesOnAPoolOfItsOwn(t *testing.T) {
 // walk after the parsed tree finished reading it lie a few thousand units
 // apart, so the sweep steps through them finely.
 func TestValidationOnAnyPoolRefusesOrReadsTheFundedMetadata(t *testing.T) {
+	skipUnderRace(t, "validates one object on hundreds of pools on one goroutine")
 	raw := manyObservanceObject("one", 1, 0, "")
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	funded, fault := validateCalendarObjectForStorage(raw, nil)
@@ -726,10 +718,8 @@ func ordinaryMemberShapes() []string {
 // 25,000 members, past the roughly 17,700 a pool of ical.ObjectWorkBudget alone
 // validates before it refuses the rest.
 func TestCollectionTransferValidatesTwentyFiveThousandOrdinaryMembersAndARetry(t *testing.T) {
-	members := 25_000
-	if raceDetectorEnabled {
-		members = 1_000
-	}
+	skipUnderRace(t, "validates 25,000 members twice on one goroutine")
+	const members = 25_000
 	useTimezoneOnsets(t, ical.MaxHeldOnsets)
 	shapes := ordinaryMemberShapes()
 	events := make(map[string]*store.Event, members)

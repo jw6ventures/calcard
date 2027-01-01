@@ -51,7 +51,7 @@ func TestRFC9110_GetAndHeadAnswerTheirConditions(t *testing.T) {
 }
 
 // RFC 9110 §9.3.2: HEAD answers with the headers GET does and no content.
-func TestRFC9110_HeadMatchesGet(t *testing.T) {
+func TestConcurrent_RFC9110_HeadMatchesGet(t *testing.T) {
 	f := newConditionalFixture()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.h.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), conditionalOwner)))

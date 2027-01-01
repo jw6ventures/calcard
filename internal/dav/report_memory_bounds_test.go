@@ -78,6 +78,7 @@ func TestCalendarDataProjectionStopsAtItsOutputLimit(t *testing.T) {
 // later resource needs to be judged, or that resource would be kept unjudged
 // and answered although the filter excludes it.
 func TestCalendarQueryProjectionNeverChangesWhichEventsMatch(t *testing.T) {
+	skipUnderRace(t, "follows a costly zone on one goroutine")
 	expensive := strings.Replace(manyObservanceObject("expensive", 40, 0, "FREQ=WEEKLY;COUNT=4"), "DTSTAMP:", "SUMMARY:match\r\nDTSTAMP:", 1)
 	cheap := buildCalendarObject(buildVEvent("other", "DTSTART:20240105T093000Z", "SUMMARY:other"))
 	h := limitsTestServer(t, &config.Config{}, 0)

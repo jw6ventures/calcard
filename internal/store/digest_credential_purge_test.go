@@ -108,7 +108,7 @@ func TestStartDigestCredentialPurgeFollowsTheDigestSetting(t *testing.T) {
 
 // A failed pass must not be the last word: the purge is retried on the next
 // tick instead of waiting for a restart that may never come.
-func TestStartDigestCredentialPurgeRetriesAfterAFailure(t *testing.T) {
+func TestConcurrent_StartDigestCredentialPurgeRetriesAfterAFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	repo := &stubAppPasswordRepo{purgeFn: func(_ context.Context, call int) (int64, error) {

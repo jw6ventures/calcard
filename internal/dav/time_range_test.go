@@ -1482,6 +1482,7 @@ func TestOpenEndedCalendarQueryOverOutlookSeriesIsAnsweredPromptly(t *testing.T)
 // all, as the server's cache serves every resource, and a cache too small to
 // hold even one of them answers the same while evicting on every lookup.
 func TestTimezoneOnsetsAgreeWithWalkingEachRule(t *testing.T) {
+	skipUnderRace(t, "walks every rule for each instant on one goroutine")
 	zones := map[string][]string{
 		"Exchange": outlookEasternTimezone,
 		"US history": componentLines("VTIMEZONE",
